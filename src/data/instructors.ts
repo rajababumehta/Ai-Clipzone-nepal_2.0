@@ -218,10 +218,10 @@ export function buildPublicInstructors(
   return Array.from(bySlug.values());
 }
 
-export function findCourseInstructor(
+export function resolveCourseInstructor(
   course: Course,
   instructors: PublicInstructorProfile[]
-): PublicInstructorProfile | null {
+): PublicInstructorProfile {
   const courseAliases = expandCourseIdAliases(course.id);
   const hasCourse = (inst: PublicInstructorProfile) =>
     courseAliases.some((id) => inst.courseIds.includes(id));
@@ -240,12 +240,5 @@ export function findCourseInstructor(
   const byCourseId = instructors.find(hasCourse);
   if (byCourseId) return byCourseId;
 
-  return null;
-}
-
-export function resolveCourseInstructor(
-  course: Course,
-  instructors: PublicInstructorProfile[]
-): PublicInstructorProfile {
-  return findCourseInstructor(course, instructors) || instructors[0] || CORE_INSTRUCTORS[0];
+  return instructors[0] || CORE_INSTRUCTORS[0];
 }
