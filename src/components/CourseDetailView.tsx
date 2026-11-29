@@ -14,7 +14,7 @@ import {
   Video,
   Zap,
 } from 'lucide-react';
-import { BlogPost, Course, PublicInstructorProfile, SupportedLocale } from '../types';
+import { Course, PublicInstructorProfile, SupportedLocale } from '../types';
 import { getLocaleDict } from '../utils/i18n';
 import { buildLocalizedPath, getCourseSlug } from '../utils/seoRouting';
 
@@ -22,7 +22,6 @@ interface CourseDetailViewProps {
   course: Course;
   allCourses: Course[];
   instructor: PublicInstructorProfile | null;
-  relatedPosts: BlogPost[];
   locale: SupportedLocale;
   isEnrolled: boolean;
   isCourseFree: boolean;
@@ -35,7 +34,6 @@ export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
   course,
   allCourses,
   instructor,
-  relatedPosts,
   locale,
   isEnrolled,
   isCourseFree,
@@ -381,73 +379,37 @@ export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
         </aside>
       </div>
 
-      {/* Internal Links: Related Courses & Blog Articles */}
-      {(relatedCourses.length > 0 || relatedPosts.length > 0) && (
-        <section className="pt-4 border-t border-zinc-900 grid grid-cols-1 md:grid-cols-2 gap-6">
-          {relatedCourses.length > 0 && (
-            <div className="space-y-3">
-              <h2 className="text-base font-black text-white">{t.relatedCoursesTitle}</h2>
-              <div className="space-y-2.5">
-                {relatedCourses.map((rc) => {
-                  const rcSlug = getCourseSlug(rc);
-                  const rcHref = buildLocalizedPath(`/courses/${rcSlug}`, locale);
-                  return (
-                    <a
-                      key={rc.id}
-                      href={rcHref}
-                      onClick={(e) => {
-                        e.preventDefault();
-                        onNavigatePath(`/courses/${rcSlug}`);
-                      }}
-                      className="flex items-center justify-between gap-3 p-3.5 rounded-2xl bg-zinc-950 border border-zinc-800 hover:border-blue-500/40 transition group"
-                    >
-                      <div className="min-w-0">
-                        <h3 className="text-sm font-bold text-white group-hover:text-blue-400 truncate">
-                          {rc.title}
-                        </h3>
-                        <span className="text-xs text-emerald-400 font-semibold">
-                          {rc.isFree || rc.amount === 0 ? 'FREE' : rc.price}
-                        </span>
-                      </div>
-                      <ArrowRight className="w-4 h-4 text-zinc-500 group-hover:text-blue-400 shrink-0" />
-                    </a>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-          {relatedPosts.length > 0 && (
-            <div className="space-y-3">
-              <h2 className="text-base font-black text-white">{t.relatedArticlesTitle}</h2>
-              <div className="space-y-2.5">
-                {relatedPosts.map((post) => {
-                  const postHref = buildLocalizedPath(`/blog/${post.slug}`, locale);
-                  return (
-                    <a
-                      key={post.slug}
-                      href={postHref}
-                      onClick={(e) => {
-                        e.preventDefault();
-                        onNavigatePath(`/blog/${post.slug}`);
-                      }}
-                      className="flex items-center justify-between gap-3 p-3.5 rounded-2xl bg-zinc-950 border border-zinc-800 hover:border-blue-500/40 transition group"
-                    >
-                      <div className="min-w-0">
-                        <h3 className="text-sm font-bold text-white group-hover:text-blue-400 truncate">
-                          {post.title}
-                        </h3>
-                        <span className="text-xs text-zinc-400">
-                          {post.category} • {post.readTimeMinutes} min read
-                        </span>
-                      </div>
-                      <ArrowRight className="w-4 h-4 text-zinc-500 group-hover:text-blue-400 shrink-0" />
-                    </a>
-                  );
-                })}
-              </div>
-            </div>
-          )}
+      {/* Internal Links: Related Courses */}
+      {relatedCourses.length > 0 && (
+        <section className="pt-4 border-t border-zinc-900 space-y-3">
+          <h2 className="text-base font-black text-white">{t.relatedCoursesTitle}</h2>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {relatedCourses.map((rc) => {
+              const rcSlug = getCourseSlug(rc);
+              const rcHref = buildLocalizedPath(`/courses/${rcSlug}`, locale);
+              return (
+                <a
+                  key={rc.id}
+                  href={rcHref}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    onNavigatePath(`/courses/${rcSlug}`);
+                  }}
+                  className="flex items-center justify-between gap-3 p-3.5 rounded-2xl bg-zinc-950 border border-zinc-800 hover:border-blue-500/40 transition group"
+                >
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-bold text-white group-hover:text-blue-400 truncate">
+                      {rc.title}
+                    </h3>
+                    <span className="text-xs text-emerald-400 font-semibold">
+                      {rc.isFree || rc.amount === 0 ? 'FREE' : rc.price}
+                    </span>
+                  </div>
+                  <ArrowRight className="w-4 h-4 text-zinc-500 group-hover:text-blue-400 shrink-0" />
+                </a>
+              );
+            })}
+          </div>
         </section>
       )}
 

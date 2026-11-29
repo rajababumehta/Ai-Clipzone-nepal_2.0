@@ -88,10 +88,8 @@ import { LiveSessionsPanel, SaveLiveSessionInput } from './components/LiveSessio
 import { CourseEnrollPage } from './components/CourseEnrollPage';
 import { CourseDetailView } from './components/CourseDetailView';
 import { InstructorsView } from './components/InstructorsView';
-import { BlogView } from './components/BlogView';
 import { AboutUsView, LearnApplyGrowView, PrivacyPolicyView, TermsOfUseView, NotFoundView, ProfileDetailsFaqSection } from './components/PublicPagesView';
 import { buildPublicInstructors, findCourseInstructor, resolveCourseInstructor } from './data/instructors';
-import { BLOG_POSTS, findBlogPostBySlug } from './data/blogArticles';
 import { getLocaleDict } from './utils/i18n';
 import { AppView, parsePathnameToRoute, buildLocalizedPath, getCourseSlug, findCourseBySlug, slugifyText } from './utils/seoRouting';
 import { generateDynamicPageMetadata, injectDynamicPageMetadata } from './utils/seoMeta';
@@ -4524,7 +4522,6 @@ export default function App() {
   );
   const [activeLocale, setActiveLocale] = useState<SupportedLocale>(initialParsedRoute.locale);
   const [routeSlug, setRouteSlug] = useState<string | undefined>(initialParsedRoute.slug);
-  const [routeCategory, setRouteCategory] = useState<string | undefined>(initialParsedRoute.category);
   const [currentView, setCurrentView] = useState<AppView>(initialParsedRoute.view);
   const [isAskChatOpen, setIsAskChatOpen] = useState(false);
   const [selectedClassroomCourseId, setSelectedClassroomCourseId] = useState<string | null>(null);
@@ -4544,7 +4541,6 @@ export default function App() {
       }
       setActiveLocale(parsed.locale);
       setRouteSlug(parsed.slug);
-      setRouteCategory(parsed.category);
       setCurrentView(parsed.view);
       if (typeof window !== 'undefined') {
         window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -4581,7 +4577,6 @@ export default function App() {
       }
       setActiveLocale(parsed.locale);
       setRouteSlug(parsed.slug);
-      setRouteCategory(parsed.category);
       setCurrentView(parsed.view);
     };
     window.addEventListener('popstate', handlePopState);
@@ -6150,10 +6145,8 @@ export default function App() {
       currentView,
       activeLocale,
       routeSlug,
-      routeCategory,
       publicCatalogCourses,
       publicInstructors,
-      blogPosts: BLOG_POSTS,
       enrollCourse,
       isCoursesLoading,
       supportEmail: siteSettings.supportEmail || 'support.hamrolms@gmail.com',
@@ -6165,7 +6158,6 @@ export default function App() {
     currentView,
     activeLocale,
     routeSlug,
-    routeCategory,
     enrollCourse,
     siteSettings.supportEmail,
     publicCatalogCourses,
@@ -6662,13 +6654,11 @@ export default function App() {
             }
             const matchedInstructor = findCourseInstructor(targetCourse, publicInstructors);
             const instructor = matchedInstructor || (isSubAdminsResolved ? resolveCourseInstructor(targetCourse, publicInstructors) : null);
-            const relatedPosts = BLOG_POSTS.filter((p) => p.relatedCourseIds.includes(targetCourse.id));
             return (
               <CourseDetailView
                 course={targetCourse}
                 allCourses={publicCatalogCourses}
                 instructor={instructor}
-                relatedPosts={relatedPosts}
                 locale={activeLocale}
                 isEnrolled={activeCourseIds.includes(targetCourse.id)}
                 isCourseFree={isCourseFree(targetCourse)}
@@ -6685,7 +6675,6 @@ export default function App() {
           <InstructorsView
             instructors={publicInstructors}
             courses={publicCatalogCourses}
-            posts={BLOG_POSTS}
             locale={activeLocale}
             onNavigatePath={navigateToPath}
           />
@@ -6707,45 +6696,6 @@ export default function App() {
               <InstructorsView
                 instructors={publicInstructors}
                 selectedInstructor={inst}
-                courses={publicCatalogCourses}
-                posts={BLOG_POSTS}
-                locale={activeLocale}
-                onNavigatePath={navigateToPath}
-              />
-            );
-          })()
-        ) : currentView === 'blog' ? (
-          (() => {
-            if (routeCategory) {
-              const matched = BLOG_POSTS.find(
-                (p) => slugifyText(p.category) === slugifyText(routeCategory)
-              );
-              if (!matched) {
-                return <NotFoundView locale={activeLocale} onNavigatePath={navigateToPath} />;
-              }
-            }
-            return (
-              <BlogView
-                posts={BLOG_POSTS}
-                initialCategory={routeCategory}
-                instructors={publicInstructors}
-                courses={publicCatalogCourses}
-                locale={activeLocale}
-                onNavigatePath={navigateToPath}
-              />
-            );
-          })()
-        ) : currentView === 'blog-detail' ? (
-          (() => {
-            const post = findBlogPostBySlug(BLOG_POSTS, routeSlug);
-            if (!post) {
-              return <NotFoundView locale={activeLocale} onNavigatePath={navigateToPath} />;
-            }
-            return (
-              <BlogView
-                posts={BLOG_POSTS}
-                selectedPost={post}
-                instructors={publicInstructors}
                 courses={publicCatalogCourses}
                 locale={activeLocale}
                 onNavigatePath={navigateToPath}
@@ -10912,7 +10862,7 @@ export default function App() {
               navigateToPath('/');
             }}
             className={`flex-1 md:max-w-[210px] flex flex-col md:flex-row items-center justify-center gap-0.5 md:gap-2.5 py-1.5 md:py-2.5 px-1.5 md:px-4 rounded-xl md:rounded-2xl transition-all duration-150 cursor-pointer active:scale-95 ${
-              currentView === 'home' || currentView === 'courses' || currentView === 'course-detail' || currentView === 'about-us' || currentView === 'learn' || currentView === 'instructors' || currentView === 'instructor-detail' || currentView === 'blog' || currentView === 'blog-detail'
+              currentView === 'home' || currentView === 'courses' || currentView === 'course-detail' || currentView === 'about-us' || currentView === 'learn' || currentView === 'instructors' || currentView === 'instructor-detail'
                 ? 'text-blue-400 font-bold bg-blue-500/10 md:bg-blue-600/15 md:border md:border-blue-500/40 md:shadow-md md:shadow-blue-500/15'
                 : 'text-zinc-400 hover:text-zinc-200 md:hover:bg-zinc-900/80 md:hover:border-zinc-700/60 md:border md:border-transparent'
             }`}

@@ -8,8 +8,6 @@ export type AppView =
   | 'learn'
   | 'instructors'
   | 'instructor-detail'
-  | 'blog'
-  | 'blog-detail'
   | 'privacy-policy'
   | 'terms'
   | 'delete-account'
@@ -25,7 +23,6 @@ export interface ParsedRoute {
   locale: SupportedLocale;
   view: AppView;
   slug?: string;
-  category?: string;
   isPublicIndexable: boolean;
   cleanPathWithoutLocale: string;
 }
@@ -33,7 +30,7 @@ export interface ParsedRoute {
 const KNOWN_LOCALE_PREFIXES: SupportedLocale[] = ['ne', 'hi'];
 
 /**
- * Generates an SEO-safe, lowercase URL slug from any course/instructor/article title or ID.
+ * Generates an SEO-safe, lowercase URL slug from any course or instructor title or ID.
  */
 export function slugifyText(input: string): string {
   const raw = String(input || '')
@@ -144,35 +141,6 @@ export function parsePathnameToRoute(pathname: string): ParsedRoute {
       return {
         locale,
         view: 'instructor-detail',
-        slug: decodeURIComponent(second),
-        isPublicIndexable: true,
-        cleanPathWithoutLocale,
-      };
-    }
-  }
-
-  if (first === 'blog') {
-    if (!second) {
-      return {
-        locale,
-        view: 'blog',
-        isPublicIndexable: true,
-        cleanPathWithoutLocale: '/blog',
-      };
-    }
-    if (second === 'category' && third) {
-      return {
-        locale,
-        view: 'blog',
-        category: decodeURIComponent(third),
-        isPublicIndexable: true,
-        cleanPathWithoutLocale,
-      };
-    }
-    if (!third) {
-      return {
-        locale,
-        view: 'blog-detail',
         slug: decodeURIComponent(second),
         isPublicIndexable: true,
         cleanPathWithoutLocale,

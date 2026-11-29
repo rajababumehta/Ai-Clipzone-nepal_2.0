@@ -3,18 +3,30 @@ import express3 from "express";
 import dotenv from "dotenv";
 
 // server/coreApiRoutes.ts
+import crypto5 from "crypto";
 import express2 from "express";
 import { GoogleGenAI } from "@google/genai";
 
 // server/liveCrypto.ts
 import crypto from "crypto";
-var LIVE_TOKEN_KEY = crypto.createHash("sha256").update(
-  process.env.LIVE_TOKEN_SECRET || process.env.GEMINI_API_KEY || "aiclipzone-nepal-live-zoom-key-2026"
-).digest();
+var ephemeralFallbackKey = null;
+function getLiveTokenKey() {
+  const configuredSecret = process.env.LIVE_TOKEN_SECRET?.trim() || process.env.ADMIN_SECRET_CODE?.trim() || process.env.GEMINI_API_KEY?.trim() || process.env.FIREBASE_PRIVATE_KEY?.trim() || "";
+  if (configuredSecret) {
+    return crypto.createHash("sha256").update(configuredSecret).digest();
+  }
+  if (!ephemeralFallbackKey) {
+    if (process.env.NODE_ENV === "production") {
+      console.warn("[Security] LIVE_TOKEN_SECRET is not set in production; using ephemeral process key.");
+    }
+    ephemeralFallbackKey = crypto.randomBytes(32);
+  }
+  return ephemeralFallbackKey;
+}
 var ENC_PREFIX = "enc_v1:";
 function encryptLivePayload(payload) {
   const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv("aes-256-gcm", LIVE_TOKEN_KEY, iv);
+  const cipher = crypto.createCipheriv("aes-256-gcm", getLiveTokenKey(), iv);
   const json = JSON.stringify(payload);
   const encrypted = Buffer.concat([cipher.update(json, "utf8"), cipher.final()]);
   const tag = cipher.getAuthTag();
@@ -27,13 +39,34 @@ function decryptLivePayload(token) {
     const iv = buf.subarray(0, 12);
     const tag = buf.subarray(12, 28);
     const encrypted = buf.subarray(28);
-    const decipher = crypto.createDecipheriv("aes-256-gcm", LIVE_TOKEN_KEY, iv);
+    const decipher = crypto.createDecipheriv("aes-256-gcm", getLiveTokenKey(), iv);
     decipher.setAuthTag(tag);
     const decrypted = Buffer.concat([decipher.update(encrypted), decipher.final()]).toString("utf8");
     return JSON.parse(decrypted);
   } catch {
     return null;
   }
+}
+var ADMIN_TOK_PREFIX = "adm_tok_";
+function createSignedAdminToken(deviceId, ttlMs = 7 * 24 * 60 * 60 * 1e3) {
+  const payload = {
+    r: "main_admin",
+    d: String(deviceId || "").trim().slice(0, 128),
+    n: crypto.randomBytes(8).toString("hex"),
+    exp: Date.now() + ttlMs
+  };
+  return `${ADMIN_TOK_PREFIX}${encryptLivePayload(payload)}`;
+}
+function verifySignedAdminToken(token, deviceId) {
+  const raw = String(token || "").trim();
+  if (!raw.startsWith(ADMIN_TOK_PREFIX)) return false;
+  const payload = decryptLivePayload(raw.slice(ADMIN_TOK_PREFIX.length));
+  if (!payload || payload.r !== "main_admin") return false;
+  if (typeof payload.exp !== "number" || Date.now() > payload.exp) return false;
+  if (payload.d && (!deviceId || payload.d !== String(deviceId).trim())) {
+    return false;
+  }
+  return true;
 }
 function sanitizeHttpUrl(rawUrl) {
   try {
@@ -505,6 +538,16 @@ function isEmailMainAdmin(email) {
   const lower = email.toLowerCase().trim();
   return ADMIN_EMAILS.has(lower);
 }
+function isSubAdminAllowedForCourse(adminCtx, courseId) {
+  if (!adminCtx) return false;
+  if (adminCtx.role === "main_admin") return true;
+  const target = String(courseId || "").trim();
+  if (!target) return false;
+  if (Array.isArray(adminCtx.assignedCourseIds) && adminCtx.assignedCourseIds.includes(target)) {
+    return true;
+  }
+  return adminCtx.assignedCourseId === target;
+}
 function createRateLimiter(options) {
   const hits = /* @__PURE__ */ new Map();
   return (req, res, next) => {
@@ -586,22 +629,36 @@ async function verifyAdminIdentity(req, db, adminAuth) {
   }
   const adminSessionId = String(req.headers["x-admin-session-id"] || "").trim();
   const deviceId = String(req.headers["x-device-id"] || "").trim();
-  if (adminSessionId) {
+  if (adminSessionId.length >= 8) {
+    const signedTokenValid = verifySignedAdminToken(adminSessionId, deviceId);
+    let sessSnapExists = false;
+    let firestoreMatched = false;
+    let firestoreConflict = false;
     try {
       const sessSnap = await db.collection("system").doc("admin_session").get();
       if (sessSnap.exists) {
+        sessSnapExists = true;
         const sessData = sessSnap.data();
-        if (sessData?.activeSessionId && sessData.activeSessionId === adminSessionId && (!sessData.deviceId || deviceId && sessData.deviceId === deviceId)) {
-          return {
-            isAdmin: true,
-            role: "main_admin",
-            uid: `admin_${adminSessionId.slice(0, 16)}`,
-            name: "Main Admin"
-          };
+        if (sessData?.activeSessionId) {
+          if (sessData.activeSessionId === adminSessionId && (!sessData.deviceId || deviceId && sessData.deviceId === deviceId)) {
+            firestoreMatched = true;
+          } else {
+            firestoreConflict = true;
+          }
         }
       }
     } catch (err) {
-      console.warn("[Auth] Admin session verification failed:", err);
+      if (!signedTokenValid) {
+        console.warn("[Auth] Admin session verification failed:", err);
+      }
+    }
+    if (firestoreMatched || !sessSnapExists && !firestoreConflict && signedTokenValid) {
+      return {
+        isAdmin: true,
+        role: "main_admin",
+        uid: `admin_${adminSessionId.slice(0, 16)}`,
+        name: "Main Admin"
+      };
     }
   }
   const subAdminCode = String(req.headers["x-subadmin-code"] || "").trim().toUpperCase();
@@ -998,7 +1055,7 @@ async function createZoomMeeting(input, fetchFn = fetch) {
       participant_video: false,
       cn_meeting: false,
       in_meeting: false,
-      join_before_host: true,
+      join_before_host: false,
       mute_upon_entry: true,
       watermark: false,
       use_pmi: false,
@@ -1006,7 +1063,7 @@ async function createZoomMeeting(input, fetchFn = fetch) {
       // Automatically approve
       audio: "both",
       auto_recording: "none",
-      waiting_room: false,
+      waiting_room: true,
       meeting_authentication: false,
       enforce_login: false,
       registrants_email_notification: false
@@ -1487,6 +1544,10 @@ async function dispatchLiveClassNotifications(params) {
       const targetTokens = [];
       for (const docSnap of fcmSnap.docs) {
         const d = docSnap.data();
+        const enrolled = Array.isArray(d.enrolledCourseIds) ? d.enrolledCourseIds : [];
+        if (targetCourseId && !enrolled.includes(targetCourseId) && !enrolled.includes("course-all")) {
+          continue;
+        }
         const token = typeof d.token === "string" ? d.token.trim() : "";
         if (!token) continue;
         targetTokens.push({ docId: docSnap.id, token });
@@ -1692,7 +1753,7 @@ function createLiveClassRouter(deps = {}) {
       const items = [];
       for (const docSnap of rawDocs) {
         const data = docSnap.data();
-        if (adminCtx?.role === "sub_admin" && adminCtx.assignedCourseId && data.courseId !== adminCtx.assignedCourseId) {
+        if (adminCtx?.role === "sub_admin" && !isSubAdminAllowedForCourse(adminCtx, data.courseId)) {
           continue;
         }
         if (!adminCtx && data.status === "draft") {
@@ -1789,7 +1850,7 @@ function createLiveClassRouter(deps = {}) {
     if (!scheduledStartAt || Number.isNaN(scheduledStartAt)) {
       return res.status(400).json({ error: "Valid class date and start time are required." });
     }
-    if (adminCtx.role === "sub_admin" && adminCtx.assignedCourseId && adminCtx.assignedCourseId !== courseId) {
+    if (adminCtx.role === "sub_admin" && !isSubAdminAllowedForCourse(adminCtx, courseId)) {
       return res.status(403).json({ error: "Sub-Admin can only create live classes for their assigned course." });
     }
     if (provider === "manual" && !/^https?:\/\/\S+/i.test(manualMeetingUrl)) {
@@ -1982,7 +2043,7 @@ function createLiveClassRouter(deps = {}) {
       const classSnap = await classRef.get();
       if (!classSnap.exists) return res.status(404).json({ error: "Live class not found." });
       const data = classSnap.data();
-      if (adminCtx.role === "sub_admin" && adminCtx.assignedCourseId !== data.courseId) {
+      if (adminCtx.role === "sub_admin" && !isSubAdminAllowedForCourse(adminCtx, data.courseId)) {
         return res.status(403).json({ error: "Unauthorized for this course." });
       }
       const secSnap = await db.collection("liveClassSecrets").doc(classId).get();
@@ -2113,7 +2174,7 @@ function createLiveClassRouter(deps = {}) {
       const classSnap = await classRef.get();
       if (!classSnap.exists) return res.status(404).json({ error: "Live class not found." });
       const existing = classSnap.data();
-      if (adminCtx.role === "sub_admin" && adminCtx.assignedCourseId !== existing.courseId) {
+      if (adminCtx.role === "sub_admin" && !isSubAdminAllowedForCourse(adminCtx, existing.courseId)) {
         return res.status(403).json({ error: "Unauthorized for this course." });
       }
       const title = req.body?.title !== void 0 ? String(req.body.title).trim() : existing.title;
@@ -2175,7 +2236,7 @@ function createLiveClassRouter(deps = {}) {
       const classSnap = await classRef.get();
       if (!classSnap.exists) return res.status(404).json({ error: "Live class not found." });
       const data = classSnap.data();
-      if (adminCtx.role === "sub_admin" && adminCtx.assignedCourseId !== data.courseId) {
+      if (adminCtx.role === "sub_admin" && !isSubAdminAllowedForCourse(adminCtx, data.courseId)) {
         return res.status(403).json({ error: "Unauthorized for this course." });
       }
       if (!data.zoomCreated) {
@@ -2217,7 +2278,7 @@ function createLiveClassRouter(deps = {}) {
       const classSnap = await db.collection("liveClasses").doc(classId).get();
       if (!classSnap.exists) return res.status(404).json({ error: "Live class not found." });
       const data = classSnap.data();
-      if (adminCtx.role === "sub_admin" && adminCtx.assignedCourseId !== data.courseId) {
+      if (adminCtx.role === "sub_admin" && !isSubAdminAllowedForCourse(adminCtx, data.courseId)) {
         return res.status(403).json({ error: "Unauthorized for this course." });
       }
       const reminderType = ["published", "30m", "5m", "manual"].includes(req.body?.reminderType) ? req.body.reminderType : "manual";
@@ -2245,7 +2306,7 @@ function createLiveClassRouter(deps = {}) {
       const classSnap = await classRef.get();
       if (!classSnap.exists) return res.status(404).json({ error: "Live class not found." });
       const data = classSnap.data();
-      if (adminCtx.role === "sub_admin" && adminCtx.assignedCourseId !== data.courseId) {
+      if (adminCtx.role === "sub_admin" && !isSubAdminAllowedForCourse(adminCtx, data.courseId)) {
         return res.status(403).json({ error: "Unauthorized for this course." });
       }
       await classRef.set({ status: "cancelled", updatedAt: Date.now() }, { merge: true });
@@ -2281,7 +2342,7 @@ function createLiveClassRouter(deps = {}) {
       const classSnap = await classRef.get();
       if (!classSnap.exists) return res.status(404).json({ error: "Live class not found." });
       const data = classSnap.data();
-      if (adminCtx.role === "sub_admin" && adminCtx.assignedCourseId !== data.courseId) {
+      if (adminCtx.role === "sub_admin" && !isSubAdminAllowedForCourse(adminCtx, data.courseId)) {
         return res.status(403).json({ error: "Unauthorized for this course." });
       }
       const secRef = db.collection("liveClassSecrets").doc(classId);
@@ -2310,18 +2371,19 @@ function createLiveClassRouter(deps = {}) {
       const classSnap = await db.collection("liveClasses").doc(classId).get();
       if (!classSnap.exists) return res.status(404).json({ error: "Live class not found." });
       const classData = classSnap.data();
-      if (adminCtx.role === "sub_admin" && adminCtx.assignedCourseId !== classData.courseId) {
+      if (adminCtx.role === "sub_admin" && !isSubAdminAllowedForCourse(adminCtx, classData.courseId)) {
         return res.status(403).json({ error: "Unauthorized for this course." });
       }
       const regSnap = await db.collection("liveClasses").doc(classId).collection("registrations").orderBy("registeredAt", "desc").get();
       const registrations = regSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
-      const keysSnap = await db.collection("activation_keys").where("status", "==", "used").get();
+      const targetCourseIds = classData.courseId && classData.courseId !== "course-all" ? [classData.courseId, "course-all"] : ["course-all"];
+      const keysSnap = await db.collection("activation_keys").where("courseId", "in", targetCourseIds).limit(1e3).get();
       const now = Date.now();
       const enrolledStudents = [];
       const seenStudents = /* @__PURE__ */ new Set();
       keysSnap.forEach((docSnap) => {
         const k = docSnap.data();
-        if (isActivationKeyExpiredServer(k, now)) return;
+        if (k.status !== "used" || isActivationKeyExpiredServer(k, now)) return;
         if (k.courseId !== classData.courseId && k.courseId !== "course-all") return;
         const key = String(k.claimedByUid || docSnap.id);
         if (seenStudents.has(key)) return;
@@ -3082,7 +3144,7 @@ function mergePublicInstructors(courses, subAdmins) {
   }
   return Array.from(bySlug.values());
 }
-async function fetchJsonWithTimeout(url, init = {}, timeoutMs = 1800) {
+async function fetchJsonWithTimeout(url, init = {}, timeoutMs = 2800) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -3107,7 +3169,7 @@ async function fetchPublicCatalogSnapshot() {
   let subAdminsFetched = false;
   try {
     const baseUrl = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/${FIREBASE_DATABASE_ID}/documents`;
-    const [configJson, coursesJson, subAdminsJson, siteSettingsJson, paymentQrJson] = await Promise.all([
+    const [configJson, coursesJson, subAdminProfilesJson, siteSettingsJson, paymentQrJson] = await Promise.all([
       fetchJsonWithTimeout(`${baseUrl}/system/config`),
       fetchJsonWithTimeout(`${baseUrl}:runQuery`, {
         method: "POST",
@@ -3124,7 +3186,7 @@ async function fetchPublicCatalogSnapshot() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           structuredQuery: {
-            from: [{ collectionId: "sub_admins" }],
+            from: [{ collectionId: "sub_admin_profiles" }],
             where: {
               fieldFilter: {
                 field: { fieldPath: "status" },
@@ -3196,25 +3258,32 @@ async function fetchPublicCatalogSnapshot() {
     } else if (deletedIds.length > 0) {
       courses = courses.filter((c) => !deletedIds.includes(c.id));
     }
-    if (Array.isArray(subAdminsJson)) {
-      subAdminsFetched = true;
-      for (const row of subAdminsJson) {
+    if (Array.isArray(subAdminProfilesJson)) {
+      for (const row of subAdminProfilesJson) {
         if (!row?.document?.fields) continue;
         const d = fromFirestoreDoc2(row.document);
         if (d.status !== "active" || !d.name) continue;
         subAdmins.push({
-          id: String(row.document.name?.split("/").pop() || ""),
+          id: String(row.document.name?.split("/").pop() || d.id || ""),
+          publicProfileId: String(row.document.name?.split("/").pop() || d.id || ""),
           name: String(d.name),
           courseId: String(d.courseId || ""),
           courseTitle: String(d.courseTitle || ""),
           courseIds: Array.isArray(d.courseIds) ? d.courseIds.map(String).filter(Boolean) : [],
           courseTitles: Array.isArray(d.courseTitles) ? d.courseTitles.map(String).filter(Boolean) : [],
           avatarUrl: d.avatarUrl ? String(d.avatarUrl) : void 0,
+          activeUid: d.activeUid ? String(d.activeUid) : void 0,
           status: "active"
         });
       }
+      if (subAdmins.length > 0) {
+        subAdminsFetched = true;
+      }
     }
-    liveFetched = coursesFetched && subAdminsFetched;
+    if (!subAdminsFetched && Array.isArray(courses) && courses.length > 0) {
+      subAdminsFetched = courses.some((c) => Boolean(c.instructorName || c.instructorSlug));
+    }
+    liveFetched = coursesFetched;
   } catch {
   }
   const instructors = mergePublicInstructors(courses, subAdmins);
@@ -3222,6 +3291,7 @@ async function fetchPublicCatalogSnapshot() {
     courses,
     instructors,
     subAdmins,
+    subAdminsResolved: subAdminsFetched,
     deletedCourseIds: deletedIds,
     coursesSeeded,
     siteSettings,
@@ -3507,6 +3577,38 @@ function getServerFirestoreForReq(req) {
   const idToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
   return createRestFirestore(idToken || void 0);
 }
+function normalizeAdminSecret(raw) {
+  return String(raw || "").trim().replace(/[–—]/g, "-").replace(/\s*-\s*/g, "-").replace(/["'“”‘’]/g, "").toUpperCase();
+}
+function sha256TimingEqual(expectedHex, actualInput) {
+  try {
+    const a = Buffer.from(expectedHex.toLowerCase(), "utf8");
+    const b = Buffer.from(
+      crypto5.createHash("sha256").update(actualInput).digest("hex").toLowerCase(),
+      "utf8"
+    );
+    return a.length === b.length && crypto5.timingSafeEqual(a, b);
+  } catch {
+    return false;
+  }
+}
+function deriveServerSubAdminProfileId(code) {
+  const clean = String(code || "").trim().toUpperCase();
+  if (!clean) return "";
+  let h1 = 2166136261;
+  let h2 = 2654435769;
+  const input = `HAMROLMS_PUBLIC_SUBADMIN_PROFILE_2026:${clean}`;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 16777619);
+    h2 ^= ch + (i + 1) * 31;
+    h2 = Math.imul(h2, 2246822507);
+  }
+  const p1 = (h1 >>> 0).toString(16).padStart(8, "0");
+  const p2 = (h2 >>> 0).toString(16).padStart(8, "0");
+  return `subprof_${p1}${p2}`;
+}
 function mountSharedApiMiddlewareAndRoutes(app2) {
   app2.use(securityHeadersMiddleware);
   mountSeoRoutes(app2);
@@ -3521,6 +3623,11 @@ function mountSharedApiMiddlewareAndRoutes(app2) {
     maxRequests: 45,
     keyPrefix: "live-join"
   });
+  const authLimiter = createRateLimiter({
+    windowMs: 6e4,
+    maxRequests: 20,
+    keyPrefix: "admin-auth"
+  });
   const chatLimiter = createRateLimiter({
     windowMs: 6e4,
     maxRequests: 25,
@@ -3529,24 +3636,245 @@ function mountSharedApiMiddlewareAndRoutes(app2) {
   app2.get(["/api", "/api/health"], (_req, res) => {
     res.json({ status: "ok", timestamp: Date.now() });
   });
+  app2.get("/api/admin/auth-status", async (req, res) => {
+    try {
+      const envConfigured = Boolean(
+        process.env.ADMIN_SECRET_CODE?.trim() || process.env.ADMIN_SECRET_HASH?.trim()
+      );
+      let dbConfigured = false;
+      if (!envConfigured) {
+        try {
+          const db = getServerFirestoreForReq(req);
+          const credSnap = await db.collection("system").doc("admin_credentials").get();
+          dbConfigured = Boolean(credSnap?.exists && credSnap.data()?.hash);
+        } catch {
+          dbConfigured = false;
+        }
+      }
+      res.setHeader("Cache-Control", "no-store");
+      res.json({
+        configured: envConfigured || dbConfigured,
+        needsSetup: !envConfigured && !dbConfigured
+      });
+    } catch {
+      res.status(500).json({ error: "Unable to check admin auth status" });
+    }
+  });
+  app2.post("/api/admin/setup", authLimiter, async (req, res) => {
+    try {
+      const cleanCode = normalizeAdminSecret(req.body?.code);
+      if (cleanCode.length < 8 || cleanCode.length > 64) {
+        return res.status(400).json({ error: "Admin secret code must be 8\u201364 characters." });
+      }
+      const envConfigured = Boolean(
+        process.env.ADMIN_SECRET_CODE?.trim() || process.env.ADMIN_SECRET_HASH?.trim()
+      );
+      if (envConfigured) {
+        return res.status(409).json({ error: "Admin secret is managed via server environment configuration." });
+      }
+      const db = getServerFirestoreForReq(req);
+      const adminAuth = getAdminAuth();
+      const bearer = (req.headers.authorization || "").startsWith("Bearer ") ? String(req.headers.authorization).slice(7).trim() : "";
+      let isGoogleAdmin = false;
+      if (bearer) {
+        try {
+          const decoded = adminAuth ? await adminAuth.verifyIdToken(bearer) : await verifyFirebaseIdTokenViaRest(bearer);
+          const verified = decoded?.emailVerified === true || decoded?.email_verified === true;
+          isGoogleAdmin = Boolean(decoded?.email && verified && isEmailMainAdmin(decoded.email));
+        } catch {
+          isGoogleAdmin = false;
+        }
+      }
+      const credRef = db.collection("system").doc("admin_credentials");
+      const existingCred = await credRef.get().catch(() => null);
+      if (existingCred?.exists && existingCred.data()?.hash && !isGoogleAdmin) {
+        return res.status(409).json({ error: "Main Admin secret code is already configured." });
+      }
+      const salt = crypto5.randomBytes(16).toString("hex");
+      const hash = crypto5.createHash("sha256").update(`${salt}:${cleanCode}`).digest("hex");
+      await credRef.set({
+        salt,
+        hash,
+        updatedAt: Date.now()
+      });
+      const deviceId = String(req.body?.deviceId || req.headers["x-device-id"] || "").trim().slice(0, 128);
+      const sessionId = createSignedAdminToken(deviceId);
+      await db.collection("system").doc("admin_session").set(
+        {
+          activeSessionId: sessionId,
+          deviceId,
+          loginTime: Date.now()
+        },
+        { merge: true }
+      ).catch(() => {
+      });
+      let customToken = null;
+      if (adminAuth) {
+        const uid = "main_admin_primary";
+        await db.collection("admins").doc(uid).set(
+          { uid, role: "main_admin", createdAt: Date.now() },
+          { merge: true }
+        ).catch(() => {
+        });
+        customToken = await adminAuth.createCustomToken(uid, { role: "main_admin" }).catch(() => null);
+      }
+      res.setHeader("Cache-Control", "no-store");
+      res.json({ ok: true, sessionId, customToken });
+    } catch {
+      res.status(500).json({ error: "Unable to complete initial admin setup." });
+    }
+  });
+  app2.post("/api/admin/login", authLimiter, async (req, res) => {
+    try {
+      const cleanCode = normalizeAdminSecret(req.body?.code);
+      const deviceId = String(req.body?.deviceId || req.headers["x-device-id"] || "").trim().slice(0, 128);
+      if (!cleanCode) {
+        return res.status(400).json({ error: "Activation secret code is required." });
+      }
+      const envCode = normalizeAdminSecret(process.env.ADMIN_SECRET_CODE || "");
+      const envHash = String(process.env.ADMIN_SECRET_HASH || "").trim().toLowerCase();
+      const envSalt = String(process.env.ADMIN_SALT_PREFIX || "");
+      const db = getServerFirestoreForReq(req);
+      let matched = false;
+      let hasConfigured = false;
+      if (envCode) {
+        hasConfigured = true;
+        matched = sha256TimingEqual(
+          crypto5.createHash("sha256").update(envCode).digest("hex"),
+          cleanCode
+        );
+      } else if (envHash) {
+        hasConfigured = true;
+        matched = sha256TimingEqual(envHash, `${envSalt}${cleanCode}`);
+      } else {
+        const credSnap = await db.collection("system").doc("admin_credentials").get().catch(() => null);
+        if (credSnap?.exists && credSnap.data()?.hash && credSnap.data()?.salt) {
+          hasConfigured = true;
+          matched = sha256TimingEqual(
+            String(credSnap.data().hash),
+            `${String(credSnap.data().salt)}:${cleanCode}`
+          );
+        }
+      }
+      if (!hasConfigured) {
+        return res.status(428).json({
+          ok: false,
+          needsSetup: true,
+          error: "Main Admin secret code is not configured yet. Complete one-time setup or sign in with Google Admin."
+        });
+      }
+      if (!matched) {
+        return res.status(401).json({ ok: false, error: "Invalid Main Admin secret code." });
+      }
+      const verifyOnly = Boolean(req.body?.verifyOnly);
+      if (verifyOnly) {
+        res.setHeader("Cache-Control", "no-store");
+        return res.json({ ok: true, verified: true });
+      }
+      const sessionId = createSignedAdminToken(deviceId);
+      await db.collection("system").doc("admin_session").set(
+        {
+          activeSessionId: sessionId,
+          deviceId,
+          loginTime: Date.now()
+        },
+        { merge: true }
+      ).catch(() => {
+      });
+      const adminAuth = getAdminAuth();
+      let customToken = null;
+      if (adminAuth) {
+        const uid = "main_admin_primary";
+        await db.collection("admins").doc(uid).set(
+          { uid, role: "main_admin", createdAt: Date.now() },
+          { merge: true }
+        ).catch(() => {
+        });
+        customToken = await adminAuth.createCustomToken(uid, { role: "main_admin" }).catch(() => null);
+      }
+      res.setHeader("Cache-Control", "no-store");
+      res.json({ ok: true, sessionId, customToken });
+    } catch {
+      res.status(500).json({ error: "Unable to verify Main Admin credentials." });
+    }
+  });
+  app2.post("/api/subadmin/login", authLimiter, async (req, res) => {
+    try {
+      const code = normalizeAdminSecret(req.body?.code);
+      const deviceId = String(req.body?.deviceId || req.headers["x-device-id"] || "").trim().slice(0, 128);
+      if (!code || code.length > 64) {
+        return res.status(400).json({ error: "Sub-Admin code is required." });
+      }
+      const db = getServerFirestoreForReq(req);
+      const adminAuth = getAdminAuth();
+      const bearer = (req.headers.authorization || "").startsWith("Bearer ") ? String(req.headers.authorization).slice(7).trim() : "";
+      let callerUid = "";
+      if (bearer) {
+        try {
+          const decoded = adminAuth ? await adminAuth.verifyIdToken(bearer) : await verifyFirebaseIdTokenViaRest(bearer);
+          if (decoded?.uid) callerUid = decoded.uid;
+        } catch {
+        }
+      }
+      const subSnap = await db.collection("sub_admins").doc(code).get().catch(() => null);
+      if (!subSnap || !subSnap.exists) {
+        return res.status(404).json({ error: "Sub-Admin code not found." });
+      }
+      const subData = subSnap.data();
+      if (subData.status === "disabled") {
+        return res.status(403).json({ error: "This Sub-Admin account is disabled.", code: "SUBADMIN_DISABLED" });
+      }
+      const profileId = String(subData.publicProfileId || deriveServerSubAdminProfileId(code));
+      const now = Date.now();
+      const patch = {
+        activeDeviceId: deviceId,
+        lastLoginAt: now,
+        updatedAt: now,
+        publicProfileId: profileId
+      };
+      if (callerUid) patch.activeUid = callerUid;
+      await db.collection("sub_admins").doc(code).set(patch, { merge: true }).catch(() => {
+      });
+      await db.collection("sub_admin_profiles").doc(profileId).set(
+        {
+          id: profileId,
+          name: String(subData.name || "Instructor"),
+          courseId: String(subData.courseId || ""),
+          courseTitle: String(subData.courseTitle || ""),
+          courseIds: Array.isArray(subData.courseIds) ? subData.courseIds : [],
+          courseTitles: Array.isArray(subData.courseTitles) ? subData.courseTitles : [],
+          ...subData.avatarUrl ? { avatarUrl: String(subData.avatarUrl) } : {},
+          status: subData.status || "active",
+          ...callerUid ? { activeUid: callerUid } : {},
+          updatedAt: now
+        },
+        { merge: true }
+      ).catch(() => {
+      });
+      res.setHeader("Cache-Control", "no-store");
+      res.json({
+        ok: true,
+        subAdmin: {
+          ...subData,
+          id: subSnap.id,
+          code,
+          publicProfileId: profileId,
+          ...callerUid ? { activeUid: callerUid } : {},
+          activeDeviceId: deviceId,
+          lastLoginAt: now
+        }
+      });
+    } catch {
+      res.status(500).json({ error: "Unable to verify Sub-Admin login." });
+    }
+  });
   app2.post("/api/live-encrypt", liveEncryptLimiter, async (req, res) => {
     try {
       const { zoomLink } = req.body || {};
-      const adminSessionId = String(req.headers["x-admin-session-id"] || "").trim();
-      const subAdminCode = String(req.headers["x-subadmin-code"] || "").trim();
-      const hasBearer = Boolean(req.headers.authorization?.startsWith("Bearer "));
-      if (!adminSessionId && !subAdminCode && !hasBearer) {
-        return res.status(401).json({ error: "Unauthorized: instructor credentials required." });
-      }
-      if (adminSessionId || subAdminCode || hasBearer) {
-        try {
-          const db = getServerFirestoreForReq(req);
-          const verifiedAdmin = await verifyAdminIdentity(req, db, getAdminAuth());
-          if (!verifiedAdmin && hasBearer && !adminSessionId && !subAdminCode) {
-            return res.status(403).json({ error: "Forbidden: admin or sub-admin required." });
-          }
-        } catch {
-        }
+      const db = getServerFirestoreForReq(req);
+      const verifiedAdmin = await verifyAdminIdentity(req, db, getAdminAuth());
+      if (!verifiedAdmin) {
+        return res.status(403).json({ error: "Forbidden: verified Main Admin or Sub-Admin required." });
       }
       const encryptedZoomLink = encryptZoomUrl(String(zoomLink || ""));
       if (!encryptedZoomLink) {
@@ -3576,21 +3904,47 @@ function mountSharedApiMiddlewareAndRoutes(app2) {
       res.status(500).json({ error: "Unable to decrypt meeting URL" });
     }
   });
-  app2.post("/api/live-join-token", liveJoinLimiter, (req, res) => {
+  app2.post("/api/live-join-token", liveJoinLimiter, async (req, res) => {
     try {
-      const { encryptedZoomLink, zoomLink, studentName, sessionTitle, courseTitle } = req.body || {};
-      const decrypted = decryptZoomUrl(String(encryptedZoomLink || zoomLink || ""));
+      const { sessionId, courseId, encryptedZoomLink, zoomLink, studentName, sessionTitle, courseTitle } = req.body || {};
+      const targetCourseId = String(courseId || "").trim();
+      if (!targetCourseId) {
+        return res.status(400).json({ error: "Course ID is required." });
+      }
+      const db = getServerFirestoreForReq(req);
+      const enrollmentCtx = await verifyStudentEnrollment(req, db, getAdminAuth(), targetCourseId);
+      if (!enrollmentCtx.authorized) {
+        return res.status(403).json({
+          error: enrollmentCtx.reason || "Enrollment verification required to join live classes.",
+          code: "ENROLLMENT_REQUIRED"
+        });
+      }
+      let rawLinkOrCipher = String(encryptedZoomLink || zoomLink || "").trim();
+      if (sessionId && typeof sessionId === "string") {
+        try {
+          const secSnap = await db.collection("live_session_secrets").doc(sessionId.trim()).get();
+          if (secSnap?.exists) {
+            const secData = secSnap.data();
+            if (secData?.courseId && secData.courseId !== targetCourseId) {
+              return res.status(403).json({ error: "Session course mismatch." });
+            }
+            rawLinkOrCipher = String(secData?.encryptedZoomLink || secData?.zoomLink || rawLinkOrCipher);
+          }
+        } catch {
+        }
+      }
+      const decrypted = decryptZoomUrl(rawLinkOrCipher);
       if (!decrypted) {
         return res.status(400).json({ error: "Invalid meeting URL" });
       }
-      const urls = buildZoomUrls(decrypted, String(studentName || "Student"));
+      const urls = buildZoomUrls(decrypted, String(enrollmentCtx.studentName || studentName || "Student"));
       if (!urls) {
         return res.status(400).json({ error: "Invalid meeting URL" });
       }
       const token = encryptLivePayload({
         w: urls.webUrl,
         e: urls.embedUrl,
-        s: String(studentName || "Student").slice(0, 60),
+        s: String(enrollmentCtx.studentName || studentName || "Student").slice(0, 60),
         t: String(sessionTitle || "Live Class Session").slice(0, 100),
         c: String(courseTitle || "HamroLms Live").slice(0, 100),
         exp: Date.now() + 15 * 60 * 1e3
