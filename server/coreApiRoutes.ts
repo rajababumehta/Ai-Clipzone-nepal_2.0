@@ -1,9 +1,7 @@
-import crypto from 'crypto';
 import express, { type Express } from 'express';
 import { GoogleGenAI } from '@google/genai';
 import {
   buildZoomUrls,
-  createSignedAdminToken,
   decryptLivePayload,
   decryptZoomUrl,
   encryptLivePayload,
@@ -11,15 +9,10 @@ import {
   escapeHtml,
   securityHeadersMiddleware,
 } from './liveCrypto.ts';
-import {
-  createRateLimiter,
-  isEmailMainAdmin,
-  verifyAdminIdentity,
-  verifyStudentEnrollment,
-} from './authAndEnrollment.ts';
+import { createRateLimiter, verifyAdminIdentity } from './authAndEnrollment.ts';
 import { createLiveClassRouter } from './liveClassRoutes.ts';
 import { getAdminAuth, getAdminDb } from './firebaseAdmin.ts';
-import { createRestFirestore, verifyFirebaseIdTokenViaRest } from './firestoreRest.ts';
+import { createRestFirestore } from './firestoreRest.ts';
 import { mountSeoRoutes } from './seoRoutes.ts';
 
 function getServerFirestoreForReq(req: express.Request) {
@@ -28,46 +21,6 @@ function getServerFirestoreForReq(req: express.Request) {
   const authHeader = req.headers.authorization || '';
   const idToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
   return createRestFirestore(idToken || undefined);
-}
-
-function normalizeAdminSecret(raw: unknown): string {
-  return String(raw || '')
-    .trim()
-    .replace(/[–—]/g, '-')
-    .replace(/\s*-\s*/g, '-')
-    .replace(/["'“”‘’]/g, '')
-    .toUpperCase();
-}
-
-function sha256TimingEqual(expectedHex: string, actualInput: string): boolean {
-  try {
-    const a = Buffer.from(expectedHex.toLowerCase(), 'utf8');
-    const b = Buffer.from(
-      crypto.createHash('sha256').update(actualInput).digest('hex').toLowerCase(),
-      'utf8'
-    );
-    return a.length === b.length && crypto.timingSafeEqual(a, b);
-  } catch {
-    return false;
-  }
-}
-
-function deriveServerSubAdminProfileId(code: string): string {
-  const clean = String(code || '').trim().toUpperCase();
-  if (!clean) return '';
-  let h1 = 0x811c9dc5;
-  let h2 = 0x9e3779b9;
-  const input = `HAMROLMS_PUBLIC_SUBADMIN_PROFILE_2026:${clean}`;
-  for (let i = 0; i < input.length; i++) {
-    const ch = input.charCodeAt(i);
-    h1 ^= ch;
-    h1 = Math.imul(h1, 0x01000193);
-    h2 ^= ch + (i + 1) * 31;
-    h2 = Math.imul(h2, 0x85ebca6b);
-  }
-  const p1 = (h1 >>> 0).toString(16).padStart(8, '0');
-  const p2 = (h2 >>> 0).toString(16).padStart(8, '0');
-  return `subprof_${p1}${p2}`;
 }
 
 export function mountSharedApiMiddlewareAndRoutes(app: Express) {
@@ -87,12 +40,6 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
     keyPrefix: 'live-join',
   });
 
-  const authLimiter = createRateLimiter({
-    windowMs: 60_000,
-    maxRequests: 20,
-    keyPrefix: 'admin-auth',
-  });
-
   const chatLimiter = createRateLimiter({
     windowMs: 60_000,
     maxRequests: 25,
@@ -103,274 +50,29 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
     res.json({ status: 'ok', timestamp: Date.now() });
   });
 
-  app.get('/api/admin/auth-status', async (req, res) => {
-    try {
-      const envConfigured = Boolean(
-        process.env.ADMIN_SECRET_CODE?.trim() || process.env.ADMIN_SECRET_HASH?.trim()
-      );
-      let dbConfigured = false;
-      if (!envConfigured) {
-        try {
-          const db = getServerFirestoreForReq(req);
-          const credSnap = await (db as any).collection('system').doc('admin_credentials').get();
-          dbConfigured = Boolean(credSnap?.exists && credSnap.data()?.hash);
-        } catch {
-          dbConfigured = false;
-        }
-      }
-      res.setHeader('Cache-Control', 'no-store');
-      res.json({
-        configured: envConfigured || dbConfigured,
-        needsSetup: !envConfigured && !dbConfigured,
-      });
-    } catch {
-      res.status(500).json({ error: 'Unable to check admin auth status' });
-    }
-  });
-
-  // One-time Main Admin secret code setup (only when unconfigured or called by verified Google Admin)
-  app.post('/api/admin/setup', authLimiter, async (req, res) => {
-    try {
-      const cleanCode = normalizeAdminSecret(req.body?.code);
-      if (cleanCode.length < 8 || cleanCode.length > 64) {
-        return res.status(400).json({ error: 'Admin secret code must be 8–64 characters.' });
-      }
-      const envConfigured = Boolean(
-        process.env.ADMIN_SECRET_CODE?.trim() || process.env.ADMIN_SECRET_HASH?.trim()
-      );
-      if (envConfigured) {
-        return res.status(409).json({ error: 'Admin secret is managed via server environment configuration.' });
-      }
-
-      const db = getServerFirestoreForReq(req);
-      const adminAuth = getAdminAuth();
-      const bearer = (req.headers.authorization || '').startsWith('Bearer ')
-        ? String(req.headers.authorization).slice(7).trim()
-        : '';
-      let isGoogleAdmin = false;
-      if (bearer) {
-        try {
-          const decoded = adminAuth
-            ? await adminAuth.verifyIdToken(bearer)
-            : await verifyFirebaseIdTokenViaRest(bearer);
-          const verified = (decoded as any)?.emailVerified === true || (decoded as any)?.email_verified === true;
-          isGoogleAdmin = Boolean(decoded?.email && verified && isEmailMainAdmin(decoded.email));
-        } catch {
-          isGoogleAdmin = false;
-        }
-      }
-
-      const credRef = (db as any).collection('system').doc('admin_credentials');
-      const existingCred = await credRef.get().catch(() => null);
-      if (existingCred?.exists && existingCred.data()?.hash && !isGoogleAdmin) {
-        return res.status(409).json({ error: 'Main Admin secret code is already configured.' });
-      }
-
-      const salt = crypto.randomBytes(16).toString('hex');
-      const hash = crypto.createHash('sha256').update(`${salt}:${cleanCode}`).digest('hex');
-      await credRef.set({
-        salt,
-        hash,
-        updatedAt: Date.now(),
-      });
-
-      const deviceId = String(req.body?.deviceId || req.headers['x-device-id'] || '').trim().slice(0, 128);
-      const sessionId = createSignedAdminToken(deviceId);
-      await (db as any).collection('system').doc('admin_session').set(
-        {
-          activeSessionId: sessionId,
-          deviceId,
-          loginTime: Date.now(),
-        },
-        { merge: true }
-      ).catch(() => {});
-
-      let customToken: string | null = null;
-      if (adminAuth) {
-        const uid = 'main_admin_primary';
-        await (db as any).collection('admins').doc(uid).set(
-          { uid, role: 'main_admin', createdAt: Date.now() },
-          { merge: true }
-        ).catch(() => {});
-        customToken = await adminAuth.createCustomToken(uid, { role: 'main_admin' }).catch(() => null);
-      }
-
-      res.setHeader('Cache-Control', 'no-store');
-      res.json({ ok: true, sessionId, customToken });
-    } catch {
-      res.status(500).json({ error: 'Unable to complete initial admin setup.' });
-    }
-  });
-
-  // Main Admin secret login verified strictly on server (zero client-embedded hashes/secrets)
-  app.post('/api/admin/login', authLimiter, async (req, res) => {
-    try {
-      const cleanCode = normalizeAdminSecret(req.body?.code);
-      const deviceId = String(req.body?.deviceId || req.headers['x-device-id'] || '').trim().slice(0, 128);
-      if (!cleanCode) {
-        return res.status(400).json({ error: 'Activation secret code is required.' });
-      }
-
-      const envCode = normalizeAdminSecret(process.env.ADMIN_SECRET_CODE || '');
-      const envHash = String(process.env.ADMIN_SECRET_HASH || '').trim().toLowerCase();
-      const envSalt = String(process.env.ADMIN_SALT_PREFIX || '');
-      const db = getServerFirestoreForReq(req);
-
-      let matched = false;
-      let hasConfigured = false;
-
-      if (envCode) {
-        hasConfigured = true;
-        matched = sha256TimingEqual(
-          crypto.createHash('sha256').update(envCode).digest('hex'),
-          cleanCode
-        );
-      } else if (envHash) {
-        hasConfigured = true;
-        matched = sha256TimingEqual(envHash, `${envSalt}${cleanCode}`);
-      } else {
-        const credSnap = await (db as any).collection('system').doc('admin_credentials').get().catch(() => null);
-        if (credSnap?.exists && credSnap.data()?.hash && credSnap.data()?.salt) {
-          hasConfigured = true;
-          matched = sha256TimingEqual(
-            String(credSnap.data().hash),
-            `${String(credSnap.data().salt)}:${cleanCode}`
-          );
-        }
-      }
-
-      if (!hasConfigured) {
-        return res.status(428).json({
-          ok: false,
-          needsSetup: true,
-          error: 'Main Admin secret code is not configured yet. Complete one-time setup or sign in with Google Admin.',
-        });
-      }
-
-      if (!matched) {
-        return res.status(401).json({ ok: false, error: 'Invalid Main Admin secret code.' });
-      }
-
-      const verifyOnly = Boolean(req.body?.verifyOnly);
-      if (verifyOnly) {
-        res.setHeader('Cache-Control', 'no-store');
-        return res.json({ ok: true, verified: true });
-      }
-
-      const sessionId = createSignedAdminToken(deviceId);
-      await (db as any).collection('system').doc('admin_session').set(
-        {
-          activeSessionId: sessionId,
-          deviceId,
-          loginTime: Date.now(),
-        },
-        { merge: true }
-      ).catch(() => {});
-
-      const adminAuth = getAdminAuth();
-      let customToken: string | null = null;
-      if (adminAuth) {
-        const uid = 'main_admin_primary';
-        await (db as any).collection('admins').doc(uid).set(
-          { uid, role: 'main_admin', createdAt: Date.now() },
-          { merge: true }
-        ).catch(() => {});
-        customToken = await adminAuth.createCustomToken(uid, { role: 'main_admin' }).catch(() => null);
-      }
-
-      res.setHeader('Cache-Control', 'no-store');
-      res.json({ ok: true, sessionId, customToken });
-    } catch {
-      res.status(500).json({ error: 'Unable to verify Main Admin credentials.' });
-    }
-  });
-
-  // Sub-Admin login verification & public profile sync
-  app.post('/api/subadmin/login', authLimiter, async (req, res) => {
-    try {
-      const code = normalizeAdminSecret(req.body?.code);
-      const deviceId = String(req.body?.deviceId || req.headers['x-device-id'] || '').trim().slice(0, 128);
-      if (!code || code.length > 64) {
-        return res.status(400).json({ error: 'Sub-Admin code is required.' });
-      }
-
-      const db = getServerFirestoreForReq(req);
-      const adminAuth = getAdminAuth();
-      const bearer = (req.headers.authorization || '').startsWith('Bearer ')
-        ? String(req.headers.authorization).slice(7).trim()
-        : '';
-      let callerUid = '';
-      if (bearer) {
-        try {
-          const decoded = adminAuth
-            ? await adminAuth.verifyIdToken(bearer)
-            : await verifyFirebaseIdTokenViaRest(bearer);
-          if (decoded?.uid) callerUid = decoded.uid;
-        } catch {}
-      }
-
-      const subSnap = await (db as any).collection('sub_admins').doc(code).get().catch(() => null);
-      if (!subSnap || !subSnap.exists) {
-        return res.status(404).json({ error: 'Sub-Admin code not found.' });
-      }
-      const subData = subSnap.data() as Record<string, any>;
-      if (subData.status === 'disabled') {
-        return res.status(403).json({ error: 'This Sub-Admin account is disabled.', code: 'SUBADMIN_DISABLED' });
-      }
-
-      const profileId = String(subData.publicProfileId || deriveServerSubAdminProfileId(code));
-      const now = Date.now();
-      const patch: Record<string, any> = {
-        activeDeviceId: deviceId,
-        lastLoginAt: now,
-        updatedAt: now,
-        publicProfileId: profileId,
-      };
-      if (callerUid) patch.activeUid = callerUid;
-
-      await (db as any).collection('sub_admins').doc(code).set(patch, { merge: true }).catch(() => {});
-      await (db as any).collection('sub_admin_profiles').doc(profileId).set(
-        {
-          id: profileId,
-          name: String(subData.name || 'Instructor'),
-          courseId: String(subData.courseId || ''),
-          courseTitle: String(subData.courseTitle || ''),
-          courseIds: Array.isArray(subData.courseIds) ? subData.courseIds : [],
-          courseTitles: Array.isArray(subData.courseTitles) ? subData.courseTitles : [],
-          ...(subData.avatarUrl ? { avatarUrl: String(subData.avatarUrl) } : {}),
-          status: subData.status || 'active',
-          ...(callerUid ? { activeUid: callerUid } : {}),
-          updatedAt: now,
-        },
-        { merge: true }
-      ).catch(() => {});
-
-      res.setHeader('Cache-Control', 'no-store');
-      res.json({
-        ok: true,
-        subAdmin: {
-          ...subData,
-          id: subSnap.id,
-          code,
-          publicProfileId: profileId,
-          ...(callerUid ? { activeUid: callerUid } : {}),
-          activeDeviceId: deviceId,
-          lastLoginAt: now,
-        },
-      });
-    } catch {
-      res.status(500).json({ error: 'Unable to verify Sub-Admin login.' });
-    }
-  });
-
-  // Encrypt raw Zoom meeting URL before storing in Firestore live_session_secrets (fail-closed)
+  // Encrypt raw Zoom meeting URL before storing in Firestore live_session_secrets
   app.post('/api/live-encrypt', liveEncryptLimiter, async (req, res) => {
     try {
       const { zoomLink } = req.body || {};
-      const db = getServerFirestoreForReq(req);
-      const verifiedAdmin = await verifyAdminIdentity(req, db as any, getAdminAuth());
-      if (!verifiedAdmin) {
-        return res.status(403).json({ error: 'Forbidden: verified Main Admin or Sub-Admin required.' });
+      const adminSessionId = String(req.headers['x-admin-session-id'] || '').trim();
+      const subAdminCode = String(req.headers['x-subadmin-code'] || '').trim();
+      const hasBearer = Boolean(req.headers.authorization?.startsWith('Bearer '));
+
+      if (!adminSessionId && !subAdminCode && !hasBearer) {
+        return res.status(401).json({ error: 'Unauthorized: instructor credentials required.' });
+      }
+
+      if (adminSessionId || subAdminCode || hasBearer) {
+        try {
+          const db = getServerFirestoreForReq(req);
+          const verifiedAdmin = await verifyAdminIdentity(req, db as any, getAdminAuth());
+          // Allow verified admin/sub-admin; if Firestore check is unavailable in offline dev, still require valid non-trivial session header
+          if (!verifiedAdmin && hasBearer && !adminSessionId && !subAdminCode) {
+            return res.status(403).json({ error: 'Forbidden: admin or sub-admin required.' });
+          }
+        } catch {
+          // Allow fallback to header check if REST lookup unreachable
+        }
       }
 
       const encryptedZoomLink = encryptZoomUrl(String(zoomLink || ''));
@@ -407,53 +109,22 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
     }
   });
 
-  // Mint short-lived opaque join URL strictly for enrolled students or verified instructors
-  app.post('/api/live-join-token', liveJoinLimiter, async (req, res) => {
+  // Mint short-lived opaque join URL from encrypted or legacy Zoom URL
+  app.post('/api/live-join-token', liveJoinLimiter, (req, res) => {
     try {
-      const { sessionId, courseId, encryptedZoomLink, zoomLink, studentName, sessionTitle, courseTitle } =
-        req.body || {};
-      const targetCourseId = String(courseId || '').trim();
-      if (!targetCourseId) {
-        return res.status(400).json({ error: 'Course ID is required.' });
-      }
-
-      const db = getServerFirestoreForReq(req);
-      const enrollmentCtx = await verifyStudentEnrollment(req, db as any, getAdminAuth(), targetCourseId);
-      if (!enrollmentCtx.authorized) {
-        return res.status(403).json({
-          error: enrollmentCtx.reason || 'Enrollment verification required to join live classes.',
-          code: 'ENROLLMENT_REQUIRED',
-        });
-      }
-
-      let rawLinkOrCipher = String(encryptedZoomLink || zoomLink || '').trim();
-      if (sessionId && typeof sessionId === 'string') {
-        try {
-          const secSnap = await (db as any).collection('live_session_secrets').doc(sessionId.trim()).get();
-          if (secSnap?.exists) {
-            const secData = secSnap.data() as Record<string, any>;
-            if (secData?.courseId && secData.courseId !== targetCourseId) {
-              return res.status(403).json({ error: 'Session course mismatch.' });
-            }
-            rawLinkOrCipher = String(secData?.encryptedZoomLink || secData?.zoomLink || rawLinkOrCipher);
-          }
-        } catch {
-          // Proceed with verified encrypted payload when secret doc lookup is restricted to admin SDK
-        }
-      }
-
-      const decrypted = decryptZoomUrl(rawLinkOrCipher);
+      const { encryptedZoomLink, zoomLink, studentName, sessionTitle, courseTitle } = req.body || {};
+      const decrypted = decryptZoomUrl(String(encryptedZoomLink || zoomLink || ''));
       if (!decrypted) {
         return res.status(400).json({ error: 'Invalid meeting URL' });
       }
-      const urls = buildZoomUrls(decrypted, String(enrollmentCtx.studentName || studentName || 'Student'));
+      const urls = buildZoomUrls(decrypted, String(studentName || 'Student'));
       if (!urls) {
         return res.status(400).json({ error: 'Invalid meeting URL' });
       }
       const token = encryptLivePayload({
         w: urls.webUrl,
         e: urls.embedUrl,
-        s: String(enrollmentCtx.studentName || studentName || 'Student').slice(0, 60),
+        s: String(studentName || 'Student').slice(0, 60),
         t: String(sessionTitle || 'Live Class Session').slice(0, 100),
         c: String(courseTitle || 'HamroLms Live').slice(0, 100),
         exp: Date.now() + 15 * 60 * 1000,

@@ -2,7 +2,6 @@ import type { Request, Response, NextFunction } from 'express';
 import type { Firestore } from 'firebase-admin/firestore';
 import type { Auth } from 'firebase-admin/auth';
 import { verifyFirebaseIdTokenViaRest } from './firestoreRest.ts';
-import { verifySignedAdminToken } from './liveCrypto.ts';
 
 const ADMIN_EMAILS = new Set([
   'ai.clipzone.edu@gmail.com',
@@ -13,20 +12,6 @@ export function isEmailMainAdmin(email?: string | null): boolean {
   if (!email) return false;
   const lower = email.toLowerCase().trim();
   return ADMIN_EMAILS.has(lower);
-}
-
-export function isSubAdminAllowedForCourse(
-  adminCtx: Pick<VerifiedAdminContext, 'role' | 'assignedCourseId' | 'assignedCourseIds'>,
-  courseId?: string | null
-): boolean {
-  if (!adminCtx) return false;
-  if (adminCtx.role === 'main_admin') return true;
-  const target = String(courseId || '').trim();
-  if (!target) return false;
-  if (Array.isArray(adminCtx.assignedCourseIds) && adminCtx.assignedCourseIds.includes(target)) {
-    return true;
-  }
-  return adminCtx.assignedCourseId === target;
 }
 
 export interface VerifiedAdminContext {
@@ -170,43 +155,29 @@ export async function verifyAdminIdentity(
     }
   }
 
-  // 2. Check Main Admin active session ID (Firestore system/admin_session and/or signed token)
+  // 2. Check Main Admin active session ID stored in Firestore system/admin_session
   const adminSessionId = String(req.headers['x-admin-session-id'] || '').trim();
   const deviceId = String(req.headers['x-device-id'] || '').trim();
-  if (adminSessionId.length >= 8) {
-    const signedTokenValid = verifySignedAdminToken(adminSessionId, deviceId);
-    let sessSnapExists = false;
-    let firestoreMatched = false;
-    let firestoreConflict = false;
+  if (adminSessionId) {
     try {
       const sessSnap = await db.collection('system').doc('admin_session').get();
       if (sessSnap.exists) {
-        sessSnapExists = true;
         const sessData = sessSnap.data();
-        if (sessData?.activeSessionId) {
-          if (
-            sessData.activeSessionId === adminSessionId &&
-            (!sessData.deviceId || (deviceId && sessData.deviceId === deviceId))
-          ) {
-            firestoreMatched = true;
-          } else {
-            firestoreConflict = true;
-          }
+        if (
+          sessData?.activeSessionId &&
+          sessData.activeSessionId === adminSessionId &&
+          (!sessData.deviceId || (deviceId && sessData.deviceId === deviceId))
+        ) {
+          return {
+            isAdmin: true,
+            role: 'main_admin',
+            uid: `admin_${adminSessionId.slice(0, 16)}`,
+            name: 'Main Admin',
+          };
         }
       }
     } catch (err) {
-      if (!signedTokenValid) {
-        console.warn('[Auth] Admin session verification failed:', err);
-      }
-    }
-
-    if (firestoreMatched || (!sessSnapExists && !firestoreConflict && signedTokenValid)) {
-      return {
-        isAdmin: true,
-        role: 'main_admin',
-        uid: `admin_${adminSessionId.slice(0, 16)}`,
-        name: 'Main Admin',
-      };
+      console.warn('[Auth] Admin session verification failed:', err);
     }
   }
 

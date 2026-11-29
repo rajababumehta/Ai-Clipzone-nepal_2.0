@@ -71,10 +71,7 @@ async function startServer() {
   // Serve static files & Vite dev middleware
   const isDev = process.argv.includes("--port") || process.env.NODE_ENV === "development";
   const distPath = path.join(process.cwd(), "dist");
-  const prodShellPath = fs.existsSync(path.join(distPath, "_app_shell.html"))
-    ? path.join(distPath, "_app_shell.html")
-    : path.join(distPath, "index.html");
-  const isProduction = process.env.NODE_ENV === "production" || (!isDev && fs.existsSync(prodShellPath));
+  const isProduction = process.env.NODE_ENV === "production" || (!isDev && fs.existsSync(path.join(distPath, "index.html")));
 
   if (!isProduction) {
     const vitePromise = import("vite").then(({ createServer: createViteServer }) =>
@@ -91,30 +88,6 @@ async function startServer() {
     app.use(async (req, res, next) => {
       try {
         const vite = await vitePromise;
-        const reqPath = req.path || "/";
-        const acceptHeader = String(req.headers.accept || "");
-        const isPageHtmlRequest =
-          req.method === "GET" &&
-          acceptHeader.includes("text/html") &&
-          !reqPath.startsWith("/api/") &&
-          !reqPath.startsWith("/src/") &&
-          !reqPath.startsWith("/@") &&
-          !reqPath.startsWith("/node_modules/") &&
-          !reqPath.startsWith("/assets/") &&
-          !/\.[a-z0-9]{2,6}$/i.test(reqPath);
-
-        if (isPageHtmlRequest) {
-          try {
-            const rawTemplate = fs.readFileSync(path.join(process.cwd(), "index.html"), "utf-8");
-            const transformed = await vite.transformIndexHtml(req.originalUrl || reqPath, rawTemplate);
-            const { html, statusCode } = await injectRouteSeoMeta(transformed, reqPath, resolvePublicOrigin(req));
-            res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
-            return res.status(statusCode).type("html").send(html);
-          } catch {
-            // Fall through to standard Vite middleware on error
-          }
-        }
-
         vite.middlewares(req, res, next);
       } catch (err) {
         next(err);
@@ -123,7 +96,6 @@ async function startServer() {
   } else {
     app.use(
       express.static(distPath, {
-        index: false,
         setHeaders: (res, filePath) => {
           if (filePath.endsWith(".html")) {
             res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
@@ -133,19 +105,14 @@ async function startServer() {
     );
     app.get("*", async (req, res) => {
       try {
-        const indexPath = fs.existsSync(path.join(distPath, "_app_shell.html"))
-          ? path.join(distPath, "_app_shell.html")
-          : path.join(distPath, "index.html");
+        const indexPath = path.join(distPath, "index.html");
         const rawHtml = fs.readFileSync(indexPath, "utf-8");
         const { html, statusCode } = await injectRouteSeoMeta(rawHtml, req.path, resolvePublicOrigin(req));
         res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
         res.status(statusCode).type("html").send(html);
       } catch {
         res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
-        const fallbackPath = fs.existsSync(path.join(distPath, "_app_shell.html"))
-          ? path.join(distPath, "_app_shell.html")
-          : path.join(distPath, "index.html");
-        res.sendFile(fallbackPath);
+        res.sendFile(path.join(distPath, "index.html"));
       }
     });
   }
