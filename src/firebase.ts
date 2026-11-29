@@ -150,7 +150,7 @@ async function fetchRestActiveSubAdminsSafe(
       cache: 'no-store',
       body: JSON.stringify({
         structuredQuery: {
-          from: [{ collectionId: 'sub_admins' }],
+          from: [{ collectionId: 'sub_admin_profiles' }],
           where: {
             fieldFilter: {
               field: { fieldPath: 'status' },
@@ -172,12 +172,14 @@ async function fetchRestActiveSubAdminsSafe(
       // Public-safe fields only (never expose secret `code` or `activeDeviceId` from public bootstrap)
       subs.push({
         id: d.id,
+        publicProfileId: d.id,
         name: String(d.name),
         courseId: String(d.courseId || ''),
         courseTitle: String(d.courseTitle || ''),
         courseIds: Array.isArray(d.courseIds) ? d.courseIds.map(String).filter(Boolean) : [],
         courseTitles: Array.isArray(d.courseTitles) ? d.courseTitles.map(String).filter(Boolean) : [],
         avatarUrl: d.avatarUrl ? String(d.avatarUrl) : undefined,
+        activeUid: d.activeUid ? String(d.activeUid) : undefined,
         status: 'active',
       });
     }

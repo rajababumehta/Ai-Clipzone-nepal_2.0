@@ -87,7 +87,12 @@ function createInMemoryFirestore() {
         docs = docs.filter((docSnap) => {
           const val = docSnap.data()[f.field];
           if (f.op === '==') return val === f.value;
+          if (f.op === '!=') return val !== f.value;
+          if (f.op === 'in') return Array.isArray(f.value) && f.value.includes(val);
           if (f.op === 'array-contains') return Array.isArray(val) && val.includes(f.value);
+          if (f.op === 'array-contains-any') {
+            return Array.isArray(val) && Array.isArray(f.value) && f.value.some((v: any) => val.includes(v));
+          }
           return true;
         });
       }
@@ -326,7 +331,7 @@ const OTHER_COURSE_HEADERS = {
 // Tests
 // ============================================================================
 
-test('Zoom Service: S2S OAuth enforces waiting_room=true, 40m default & token caching', async () => {
+test('Zoom Service: S2S OAuth enforces waiting_room=false, join_before_host=true, 40m default & token caching', async () => {
   process.env.ZOOM_ACCOUNT_ID = 'acc_test';
   process.env.ZOOM_CLIENT_ID = 'client_test';
   process.env.ZOOM_CLIENT_SECRET = 'secret_test';
@@ -365,8 +370,8 @@ test('Zoom Service: S2S OAuth enforces waiting_room=true, 40m default & token ca
   assert.equal(result.durationMinutes, 40);
   const createCall = calls.find((c) => c.url.includes('/meetings'));
   assert.ok(createCall);
-  assert.equal(createCall!.body.settings.waiting_room, true);
-  assert.equal(createCall!.body.settings.join_before_host, false);
+  assert.equal(createCall!.body.settings.waiting_room, false);
+  assert.equal(createCall!.body.settings.join_before_host, true);
   assert.equal(createCall!.body.settings.mute_upon_entry, true);
   assert.equal(createCall!.body.duration, 40);
 });

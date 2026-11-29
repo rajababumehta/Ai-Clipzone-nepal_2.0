@@ -20,7 +20,7 @@ import {
   buildWebApplicationSchema,
   buildWebsiteSchema,
 } from './seoSchema.ts';
-import { resolveCourseInstructor } from '../data/instructors.ts';
+import { CORE_INSTRUCTORS, resolveCourseInstructor } from '../data/instructors.ts';
 
 export interface ArticleOpenGraphMeta {
   publishedTime?: string;
@@ -251,7 +251,7 @@ export function generateDynamicPageMetadata(
         robotsDirective = 'noindex, nofollow';
       }
     } else {
-      const instructor = resolveCourseInstructor(targetCourse, input.publicInstructors);
+      const instructor = resolveCourseInstructor(targetCourse, input.publicInstructors) || CORE_INSTRUCTORS[0];
       const courseMeta = buildCourseSeoMetadata(
         targetCourse,
         instructor,
