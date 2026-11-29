@@ -668,7 +668,7 @@ function mergePublicInstructors(courses, subAdmins) {
   return Array.from(bySlug.values());
 }
 
-async function fetchJsonWithTimeout(url, init = {}, timeoutMs = 2800) {
+async function fetchJsonWithTimeout(url, init = {}, timeoutMs = 1800) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -696,7 +696,7 @@ export async function fetchPublicCatalogSnapshot() {
 
   try {
     const baseUrl = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/${FIREBASE_DATABASE_ID}/documents`;
-    const [configJson, coursesJson, subAdminProfilesJson, siteSettingsJson, paymentQrJson] = await Promise.all([
+    const [configJson, coursesJson, subAdminsJson, siteSettingsJson, paymentQrJson] = await Promise.all([
       fetchJsonWithTimeout(`${baseUrl}/system/config`),
       fetchJsonWithTimeout(`${baseUrl}:runQuery`, {
         method: 'POST',
@@ -713,7 +713,7 @@ export async function fetchPublicCatalogSnapshot() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           structuredQuery: {
-            from: [{ collectionId: 'sub_admin_profiles' }],
+            from: [{ collectionId: 'sub_admins' }],
             where: {
               fieldFilter: {
                 field: { fieldPath: 'status' },
@@ -797,36 +797,26 @@ export async function fetchPublicCatalogSnapshot() {
       courses = courses.filter((c) => !deletedIds.includes(c.id));
     }
 
-    if (Array.isArray(subAdminProfilesJson)) {
-      for (const row of subAdminProfilesJson) {
+    if (Array.isArray(subAdminsJson)) {
+      subAdminsFetched = true;
+      for (const row of subAdminsJson) {
         if (!row?.document?.fields) continue;
         const d = fromFirestoreDoc(row.document);
         if (d.status !== 'active' || !d.name) continue;
         // Public-only fields; NEVER expose login `code` or `activeDeviceId`
         subAdmins.push({
-          id: String(row.document.name?.split('/').pop() || d.id || ''),
-          publicProfileId: String(row.document.name?.split('/').pop() || d.id || ''),
+          id: String(row.document.name?.split('/').pop() || ''),
           name: String(d.name),
           courseId: String(d.courseId || ''),
           courseTitle: String(d.courseTitle || ''),
           courseIds: Array.isArray(d.courseIds) ? d.courseIds.map(String).filter(Boolean) : [],
           courseTitles: Array.isArray(d.courseTitles) ? d.courseTitles.map(String).filter(Boolean) : [],
           avatarUrl: d.avatarUrl ? String(d.avatarUrl) : undefined,
-          activeUid: d.activeUid ? String(d.activeUid) : undefined,
           status: 'active',
         });
       }
-      if (subAdmins.length > 0) {
-        subAdminsFetched = true;
-      }
     }
-
-    // Fallback: match course-level explicit instructorName if sub_admin_profiles has not been backfilled yet
-    if (!subAdminsFetched && Array.isArray(courses) && courses.length > 0) {
-      subAdminsFetched = courses.some((c) => Boolean(c.instructorName || c.instructorSlug));
-    }
-
-    liveFetched = coursesFetched;
+    liveFetched = coursesFetched && subAdminsFetched;
   } catch {
     // Silent fallback to SEED_COURSES + CORE_INSTRUCTORS
   }
@@ -836,7 +826,6 @@ export async function fetchPublicCatalogSnapshot() {
     courses,
     instructors,
     subAdmins,
-    subAdminsResolved: subAdminsFetched,
     deletedCourseIds: deletedIds,
     coursesSeeded,
     siteSettings,
@@ -1118,7 +1107,6 @@ export async function injectRouteSeoMeta(html, pathname, origin = DEFAULT_PUBLIC
     courses,
     instructors,
     subAdmins,
-    subAdminsResolved,
     deletedCourseIds,
     coursesSeeded,
     siteSettings,
@@ -1855,21 +1843,18 @@ export async function injectRouteSeoMeta(html, pathname, origin = DEFAULT_PUBLIC
   );
   updated = updated.replace(/<div id="root"><\/div>/i, ssrShellHtml);
 
-  const bootstrapScript =
-    liveFetched || (Array.isArray(courses) && courses.length > 0)
-      ? `<script id="hamrolms-bootstrap">window.__HAMROLMS_BOOTSTRAP__=${JSON.stringify({
-          courses,
-          subAdmins,
-          subAdminsResolved: Boolean(subAdminsResolved),
-          deletedCourseIds,
-          coursesSeeded,
-          siteSettings,
-          paymentQr,
-          liveFetched: Boolean(liveFetched),
-        })
-          .replace(/</g, '\\u003c')
-          .replace(/<\/script/gi, '<\\/script')};</script>`
-      : '';
+  const bootstrapScript = liveFetched
+    ? `<script id="hamrolms-bootstrap">window.__HAMROLMS_BOOTSTRAP__=${JSON.stringify({
+        courses,
+        subAdmins,
+        deletedCourseIds,
+        coursesSeeded,
+        siteSettings,
+        paymentQr,
+      })
+        .replace(/</g, '\\u003c')
+        .replace(/<\/script/gi, '<\\/script')};</script>`
+    : '';
 
   const extraHeadParts = [
     `<meta name="keywords" content="${escapeHtmlAttr(keywords)}" />`,

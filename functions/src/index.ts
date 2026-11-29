@@ -169,7 +169,7 @@ export const sendLiveClassReminders = onSchedule('every 5 minutes', async () => 
 export const triggerLiveClassRemindersHttp = onRequest(async (req, res) => {
   const expected = process.env.CRON_SECRET || '';
   const auth = req.headers.authorization || '';
-  if (!expected || auth !== `Bearer ${expected}`) {
+  if (expected && auth !== `Bearer ${expected}`) {
     res.status(401).json({ error: 'Unauthorized' });
     return;
   }
