@@ -1,6 +1,6 @@
 import React from 'react';
-import { ArrowLeft, ArrowRight, BookOpen, ExternalLink, Globe, GraduationCap } from 'lucide-react';
-import { Course, PublicInstructorProfile, SupportedLocale } from '../types';
+import { ArrowLeft, ArrowRight, BookOpen, ExternalLink, Globe, GraduationCap, Sparkles } from 'lucide-react';
+import { BlogPost, Course, PublicInstructorProfile, SupportedLocale } from '../types';
 import { getLocaleDict } from '../utils/i18n';
 import { buildLocalizedPath, getCourseSlug } from '../utils/seoRouting';
 
@@ -8,6 +8,7 @@ interface InstructorsViewProps {
   instructors: PublicInstructorProfile[];
   selectedInstructor?: PublicInstructorProfile;
   courses: Course[];
+  posts: BlogPost[];
   locale: SupportedLocale;
   onNavigatePath: (cleanPath: string) => void;
 }
@@ -16,6 +17,7 @@ export const InstructorsView: React.FC<InstructorsViewProps> = ({
   instructors,
   selectedInstructor,
   courses,
+  posts,
   locale,
   onNavigatePath,
 }) => {
@@ -23,6 +25,7 @@ export const InstructorsView: React.FC<InstructorsViewProps> = ({
 
   if (selectedInstructor) {
     const taughtCourses = courses.filter((c) => selectedInstructor.courseIds.includes(c.id));
+    const authoredPosts = posts.filter((p) => p.authorSlug === selectedInstructor.slug);
     const socialEntries = Object.entries(selectedInstructor.socialLinks || {}).filter(
       ([, url]) => typeof url === 'string' && url.trim().length > 0
     );
@@ -177,6 +180,35 @@ export const InstructorsView: React.FC<InstructorsViewProps> = ({
             <p className="text-sm text-zinc-400">No public courses listed yet.</p>
           )}
         </section>
+
+        {/* Authored Blog Articles */}
+        {authoredPosts.length > 0 && (
+          <section className="space-y-4">
+            <h2 className="text-xl font-black text-white flex items-center gap-2">
+              <Sparkles className="w-5 h-5 text-blue-400" />
+              <span>Articles by {selectedInstructor.name}</span>
+            </h2>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              {authoredPosts.map((post) => (
+                <a
+                  key={post.slug}
+                  href={buildLocalizedPath(`/blog/${post.slug}`, locale)}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    onNavigatePath(`/blog/${post.slug}`);
+                  }}
+                  className="p-4 rounded-2xl bg-zinc-950 border border-zinc-800 hover:border-blue-500/40 transition group space-y-1.5"
+                >
+                  <span className="text-[11px] text-blue-400 font-bold">{post.category}</span>
+                  <h3 className="text-sm font-extrabold text-white group-hover:text-blue-400 transition">
+                    {post.title}
+                  </h3>
+                  <p className="text-xs text-zinc-400 line-clamp-2">{post.excerpt}</p>
+                </a>
+              ))}
+            </div>
+          </section>
+        )}
 
         <div>
           <button

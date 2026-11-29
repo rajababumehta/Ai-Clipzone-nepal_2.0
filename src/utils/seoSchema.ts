@@ -1,4 +1,4 @@
-import { Course, PublicInstructorProfile, SupportedLocale } from '../types';
+import { BlogPost, Course, PublicInstructorProfile, SupportedLocale } from '../types';
 import { getCourseSlug, buildLocalizedPath } from './seoRouting';
 import { resolveCourseInstructor } from '../data/instructors';
 
@@ -306,5 +306,48 @@ export function buildPersonSchema(
     knowsLanguage: instructor.languages,
     worksFor: { '@id': `${origin}/#organization` },
     ...(socialArray.length > 0 ? { sameAs: socialArray } : {}),
+  };
+}
+
+export function buildArticleSchema(
+  origin: string,
+  brand: string,
+  post: BlogPost,
+  author: PublicInstructorProfile,
+  locale: SupportedLocale
+) {
+  const articleUrl = `${origin}${buildLocalizedPath(`/blog/${post.slug}`, locale)}`;
+  const authorUrl = `${origin}${buildLocalizedPath(`/instructors/${author.slug}`, locale)}`;
+  const imageUrl = post.coverImage.startsWith('http') ? post.coverImage : `${origin}${post.coverImage}`;
+
+  return {
+    '@type': 'Article',
+    '@id': `${articleUrl}#article`,
+    mainEntityOfPage: {
+      '@type': 'WebPage',
+      '@id': articleUrl,
+    },
+    headline: post.title,
+    description: post.seoDescription || post.excerpt,
+    image: [imageUrl],
+    datePublished: post.publishedAt,
+    dateModified: post.updatedAt,
+    articleSection: post.category,
+    keywords: post.tags.join(', '),
+    inLanguage: 'en',
+    author: {
+      '@type': 'Person',
+      name: author.name,
+      url: authorUrl,
+    },
+    publisher: {
+      '@id': `${origin}/#organization`,
+      '@type': 'EducationalOrganization',
+      name: brand,
+      logo: {
+        '@type': 'ImageObject',
+        url: `${origin}/institute-logo.png`,
+      },
+    },
   };
 }

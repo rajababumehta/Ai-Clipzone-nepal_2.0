@@ -1,4 +1,4 @@
-import type { Course, PublicInstructorProfile, SupportedLocale } from '../types.ts';
+import type { BlogPost, Course, PublicInstructorProfile, SupportedLocale } from '../types.ts';
 import { getLocaleDict } from './i18n.ts';
 import {
   type AppView,
@@ -9,6 +9,7 @@ import {
   slugifyText,
 } from './seoRouting.ts';
 import {
+  buildArticleSchema,
   buildBreadcrumbSchema,
   buildCourseItemListSchema,
   buildCourseSchema,
@@ -20,6 +21,14 @@ import {
   buildWebsiteSchema,
 } from './seoSchema.ts';
 import { resolveCourseInstructor } from '../data/instructors.ts';
+
+export interface ArticleOpenGraphMeta {
+  publishedTime?: string;
+  modifiedTime?: string;
+  section?: string;
+  author?: string;
+  tags: string[];
+}
 
 export interface HreflangAlternateLink {
   hreflang: string;
@@ -34,11 +43,12 @@ export interface GeneratedPageSeoMetadata {
   robots: string;
   htmlLang: string;
   ogLocale: string;
-  ogType: 'website';
+  ogType: 'website' | 'article';
   ogImage: string;
   ogImageAlt: string;
   ogSiteName: string;
   twitterCard: 'summary_large_image';
+  articleMeta?: ArticleOpenGraphMeta;
   hreflangLinks: HreflangAlternateLink[];
   jsonLdGraph: Record<string, any>;
   isRoute404: boolean;
@@ -50,8 +60,10 @@ export interface DynamicPageSeoInput {
   currentView: AppView;
   activeLocale: SupportedLocale;
   routeSlug?: string;
+  routeCategory?: string;
   publicCatalogCourses: Course[];
   publicInstructors: PublicInstructorProfile[];
+  blogPosts: BlogPost[];
   enrollCourse?: Course | null;
   isCoursesLoading?: boolean;
   supportEmail?: string;
@@ -138,9 +150,69 @@ export function buildCourseSeoMetadata(
   return { title, description, keywords, canonicalUrl, ogImage, ogImageAlt };
 }
 
+export function buildBlogPostSeoMetadata(
+  post: BlogPost,
+  author: PublicInstructorProfile | undefined,
+  origin: string,
+  brand: string,
+  locale: SupportedLocale
+): {
+  title: string;
+  description: string;
+  keywords: string;
+  canonicalUrl: string;
+  ogImage: string;
+  ogImageAlt: string;
+  articleMeta: ArticleOpenGraphMeta;
+} {
+  const canonicalUrl = `${origin}${buildLocalizedPath(`/blog/${post.slug}`, locale)}`;
+  const explicitTitle = post.seoTitle?.trim()
+    ? normalizeBrandSuffix(post.seoTitle.trim(), brand)
+    : '';
+  const title = explicitTitle || clampText(`${post.title} | ${brand}`, 64);
+
+  const firstParagraph = post.sections?.[0]?.paragraphs?.[0] || '';
+  const rawDescription =
+    post.seoDescription?.trim() ||
+    post.excerpt?.trim() ||
+    firstParagraph ||
+    `${post.title} — practical ${post.category} guide on ${brand} Nepal.`;
+  const description = clampText(normalizeBrandSuffix(rawDescription, brand), 160);
+
+  const keywordParts = [
+    post.category,
+    ...(Array.isArray(post.tags) ? post.tags : []),
+    brand,
+    `${brand} Blog`,
+  ].filter(Boolean);
+  const keywords = Array.from(new Set(keywordParts)).join(', ');
+
+  const ogImage = resolveAbsoluteImageUrl(post.coverImage, origin);
+  const ogImageAlt = normalizeBrandSuffix(
+    post.coverAlt?.trim() || `${post.title} – ${post.category} Guide on ${brand}`,
+    brand
+  );
+
+  return {
+    title,
+    description,
+    keywords,
+    canonicalUrl,
+    ogImage,
+    ogImageAlt,
+    articleMeta: {
+      publishedTime: post.publishedAt,
+      modifiedTime: post.updatedAt || post.publishedAt,
+      section: post.category,
+      author: author?.name || 'Rajababu Mehta',
+      tags: Array.isArray(post.tags) ? post.tags : [],
+    },
+  };
+}
+
 /**
  * Generates dynamic, content-specific SEO metadata, canonical URL, Open Graph, Twitter Card,
- * hreflang links, and Schema.org JSON-LD graph for the active route/course.
+ * hreflang links, and Schema.org JSON-LD graph for the active route/course/blog post.
  */
 export function generateDynamicPageMetadata(
   input: DynamicPageSeoInput
@@ -161,7 +233,8 @@ export function generateDynamicPageMetadata(
   let isRoute404 = parsedRoute.view === 'not-found';
   let ogImage = `${origin}/institute-logo.png`;
   let ogImageAlt = `${brand} – Online Learning & Digital Skill Courses`;
-  const ogType: 'website' = 'website';
+  let ogType: 'website' | 'article' = 'website';
+  let articleMeta: ArticleOpenGraphMeta | undefined;
 
   const breadcrumbItems: Array<{ name: string; url: string }> = [
     { name: 'Home', url: `${origin}${buildLocalizedPath('/', input.activeLocale)}` },
@@ -195,6 +268,69 @@ export function generateDynamicPageMetadata(
       extraSchemas.push(
         buildCourseSchema(origin, brand, targetCourse, instructor, input.activeLocale)
       );
+    }
+  } else if (input.currentView === 'blog-detail') {
+    const targetSlug = (input.routeSlug || '').trim().toLowerCase();
+    const post = input.blogPosts.find((p) => p.slug.toLowerCase() === targetSlug);
+    if (!post) {
+      isRoute404 = true;
+      pageTitle = `${dict.notFoundTitle} | ${brand}`;
+      pageDescription = dict.notFoundDescription;
+      robotsDirective = 'noindex, nofollow';
+    } else {
+      const author =
+        input.publicInstructors.find((i) => i.slug === post.authorSlug) ||
+        input.publicInstructors[0];
+      const blogMeta = buildBlogPostSeoMetadata(post, author, origin, brand, input.activeLocale);
+      pageTitle = blogMeta.title;
+      pageDescription = blogMeta.description;
+      keywords = blogMeta.keywords;
+      ogType = 'article';
+      ogImage = blogMeta.ogImage;
+      ogImageAlt = blogMeta.ogImageAlt;
+      articleMeta = blogMeta.articleMeta;
+      breadcrumbItems.push(
+        { name: dict.blogNav, url: `${origin}${buildLocalizedPath('/blog', input.activeLocale)}` },
+        { name: post.title, url: blogMeta.canonicalUrl }
+      );
+      if (author) {
+        extraSchemas.push(buildArticleSchema(origin, brand, post, author, input.activeLocale));
+      }
+    }
+  } else if (input.currentView === 'blog') {
+    const blogBaseUrl = `${origin}${buildLocalizedPath('/blog', input.activeLocale)}`;
+    breadcrumbItems.push({ name: dict.blogNav, url: blogBaseUrl });
+    if (input.routeCategory) {
+      const categoryPosts = input.blogPosts.filter(
+        (p) => slugifyText(p.category) === slugifyText(input.routeCategory || '')
+      );
+      if (categoryPosts.length === 0) {
+        isRoute404 = true;
+        pageTitle = `${dict.notFoundTitle} | ${brand}`;
+        pageDescription = dict.notFoundDescription;
+        robotsDirective = 'noindex, nofollow';
+      } else {
+        const categoryName = categoryPosts[0].category;
+        const sampleTopics = categoryPosts
+          .slice(0, 2)
+          .map((p) => p.title)
+          .join(' and ');
+        pageTitle = `${categoryName} Guides & Tutorials | ${brand}`;
+        pageDescription = clampText(
+          `Explore ${categoryPosts.length} ${categoryName} guides on ${brand} Nepal, including ${sampleTopics}.`,
+          160
+        );
+        keywords = `${categoryName}, ${brand} Blog, Online Courses Nepal, Digital Skills`;
+        ogImageAlt = `${categoryName} Learning Guides on ${brand}`;
+        breadcrumbItems.push({
+          name: categoryName,
+          url: `${origin}${buildLocalizedPath(`/blog/category/${slugifyText(categoryName)}`, input.activeLocale)}`,
+        });
+      }
+    } else {
+      pageTitle = dict.seoBlogTitle;
+      pageDescription = dict.seoBlogDescription;
+      ogImageAlt = `${brand} Learning Blog & Practical AI Guides`;
     }
   } else if (input.currentView === 'instructors') {
     pageTitle = dict.seoInstructorsTitle;
@@ -368,6 +504,7 @@ export function generateDynamicPageMetadata(
     ogImageAlt,
     ogSiteName: brand,
     twitterCard: 'summary_large_image',
+    articleMeta,
     hreflangLinks,
     jsonLdGraph,
     isRoute404,
@@ -410,8 +547,28 @@ export function injectDynamicPageMetadata(meta: GeneratedPageSeoMetadata): void 
   setMetaTag('property', 'og:site_name', meta.ogSiteName);
   setMetaTag('property', 'og:locale', meta.ogLocale);
 
-  // Clear any legacy article:* tags
+  // Clear stale article:* tags before setting article-specific Open Graph properties
   document.querySelectorAll('meta[property^="article:"]').forEach((node) => node.remove());
+  if (meta.ogType === 'article' && meta.articleMeta) {
+    if (meta.articleMeta.publishedTime) {
+      setMetaTag('property', 'article:published_time', meta.articleMeta.publishedTime);
+    }
+    if (meta.articleMeta.modifiedTime) {
+      setMetaTag('property', 'article:modified_time', meta.articleMeta.modifiedTime);
+    }
+    if (meta.articleMeta.section) {
+      setMetaTag('property', 'article:section', meta.articleMeta.section);
+    }
+    if (meta.articleMeta.author) {
+      setMetaTag('property', 'article:author', meta.articleMeta.author);
+    }
+    meta.articleMeta.tags.forEach((tag) => {
+      const el = document.createElement('meta');
+      el.setAttribute('property', 'article:tag');
+      el.setAttribute('content', tag);
+      document.head.appendChild(el);
+    });
+  }
 
   setMetaTag('name', 'twitter:card', meta.twitterCard);
   setMetaTag('name', 'twitter:title', meta.title);

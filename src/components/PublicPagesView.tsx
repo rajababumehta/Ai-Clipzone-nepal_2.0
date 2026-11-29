@@ -6,6 +6,7 @@ import {
   BookOpen,
   CheckCircle2,
   ChevronDown,
+  FileText,
   GraduationCap,
   HelpCircle,
   Lock,
@@ -126,6 +127,18 @@ export const HomePlatformOverviewSection: React.FC<HomeOverviewProps> = ({
               );
             })}
           </div>
+          <a
+            href={buildLocalizedPath('/blog', locale)}
+            onClick={(e) => {
+              e.preventDefault();
+              onNavigatePath('/blog');
+            }}
+            className="inline-flex items-center gap-1.5 text-xs font-bold text-blue-400 hover:text-blue-300 shrink-0"
+          >
+            <FileText className="w-4 h-4" />
+            <span>Read Online Learning Guides</span>
+            <ArrowRight className="w-3.5 h-3.5" />
+          </a>
         </div>
       </section>
     </div>
@@ -532,6 +545,16 @@ export const NotFoundView: React.FC<{ locale: SupportedLocale; onNavigatePath: (
           >
             {t.instructorsNav}
           </a>
+          <a
+            href={buildLocalizedPath('/blog', locale)}
+            onClick={(e) => {
+              e.preventDefault();
+              onNavigatePath('/blog');
+            }}
+            className="px-5 py-2.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-200 text-xs font-bold transition"
+          >
+            {t.blogNav}
+          </a>
         </div>
       </div>
     </section>
@@ -588,11 +611,13 @@ export const ProfileDetailsFaqSection: React.FC<ProfileDetailsFaqProps> = ({
       linkPath: '/terms',
     },
     {
-      key: 'instructors',
-      title: 'Verified Instructors',
-      body: 'Meet our verified instructors, trainers, and mentors teaching practical courses on AI workflows, video editing, and creator growth.',
+      key: 'instructors-blog',
+      title: 'Instructors & Learning Blog',
+      body: 'Meet our verified instructors, trainers, and mentors or read practical step-by-step guides on AI workflows, video editing, and creator growth.',
       linkLabel: 'Meet Instructors',
       linkPath: '/instructors',
+      secondaryLinkLabel: 'Read Blog',
+      secondaryLinkPath: '/blog',
     },
   ];
 
@@ -651,6 +676,19 @@ export const ProfileDetailsFaqSection: React.FC<ProfileDetailsFaqProps> = ({
                       <span>{item.linkLabel}</span>
                       <ArrowRight className="w-3 h-3" />
                     </a>
+                    {item.secondaryLinkPath && item.secondaryLinkLabel && (
+                      <a
+                        href={buildLocalizedPath(item.secondaryLinkPath, locale)}
+                        onClick={(e) => {
+                          e.preventDefault();
+                          onNavigatePath(item.secondaryLinkPath!);
+                        }}
+                        className="inline-flex items-center gap-1 text-[11px] font-bold text-zinc-300 hover:text-white bg-zinc-900 border border-zinc-800 px-2.5 py-1 rounded-lg transition"
+                      >
+                        <span>{item.secondaryLinkLabel}</span>
+                        <ArrowRight className="w-3 h-3" />
+                      </a>
+                    )}
                   </div>
                 </div>
               )}

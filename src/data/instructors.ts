@@ -218,10 +218,10 @@ export function buildPublicInstructors(
   return Array.from(bySlug.values());
 }
 
-export function findCourseInstructor(
+export function resolveCourseInstructor(
   course: Course,
   instructors: PublicInstructorProfile[]
-): PublicInstructorProfile | null {
+): PublicInstructorProfile {
   const courseAliases = expandCourseIdAliases(course.id);
   const hasCourse = (inst: PublicInstructorProfile) =>
     courseAliases.some((id) => inst.courseIds.includes(id));
@@ -236,31 +236,9 @@ export function findCourseInstructor(
     : undefined;
   if (byExplicitSlug) return byExplicitSlug;
 
-  // 3. Otherwise match any instructor (including founders) explicitly owning this course
+  // 3. Otherwise match any instructor (including founders) owning this course
   const byCourseId = instructors.find(hasCourse);
   if (byCourseId) return byCourseId;
 
-  // 4. Direct course instructorName fallback if set on course doc
-  if (course.instructorName && course.instructorName.trim()) {
-    return {
-      slug: course.instructorSlug ? slugifyText(course.instructorSlug) : slugifyText(course.instructorName),
-      name: course.instructorName.trim(),
-      role: 'Course Instructor',
-      headline: `Instructor for ${course.title}`,
-      bio: `${course.instructorName.trim()} leads ${course.title} on Hamro LMS Nepal.`,
-      expertise: course.learn?.slice(0, 4) || ['Online Education'],
-      languages: course.language ? [course.language] : ['English'],
-      courseIds: [course.id],
-      isFounder: false,
-    };
-  }
-
-  return null;
-}
-
-export function resolveCourseInstructor(
-  course: Course,
-  instructors: PublicInstructorProfile[]
-): PublicInstructorProfile | null {
-  return findCourseInstructor(course, instructors);
+  return instructors[0] || CORE_INSTRUCTORS[0];
 }

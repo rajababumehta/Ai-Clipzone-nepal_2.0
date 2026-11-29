@@ -113,6 +113,77 @@ export const CORE_INSTRUCTORS = [
   },
 ];
 
+export const SEED_BLOG_POSTS = [
+  {
+    slug: 'mastering-prompt-engineering-for-practical-ai-workflows',
+    title: 'Mastering Prompt Engineering for Practical AI Workflows',
+    seoTitle: 'Prompt Engineering Guide for Practical AI Workflows | Hamro LMS',
+    seoDescription:
+      'Learn structured prompt engineering frameworks for writing, visual generation, coding, and productivity using modern AI tools on Hamro LMS Nepal.',
+    excerpt:
+      'Move beyond basic one-line prompts with a repeatable framework covering role framing, context blocks, constraints, and iterative refinement.',
+    category: 'AI & Automation',
+    tags: ['Prompt Engineering', 'AI Tools', 'Productivity', 'ChatGPT'],
+    authorSlug: 'rajababu-mehta',
+    authorName: 'Rajababu Mehta',
+    coverImage: '/institute-logo.png',
+    coverAlt: 'Hamro LMS guide on structured prompt engineering workflows',
+    publishedAt: '2026-09-18',
+    updatedAt: '2026-11-15',
+  },
+  {
+    slug: 'high-retention-video-editing-workflow-for-creators',
+    title: 'High-Retention Video Editing Workflow for Digital Creators',
+    seoTitle: 'High-Retention Video Editing Workflow Guide | Hamro LMS',
+    seoDescription:
+      'Step-by-step guide to pacing, hooks, sound design, and visual storytelling that keep viewers watching educational and creator videos.',
+    excerpt:
+      'Discover how structured hooks, clean audio layering, and intentional visual pacing turn raw footage into engaging educational stories.',
+    category: 'Video Editing',
+    tags: ['Video Editing', 'Storytelling', 'CapCut', 'YouTube'],
+    authorSlug: 'rajababu-mehta',
+    authorName: 'Rajababu Mehta',
+    coverImage: '/institute-logo.png',
+    coverAlt: 'High-retention video editing and visual storytelling workflow',
+    publishedAt: '2026-10-04',
+    updatedAt: '2026-11-18',
+  },
+  {
+    slug: 'building-a-sustainable-youtube-education-channel',
+    title: 'Building a Sustainable YouTube Education Channel from Scratch',
+    seoTitle: 'How to Build a YouTube Education Channel | Hamro LMS',
+    seoDescription:
+      'Learn practical niche positioning, topic research, packaging, and ethical monetization workflows for educational YouTube creators.',
+    excerpt:
+      'A realistic blueprint for selecting an educational niche, planning searchable topics, designing clear thumbnails, and building long-term audience trust.',
+    category: 'Creator Growth',
+    tags: ['YouTube Growth', 'Thumbnails', 'Content Strategy', 'Creator Economy'],
+    authorSlug: 'rajababu-mehta',
+    authorName: 'Rajababu Mehta',
+    coverImage: '/institute-logo.png',
+    coverAlt: 'YouTube educational channel strategy and packaging workflow',
+    publishedAt: '2026-10-22',
+    updatedAt: '2026-11-19',
+  },
+  {
+    slug: 'ai-assisted-web-development-best-practices-for-beginners',
+    title: 'AI-Assisted Web Development Best Practices for Beginners',
+    seoTitle: 'AI-Assisted Web Development Best Practices | Hamro LMS',
+    seoDescription:
+      'Understand how to combine HTML, CSS, React, and AI coding assistants responsibly to build fast, accessible, production-ready web apps.',
+    excerpt:
+      'Learn how modern developers pair foundational web architecture with AI-assisted coding without sacrificing security, performance, or accessibility.',
+    category: 'Career & Skills',
+    tags: ['Web Development', 'React', 'Frontend', 'AI Coding'],
+    authorSlug: 'rajababu-mehta',
+    authorName: 'Rajababu Mehta',
+    coverImage: '/institute-logo.png',
+    coverAlt: 'Modern web development architecture and best practices guide',
+    publishedAt: '2026-11-05',
+    updatedAt: '2026-11-20',
+  },
+];
+
 const SEO_EN_TEXT = {
   htmlLang: 'en',
   homeTitle: 'HamroLms – Online Learning & Digital Skill Courses',
@@ -130,6 +201,9 @@ const SEO_EN_TEXT = {
   instructorsTitle: 'Instructors & Teachers Directory | HamroLms',
   instructorsDescription:
     'Meet the teachers, trainers, and mentors teaching online courses in AI tools, video editing, graphic design, and web development on HamroLms.',
+  blogTitle: 'Online Learning Blog, AI Course & Skill Guides | HamroLms',
+  blogDescription:
+    'Read practical guides on AI training, video production, prompt engineering, and digital skills on the HamroLms Learning Blog.',
   notFoundTitle: 'Page Not Found (404) | HamroLms',
   notFoundDescription:
     'The requested page could not be found. Browse online courses, instructors, and AI training guides on HamroLms.',
@@ -269,6 +343,30 @@ export function parsePathnameToRoute(pathname) {
       return {
         locale,
         view: 'instructor-detail',
+        slug: safeDecode(second),
+        isPublicIndexable: true,
+        cleanPathWithoutLocale,
+      };
+    }
+  }
+
+  if (first === 'blog') {
+    if (!second) {
+      return { locale, view: 'blog', isPublicIndexable: true, cleanPathWithoutLocale: '/blog' };
+    }
+    if (second === 'category' && third) {
+      return {
+        locale,
+        view: 'blog',
+        category: safeDecode(third),
+        isPublicIndexable: true,
+        cleanPathWithoutLocale,
+      };
+    }
+    if (!third) {
+      return {
+        locale,
+        view: 'blog-detail',
         slug: safeDecode(second),
         isPublicIndexable: true,
         cleanPathWithoutLocale,
@@ -570,11 +668,11 @@ function mergePublicInstructors(courses, subAdmins) {
   return Array.from(bySlug.values());
 }
 
-async function fetchJsonWithTimeout(url, init = {}, timeoutMs = 1800) {
+async function fetchJsonWithTimeout(url, init = {}, timeoutMs = 2200) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(url, { ...init, signal: controller.signal, cache: 'no-store' });
+    const res = await fetch(url, { ...init, signal: controller.signal });
     if (!res.ok) return null;
     return await res.json();
   } catch {
@@ -588,28 +686,12 @@ export async function fetchPublicCatalogSnapshot() {
   let deletedIds = [];
   let courses = [...SEED_COURSES];
   const subAdmins = [];
-  let coursesSeeded = false;
-  let siteSettings = null;
-  let paymentQr = null;
-  let liveFetched = false;
-
-  let coursesFetched = false;
-  let subAdminsFetched = false;
 
   try {
     const baseUrl = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/${FIREBASE_DATABASE_ID}/documents`;
-    const [configJson, coursesJson, subAdminsJson, siteSettingsJson, paymentQrJson] = await Promise.all([
+    const [configJson, coursesJson, subAdminsJson] = await Promise.all([
       fetchJsonWithTimeout(`${baseUrl}/system/config`),
-      fetchJsonWithTimeout(`${baseUrl}:runQuery`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          structuredQuery: {
-            from: [{ collectionId: 'courses' }],
-            limit: 100,
-          },
-        }),
-      }),
+      fetchJsonWithTimeout(`${baseUrl}/courses?pageSize=100`),
       fetchJsonWithTimeout(`${baseUrl}:runQuery`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -626,81 +708,57 @@ export async function fetchPublicCatalogSnapshot() {
           },
         }),
       }),
-      fetchJsonWithTimeout(`${baseUrl}/system/site_settings`),
-      fetchJsonWithTimeout(`${baseUrl}/system/payment_qr`),
     ]);
 
     if (configJson?.fields) {
       const cfg = fromFirestoreDoc(configJson);
-      coursesSeeded = Boolean(cfg.courses_seeded === true);
       if (Array.isArray(cfg.deletedCourseIds)) {
         deletedIds = cfg.deletedCourseIds.map(String);
       }
     }
 
-    if (siteSettingsJson?.fields) {
-      siteSettings = fromFirestoreDoc(siteSettingsJson);
-    }
-
-    if (paymentQrJson?.fields) {
-      paymentQr = fromFirestoreDoc(paymentQrJson);
-    }
-
-    if (Array.isArray(coursesJson)) {
-      coursesFetched = true;
-      const docList = coursesJson
-        .map((row) => row?.document)
-        .filter((docItem) => Boolean(docItem?.fields));
-      if (docList.length > 0) {
-        const liveCourses = [];
-        for (const docItem of docList) {
-          const d = fromFirestoreDoc(docItem);
-          const docId = String(docItem?.name?.split('/').pop() || d.id || '');
-          if (!docId || deletedIds.includes(docId) || d.isHidden === true) continue;
-          const normalizedTitle = normalizeLegacyBrandText(String(d.title || 'Course'))
-            .replace(/\s+/g, ' ')
-            .trim();
-          liveCourses.push({
-            id: docId,
-            slug: d.slug ? slugifyText(d.slug) : undefined,
-            title: normalizedTitle || 'Course',
-            seoTitle: d.seoTitle ? String(d.seoTitle) : undefined,
-            seoDescription: d.seoDescription ? String(d.seoDescription) : undefined,
-            overview: d.overview ? String(d.overview) : undefined,
-            message: d.message ? normalizeLegacyBrandText(String(d.message)) : undefined,
-            category: d.category ? String(d.category) : 'Online Course',
-            level: d.level ? String(d.level) : 'All Levels',
-            price: String(d.price || 'FREE'),
-            amount: typeof d.amount === 'number' ? d.amount : 0,
-            isFree: Boolean(d.isFree),
-            isPopular: Boolean(d.isPopular),
-            popularText: d.popularText ? String(d.popularText) : undefined,
-            order: typeof d.order === 'number' ? d.order : 0,
-            language:
-              d.language && !/nepali|hindi/i.test(String(d.language))
-                ? String(d.language)
-                : 'English',
-            instructorSlug: d.instructorSlug ? String(d.instructorSlug) : undefined,
-            instructorName: d.instructorName ? String(d.instructorName) : undefined,
-            includeCertificate: d.includeCertificate !== false,
-            includeLive: Boolean(d.includeLive),
-            learn: Array.isArray(d.learn) ? d.learn.map(String) : [],
-            image: d.image ? String(d.image) : '/institute-logo.png',
-            updatedAt: d.updatedAt || docItem.updateTime || undefined,
-          });
-        }
-        courses = liveCourses.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-      } else if (coursesSeeded) {
-        courses = [];
-      } else if (deletedIds.length > 0) {
-        courses = courses.filter((c) => !deletedIds.includes(c.id));
+    const docList = Array.isArray(coursesJson?.documents) ? coursesJson.documents : [];
+    if (docList.length > 0) {
+      const liveCourses = [];
+      for (const docItem of docList) {
+        const d = fromFirestoreDoc(docItem);
+        const docId = String(docItem?.name?.split('/').pop() || d.id || '');
+        if (!docId || deletedIds.includes(docId) || d.isHidden === true) continue;
+        const normalizedTitle = normalizeLegacyBrandText(String(d.title || 'Course'))
+          .replace(/\s+/g, ' ')
+          .trim();
+        liveCourses.push({
+          id: docId,
+          slug: d.slug ? slugifyText(d.slug) : undefined,
+          title: normalizedTitle || 'Course',
+          seoTitle: d.seoTitle ? String(d.seoTitle) : undefined,
+          seoDescription: d.seoDescription ? String(d.seoDescription) : undefined,
+          overview: d.overview ? String(d.overview) : undefined,
+          category: d.category ? String(d.category) : 'Online Course',
+          level: d.level ? String(d.level) : 'All Levels',
+          price: String(d.price || 'FREE'),
+          amount: typeof d.amount === 'number' ? d.amount : 0,
+          isFree: Boolean(d.isFree),
+          order: typeof d.order === 'number' ? d.order : 0,
+          language:
+            d.language && !/nepali|hindi/i.test(String(d.language))
+              ? String(d.language)
+              : 'English',
+          instructorSlug: d.instructorSlug ? String(d.instructorSlug) : undefined,
+          instructorName: d.instructorName ? String(d.instructorName) : undefined,
+          includeCertificate: d.includeCertificate !== false,
+          includeLive: Boolean(d.includeLive),
+          learn: Array.isArray(d.learn) ? d.learn.map(String) : [],
+          image: d.image ? String(d.image) : '/institute-logo.png',
+          updatedAt: d.updatedAt || docItem.updateTime || undefined,
+        });
       }
+      courses = liveCourses.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
     } else if (deletedIds.length > 0) {
       courses = courses.filter((c) => !deletedIds.includes(c.id));
     }
 
     if (Array.isArray(subAdminsJson)) {
-      subAdminsFetched = true;
       for (const row of subAdminsJson) {
         if (!row?.document?.fields) continue;
         const d = fromFirestoreDoc(row.document);
@@ -718,22 +776,12 @@ export async function fetchPublicCatalogSnapshot() {
         });
       }
     }
-    liveFetched = coursesFetched && subAdminsFetched;
   } catch {
     // Silent fallback to SEED_COURSES + CORE_INSTRUCTORS
   }
 
   const instructors = mergePublicInstructors(courses, subAdmins);
-  return {
-    courses,
-    instructors,
-    subAdmins,
-    deletedCourseIds: deletedIds,
-    coursesSeeded,
-    siteSettings,
-    paymentQr,
-    liveFetched,
-  };
+  return { courses, instructors };
 }
 
 export function buildSitemapXmlFromCatalog(origin, courses, instructors) {
@@ -744,6 +792,7 @@ export function buildSitemapXmlFromCatalog(origin, courses, instructors) {
     { cleanPath: '/about-us', lastmod: today, changefreq: 'monthly', priority: '0.85' },
     { cleanPath: '/learn', lastmod: today, changefreq: 'monthly', priority: '0.85' },
     { cleanPath: '/instructors', lastmod: today, changefreq: 'weekly', priority: '0.85' },
+    { cleanPath: '/blog', lastmod: today, changefreq: 'weekly', priority: '0.85' },
   ];
 
   // Dynamic public courses
@@ -770,6 +819,30 @@ export function buildSitemapXmlFromCatalog(origin, courses, instructors) {
       lastmod: today,
       changefreq: 'monthly',
       priority: '0.75',
+    });
+  }
+
+  // Public blog category archive pages
+  const seenCategorySlugs = new Set();
+  for (const post of SEED_BLOG_POSTS) {
+    const catSlug = slugifyText(post.category);
+    if (!catSlug || seenCategorySlugs.has(catSlug)) continue;
+    seenCategorySlugs.add(catSlug);
+    specs.push({
+      cleanPath: `/blog/category/${catSlug}`,
+      lastmod: toIsoDateStr(post.updatedAt || post.publishedAt, today),
+      changefreq: 'weekly',
+      priority: '0.7',
+    });
+  }
+
+  // Public blog articles
+  for (const post of SEED_BLOG_POSTS) {
+    specs.push({
+      cleanPath: `/blog/${post.slug}`,
+      lastmod: toIsoDateStr(post.updatedAt || post.publishedAt, today),
+      changefreq: 'monthly',
+      priority: '0.8',
     });
   }
 
@@ -894,6 +967,7 @@ export function buildLlmsTxtFromCatalog(origin, courses, instructors, isFull = f
     `- Official Website: ${safeOrigin}/`,
     `- Course Catalog: ${safeOrigin}/courses`,
     `- Instructors Directory: ${safeOrigin}/instructors`,
+    `- Learning Blog & Tutorials: ${safeOrigin}/blog`,
     `- About Us: ${safeOrigin}/about-us`,
     `- Learning Pathway: ${safeOrigin}/learn`,
     `- Privacy Policy: ${safeOrigin}/privacy-policy`,
@@ -925,6 +999,15 @@ export function buildLlmsTxtFromCatalog(origin, courses, instructors, isFull = f
     lines.push(`- [${inst.name}](${instUrl}) – ${inst.role}: ${inst.bio}`);
     if (isFull && Array.isArray(inst.expertise) && inst.expertise.length > 0) {
       lines.push(`  - Expertise: ${inst.expertise.join(', ')}`);
+    }
+  }
+
+  lines.push('', '## Learning Guides & Blog Articles');
+  for (const post of SEED_BLOG_POSTS) {
+    const postUrl = `${safeOrigin}/blog/${post.slug}`;
+    lines.push(`- [${post.title}](${postUrl}) (${post.category}): ${post.excerpt}`);
+    if (isFull && post.seoDescription) {
+      lines.push(`  - Summary: ${post.seoDescription}`);
     }
   }
 
@@ -970,24 +1053,16 @@ function resolveAbsImg(img, origin) {
 export async function injectRouteSeoMeta(html, pathname, origin = DEFAULT_PUBLIC_ORIGIN) {
   const parsed = parsePathnameToRoute(pathname);
   const dict = SEO_LOCALE_TEXT[parsed.locale] || SEO_LOCALE_TEXT.en;
-  const {
-    courses,
-    instructors,
-    subAdmins,
-    deletedCourseIds,
-    coursesSeeded,
-    siteSettings,
-    paymentQr,
-    liveFetched,
-  } = await fetchPublicCatalogSnapshot();
+  const { courses, instructors } = await fetchPublicCatalogSnapshot();
 
   let statusCode = 200;
   let title = dict.homeTitle;
   let description = dict.homeDescription;
   let keywords = 'HamroLms, Hamro LMS, Learn AI in Nepal, Best Coding Bootcamp Kathmandu, Online Skill Training, HamroLms Nepal, Online Learning, Digital Skill Courses, AI Course, Video Editing, Web Development';
-  const ogType = 'website';
+  let ogType = 'website';
   let ogImage = `${origin}/institute-logo.png`;
   let ogImageAlt = 'HamroLms – Online Learning & Digital Skill Courses';
+  let articleMeta = null;
   let robots = parsed.isPublicIndexable
     ? 'index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1'
     : 'noindex, nofollow';
@@ -1097,6 +1172,83 @@ export async function injectRouteSeoMeta(html, pathname, origin = DEFAULT_PUBLIC
         url: instUrl,
         image: ogImage,
         worksFor: { '@id': `${origin}/#organization` },
+      });
+    }
+  } else if (parsed.view === 'blog') {
+    breadcrumbItems.push({
+      name: 'Blog',
+      url: `${origin}${buildLocalizedPath('/blog', parsed.locale)}`,
+    });
+    if (parsed.category) {
+      const matchedPosts = SEED_BLOG_POSTS.filter(
+        (p) => slugifyText(p.category) === slugifyText(parsed.category)
+      );
+      if (matchedPosts.length === 0) {
+        statusCode = 404;
+        title = dict.notFoundTitle;
+        description = dict.notFoundDescription;
+        robots = 'noindex, nofollow';
+      } else {
+        const categoryName = matchedPosts[0].category;
+        title = `${categoryName} Guides & Tutorials | Hamro LMS`;
+        description = clampSeoText(
+          `Explore ${matchedPosts.length} ${categoryName} guides on Hamro LMS Nepal, including ${matchedPosts.slice(0, 2).map((p) => p.title).join(' and ')}.`,
+          160
+        );
+        keywords = `${categoryName}, Hamro LMS Blog, Online Courses Nepal, Digital Skills`;
+        ogImageAlt = `${categoryName} Learning Guides on Hamro LMS`;
+        breadcrumbItems.push({
+          name: categoryName,
+          url: `${origin}${buildLocalizedPath(`/blog/category/${slugifyText(categoryName)}`, parsed.locale)}`,
+        });
+      }
+    } else {
+      title = dict.blogTitle;
+      description = dict.blogDescription;
+      ogImageAlt = 'Hamro LMS Learning Blog & Practical AI Guides';
+    }
+  } else if (parsed.view === 'blog-detail') {
+    const post = SEED_BLOG_POSTS.find((p) => p.slug === String(parsed.slug || '').toLowerCase());
+    if (!post) {
+      statusCode = 404;
+      title = dict.notFoundTitle;
+      description = dict.notFoundDescription;
+      robots = 'noindex, nofollow';
+    } else {
+      const postUrl = `${origin}${buildLocalizedPath(`/blog/${post.slug}`, parsed.locale)}`;
+      title = post.seoTitle || clampSeoText(`${post.title} | Hamro LMS`, 64);
+      description = clampSeoText(post.seoDescription || post.excerpt || `${post.title} on Hamro LMS Nepal.`, 160);
+      keywords = Array.from(new Set([post.category, ...(post.tags || []), 'Hamro LMS', 'Hamro LMS Blog'])).join(', ');
+      ogType = 'article';
+      ogImage = resolveAbsImg(post.coverImage, origin);
+      ogImageAlt = post.coverAlt || `${post.title} – ${post.category} Guide on Hamro LMS`;
+      articleMeta = {
+        publishedTime: post.publishedAt,
+        modifiedTime: post.updatedAt || post.publishedAt,
+        section: post.category,
+        author: post.authorName || 'Rajababu Mehta',
+        tags: Array.isArray(post.tags) ? post.tags : [],
+      };
+      breadcrumbItems.push(
+        { name: 'Blog', url: `${origin}${buildLocalizedPath('/blog', parsed.locale)}` },
+        { name: post.title, url: postUrl }
+      );
+      extraSchemas.push({
+        '@type': 'Article',
+        '@id': `${postUrl}#article`,
+        headline: post.title,
+        description,
+        image: ogImage,
+        datePublished: post.publishedAt,
+        dateModified: post.updatedAt || post.publishedAt,
+        articleSection: post.category,
+        author: {
+          '@type': 'Person',
+          name: post.authorName || 'Rajababu Mehta',
+          url: `${origin}${buildLocalizedPath(`/instructors/${post.authorSlug || 'rajababu-mehta'}`, parsed.locale)}`,
+        },
+        publisher: { '@id': `${origin}/#organization` },
+        mainEntityOfPage: { '@type': 'WebPage', '@id': postUrl },
       });
     }
   } else if (parsed.view === 'courses') {
@@ -1253,6 +1405,29 @@ export async function injectRouteSeoMeta(html, pathname, origin = DEFAULT_PUBLIC
             `${origin}${buildLocalizedPath(parsed.cleanPathWithoutLocale, 'en')}`
           )}" />`,
         ].join('\n    ');
+
+  const articleTags =
+    ogType === 'article' && articleMeta
+      ? [
+          articleMeta.publishedTime
+            ? `<meta property="article:published_time" content="${escapeHtmlAttr(articleMeta.publishedTime)}" />`
+            : '',
+          articleMeta.modifiedTime
+            ? `<meta property="article:modified_time" content="${escapeHtmlAttr(articleMeta.modifiedTime)}" />`
+            : '',
+          articleMeta.section
+            ? `<meta property="article:section" content="${escapeHtmlAttr(articleMeta.section)}" />`
+            : '',
+          articleMeta.author
+            ? `<meta property="article:author" content="${escapeHtmlAttr(articleMeta.author)}" />`
+            : '',
+          ...articleMeta.tags.map(
+            (t) => `<meta property="article:tag" content="${escapeHtmlAttr(t)}" />`
+          ),
+        ]
+          .filter(Boolean)
+          .join('\n    ')
+      : '';
 
   const siteNavItems = [
     { name: 'Home', url: `${origin}${buildLocalizedPath('/', parsed.locale)}` },
@@ -1423,6 +1598,7 @@ export async function injectRouteSeoMeta(html, pathname, origin = DEFAULT_PUBLIC
   const ssrNavHtml = [
     ...siteNavItems,
     { name: 'Instructors', url: `${origin}${buildLocalizedPath('/instructors', parsed.locale)}` },
+    { name: 'Blog', url: `${origin}${buildLocalizedPath('/blog', parsed.locale)}` },
     { name: 'Terms of Use', url: `${origin}${buildLocalizedPath('/terms', parsed.locale)}` },
   ]
     .map(
@@ -1455,6 +1631,11 @@ export async function injectRouteSeoMeta(html, pathname, origin = DEFAULT_PUBLIC
     )
     .join('');
 
+  const ssrBlogHtml = SEED_BLOG_POSTS.map(
+    (post) =>
+      `<article style="margin-bottom:14px;"><h3><a href="${escapeHtmlAttr(buildLocalizedPath(`/blog/${post.slug}`, parsed.locale))}" style="color:#93c5fd;">${escapeHtmlAttr(post.title)}</a></h3><p>${escapeHtmlAttr(post.excerpt)}</p></article>`
+  ).join('');
+
   let ssrBodyHtml = `<section style="margin-top:20px;"><h1>${escapeHtmlAttr(title)}</h1><p style="color:#d4d4d8;">${escapeHtmlAttr(description)}</p></section>`;
 
   if (parsed.view === 'home' || parsed.view === 'courses') {
@@ -1481,6 +1662,10 @@ export async function injectRouteSeoMeta(html, pathname, origin = DEFAULT_PUBLIC
       <section style="margin-top:24px;">
         <h2>Verified Instructors &amp; Mentors</h2>
         ${ssrInstructorsHtml}
+      </section>
+      <section style="margin-top:24px;">
+        <h2>Practical Learning Guides</h2>
+        ${ssrBlogHtml}
       </section>`;
   } else if (parsed.view === 'course-detail') {
     const targetCourse = findCourseBySlug(courses, parsed.slug);
@@ -1504,6 +1689,8 @@ export async function injectRouteSeoMeta(html, pathname, origin = DEFAULT_PUBLIC
     }
   } else if (parsed.view === 'instructors') {
     ssrBodyHtml = `<section style="margin-top:20px;"><h1>Instructors &amp; Teachers Directory | HamroLms</h1><p>${escapeHtmlAttr(description)}</p><h2>Meet Our Educators</h2>${ssrInstructorsHtml}</section>`;
+  } else if (parsed.view === 'blog') {
+    ssrBodyHtml = `<section style="margin-top:20px;"><h1>HamroLms Learning Blog &amp; Guides</h1><p>${escapeHtmlAttr(description)}</p><h2>Latest Tutorials</h2>${ssrBlogHtml}</section>`;
   } else if (parsed.view === 'about-us') {
     ssrBodyHtml = `<section style="margin-top:20px;"><h1>About Us – HamroLms Online Learning Platform</h1><p>${escapeHtmlAttr(description)}</p><h2>Learn Practically</h2><p>Every HamroLms program focuses on step-by-step workflows in AI tools, video production, graphic design, and web development.</p><h2>Verified Instructors &amp; Certificates</h2><p>Courses are taught by experienced educators and include downloadable study handbooks and digital certificates.</p></section>`;
   } else if (parsed.view === 'learn') {
@@ -1597,27 +1784,14 @@ export async function injectRouteSeoMeta(html, pathname, origin = DEFAULT_PUBLIC
   );
   updated = updated.replace(/<div id="root"><\/div>/i, ssrShellHtml);
 
-  const bootstrapScript = liveFetched
-    ? `<script id="hamrolms-bootstrap">window.__HAMROLMS_BOOTSTRAP__=${JSON.stringify({
-        courses,
-        subAdmins,
-        deletedCourseIds,
-        coursesSeeded,
-        siteSettings,
-        paymentQr,
-      })
-        .replace(/</g, '\\u003c')
-        .replace(/<\/script/gi, '<\\/script')};</script>`
-    : '';
-
   const extraHeadParts = [
     `<meta name="keywords" content="${escapeHtmlAttr(keywords)}" />`,
     `<meta name="publisher" content="HamroLms" />`,
     `<link rel="sitemap" type="application/xml" title="Sitemap" href="${escapeHtmlAttr(`${origin}/sitemap.xml`)}" />`,
     `<link rel="alternate" type="text/plain" title="LLMs Context" href="${escapeHtmlAttr(`${origin}/llms.txt`)}" />`,
     hreflangTags,
+    articleTags,
     dynamicGraphScript,
-    bootstrapScript,
   ]
     .filter(Boolean)
     .join('\n    ');

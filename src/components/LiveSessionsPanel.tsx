@@ -222,14 +222,12 @@ export const LiveSessionsPanel: React.FC<LiveSessionsPanelProps> = ({
               setLaunchUrls((prev) => ({ ...prev, [session.id]: resolved }));
               return resolved;
             }
-          } else if (encryptedZoomLink) {
-            return null;
           }
         } catch {
-          if (encryptedZoomLink) return null;
+          // Fall through only for legacy unencrypted fallback when offline/serverless unreachable
         }
 
-        if (zoomLink && !encryptedZoomLink) {
+        if (zoomLink) {
           const clientUrls = buildClientZoomUrls(zoomLink, cleanStudentName);
           if (clientUrls?.embedUrl) {
             setLaunchUrls((prev) => ({ ...prev, [session.id]: clientUrls.embedUrl }));

@@ -87,6 +87,30 @@ export interface PublicInstructorProfile {
   };
 }
 
+export interface BlogArticleSection {
+  heading: string;
+  paragraphs: string[];
+  bullets?: string[];
+}
+
+export interface BlogPost {
+  slug: string;
+  title: string;
+  seoTitle: string;
+  seoDescription: string;
+  excerpt: string;
+  category: string;
+  tags: string[];
+  authorSlug: string;
+  publishedAt: string; // ISO 8601 e.g. "2026-09-15"
+  updatedAt: string; // ISO 8601 e.g. "2026-11-20"
+  readTimeMinutes: number;
+  coverImage: string;
+  coverAlt: string;
+  relatedCourseIds: string[];
+  sections: BlogArticleSection[];
+}
+
 export interface LiveSession {
   id: string;
   courseId: string;
