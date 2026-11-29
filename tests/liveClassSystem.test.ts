@@ -87,7 +87,11 @@ function createInMemoryFirestore() {
         docs = docs.filter((docSnap) => {
           const val = docSnap.data()[f.field];
           if (f.op === '==') return val === f.value;
+          if (f.op === 'in') return Array.isArray(f.value) && f.value.includes(val);
           if (f.op === 'array-contains') return Array.isArray(val) && val.includes(f.value);
+          if (f.op === 'array-contains-any') {
+            return Array.isArray(val) && Array.isArray(f.value) && val.some((v) => f.value.includes(v));
+          }
           return true;
         });
       }

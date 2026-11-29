@@ -139,6 +139,36 @@
       },
       "required": ["code", "name", "courseId", "courseTitle", "status", "createdAt"]
     },
+    "SubAdminPublicProfile": {
+      "title": "SubAdminPublicProfile",
+      "description": "Public instructor routing and display metadata without secret login codes or activeDeviceId",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "publicProfileId": { "type": "string" },
+        "name": { "type": "string" },
+        "courseId": { "type": "string" },
+        "courseTitle": { "type": "string" },
+        "courseIds": { "type": "array", "items": { "type": "string" } },
+        "courseTitles": { "type": "array", "items": { "type": "string" } },
+        "avatarUrl": { "type": "string" },
+        "status": { "type": "string", "enum": ["active", "disabled"] },
+        "activeUid": { "type": "string" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["id", "name", "courseId", "courseTitle", "status"]
+    },
+    "AdminGrant": {
+      "title": "AdminGrant",
+      "description": "Allowlist entry granting Main Admin privileges to a specific Firebase Auth UID",
+      "type": "object",
+      "properties": {
+        "role": { "type": "string", "enum": ["main_admin"] },
+        "grantedAt": { "type": "number" },
+        "grantedBy": { "type": "string" }
+      },
+      "required": ["role"]
+    },
     "Course": {
       "title": "Course",
       "description": "Represents a dynamic course offered by AI Clipzone",
@@ -241,15 +271,19 @@
     },
     "LiveSessionSecret": {
       "title": "LiveSessionSecret",
-      "description": "Protected document holding the Zoom join URL for a live session, resolved into opaque launch tokens",
+      "description": "Protected document holding the AES-GCM encrypted Zoom payload for a live session, resolved into opaque launch tokens",
       "type": "object",
       "properties": {
         "sessionId": { "type": "string" },
         "courseId": { "type": "string" },
+        "encryptedZoomLink": { "type": "string" },
         "zoomLink": { "type": "string" },
+        "createdByRole": { "type": "string" },
+        "createdBySubAdminCode": { "type": "string" },
+        "createdByUid": { "type": "string" },
         "updatedAt": { "type": "number" }
       },
-      "required": ["sessionId", "courseId", "zoomLink", "updatedAt"]
+      "required": ["sessionId", "courseId", "encryptedZoomLink", "updatedAt"]
     },
     "PaymentQrConfig": {
       "title": "PaymentQrConfig",
@@ -413,6 +447,14 @@
     "sub_admins/{code}": {
       "schema": "SubAdminAccount",
       "description": "Collection of course-scoped sub-admin accounts managed by the Main Admin"
+    },
+    "sub_admin_profiles/{profileId}": {
+      "schema": "SubAdminPublicProfile",
+      "description": "Public instructor display profiles stripped of secret sub-admin login codes"
+    },
+    "admins/{uid}": {
+      "schema": "AdminGrant",
+      "description": "UID allowlist documents granting Main Admin permissions in Firestore rules"
     }
   }
 }
