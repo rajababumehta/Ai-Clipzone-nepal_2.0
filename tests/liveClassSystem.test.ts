@@ -71,8 +71,7 @@ function createInMemoryFirestore() {
     basePath: string,
     filters: Array<{ field: string; op: string; value: any }> = [],
     orderField?: { field: string; dir: 'asc' | 'desc' },
-    limitCount?: number,
-    startAfterValues?: any[]
+    limitCount?: number
   ): any {
     const run = async () => {
       let docs = Array.from(store.entries())
@@ -92,7 +91,7 @@ function createInMemoryFirestore() {
           if (f.op === 'in') return Array.isArray(f.value) && f.value.includes(val);
           if (f.op === 'array-contains') return Array.isArray(val) && val.includes(f.value);
           if (f.op === 'array-contains-any') {
-            return Array.isArray(val) && Array.isArray(f.value) && f.value.some((v) => val.includes(v));
+            return Array.isArray(val) && Array.isArray(f.value) && f.value.some((v: any) => val.includes(v));
           }
           return true;
         });
@@ -104,15 +103,6 @@ function createInMemoryFirestore() {
           const bv = b.data()[orderField.field] ?? 0;
           return orderField.dir === 'desc' ? bv - av : av - bv;
         });
-      }
-
-      if (orderField && startAfterValues && startAfterValues.length > 0) {
-        const cursorVal = startAfterValues[0];
-        const idx = docs.findIndex((d) => {
-          const val = d.data()[orderField.field] ?? 0;
-          return orderField.dir === 'desc' ? val < cursorVal : val > cursorVal;
-        });
-        docs = idx >= 0 ? docs.slice(idx) : [];
       }
 
       if (typeof limitCount === 'number') {
@@ -129,12 +119,10 @@ function createInMemoryFirestore() {
 
     return {
       where: (field: string, op: string, value: any) =>
-        makeQuery(basePath, [...filters, { field, op, value }], orderField, limitCount, startAfterValues),
+        makeQuery(basePath, [...filters, { field, op, value }], orderField, limitCount),
       orderBy: (field: string, dir: 'asc' | 'desc' = 'asc') =>
-        makeQuery(basePath, filters, { field, dir }, limitCount, startAfterValues),
-      startAfter: (...vals: any[]) =>
-        makeQuery(basePath, filters, orderField, limitCount, vals),
-      limit: (n: number) => makeQuery(basePath, filters, orderField, n, startAfterValues),
+        makeQuery(basePath, filters, { field, dir }, limitCount),
+      limit: (n: number) => makeQuery(basePath, filters, orderField, n),
       get: run,
     };
   }
@@ -159,25 +147,6 @@ function createInMemoryFirestore() {
   return {
     store,
     collection: (name: string) => makeCollectionRef(name),
-    batch: () => {
-      const ops: Array<() => Promise<void>> = [];
-      return {
-        set: (docRef: any, data: Record<string, any>, opts?: { merge?: boolean }) => {
-          ops.push(() => docRef.set(data, opts));
-        },
-        update: (docRef: any, data: Record<string, any>) => {
-          ops.push(() => docRef.update(data));
-        },
-        delete: (docRef: any) => {
-          ops.push(() => docRef.delete());
-        },
-        commit: async () => {
-          for (const op of ops) {
-            await op();
-          }
-        },
-      };
-    },
     runTransaction: async (fn: (tx: any) => Promise<any>) => {
       const tx = {
         get: async (docRef: any) => docRef.get(),
@@ -362,7 +331,7 @@ const OTHER_COURSE_HEADERS = {
 // Tests
 // ============================================================================
 
-test('Zoom Service: S2S OAuth enforces waiting_room=true, 40m default & token caching', async () => {
+test('Zoom Service: S2S OAuth enforces waiting_room=false, join_before_host=true, 40m default & token caching', async () => {
   process.env.ZOOM_ACCOUNT_ID = 'acc_test';
   process.env.ZOOM_CLIENT_ID = 'client_test';
   process.env.ZOOM_CLIENT_SECRET = 'secret_test';
@@ -401,8 +370,8 @@ test('Zoom Service: S2S OAuth enforces waiting_room=true, 40m default & token ca
   assert.equal(result.durationMinutes, 40);
   const createCall = calls.find((c) => c.url.includes('/meetings'));
   assert.ok(createCall);
-  assert.equal(createCall!.body.settings.waiting_room, true);
-  assert.equal(createCall!.body.settings.join_before_host, false);
+  assert.equal(createCall!.body.settings.waiting_room, false);
+  assert.equal(createCall!.body.settings.join_before_host, true);
   assert.equal(createCall!.body.settings.mute_upon_entry, true);
   assert.equal(createCall!.body.duration, 40);
 });

@@ -26,9 +26,6 @@ interface NotificationCenterModalProps {
   onNotificationClick?: (notif: PushNotificationItem) => void;
   onRequestPermissionPrompt?: () => void;
   showToast?: (msg: string, type: 'success' | 'info' | 'error') => void;
-  hasMore?: boolean;
-  isLoadingMore?: boolean;
-  onLoadMore?: () => void | Promise<void>;
 }
 
 export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = ({
@@ -39,10 +36,7 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
   onMarkAllRead,
   onNotificationClick,
   onRequestPermissionPrompt,
-  showToast,
-  hasMore = false,
-  isLoadingMore = false,
-  onLoadMore
+  showToast
 }) => {
   const safeNotifications = Array.isArray(notifications) ? notifications : [];
   const safeUnreadIds = Array.isArray(unreadIds) ? unreadIds : [];
@@ -348,18 +342,6 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
                 </div>
               );
             })
-          )}
-          {hasMore && onLoadMore && (
-            <div className="pt-2 pb-1 flex justify-center">
-              <button
-                type="button"
-                onClick={onLoadMore}
-                disabled={isLoadingMore}
-                className="px-4 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-purple-300 text-xs font-bold transition cursor-pointer disabled:opacity-50"
-              >
-                {isLoadingMore ? 'Loading older notifications...' : 'Load Older Notifications'}
-              </button>
-            </div>
           )}
         </div>
       </motion.div>

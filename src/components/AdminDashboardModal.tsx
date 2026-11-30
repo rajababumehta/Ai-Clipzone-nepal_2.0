@@ -40,7 +40,7 @@ import {
   EyeOff
 } from 'lucide-react';
 
-import { Course, FAQItem, PaymentQrConfig, SiteSettingsConfig, PushNotificationItem, SubAdminAccount, SubAdminPublicProfile, LiveSession, ActivationKey, CourseRequest } from '../types';
+import { Course, FAQItem, PaymentQrConfig, SiteSettingsConfig, PushNotificationItem, SubAdminAccount, SubAdminPublicProfile, LiveSession } from '../types';
 import { DEFAULT_PAYMENT_CONFIG, DEFAULT_SITE_SETTINGS, FAQS as INITIAL_DEFAULT_FAQS, cleanLegacyLogoUrl } from '../data';
 import { AdminNotificationsTab } from './AdminNotificationsTab';
 import { AdminAskTab } from './AdminAskTab';
@@ -48,9 +48,6 @@ import { AdminSubAdminsTab } from './AdminSubAdminsTab';
 import { LiveSessionsPanel, SaveLiveSessionInput } from './LiveSessionsPanel';
 import { compressImageFile, compressBrandingImageFile } from '../utils/chatMedia';
 import { getSubAdminCourseIds, getSubAdminCourseTitles } from '../utils/subAdminCourses';
-import { doc, updateDoc, DocumentData, QueryDocumentSnapshot } from 'firebase/firestore';
-import { db } from '../firebase';
-import { fetchCourseRequestsPage, fetchCertificatesPage, mergeUniqueById, type ActivationKeyStats } from '../services/lmsDataService';
 
 interface AdminDashboardModalProps {
   isOpen: boolean;
@@ -110,17 +107,6 @@ interface AdminDashboardModalProps {
   hasMoreKeys?: boolean;
   onLoadMoreKeys?: () => Promise<void>;
   isLoadingMoreKeys?: boolean;
-  keyStats?: ActivationKeyStats | null;
-  keyStatusFilter?: 'all' | 'unused' | 'used' | 'expired';
-  keyCourseFilter?: string;
-  onFilterKeys?: (filters: { statusFilter?: 'all' | 'unused' | 'used' | 'expired'; courseId?: string }) => Promise<void> | void;
-  onSearchKeyByCode?: (code: string) => Promise<void> | void;
-  hasMoreNotifications?: boolean;
-  isLoadingMoreNotifications?: boolean;
-  onLoadMoreNotifications?: () => void | Promise<void>;
-  hasMoreLiveSessions?: boolean;
-  isLoadingMoreLiveSessions?: boolean;
-  onLoadMoreLiveSessions?: () => void | Promise<void>;
 }
 
 export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
@@ -173,18 +159,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
   onVerifyGoogleAdmin,
   hasMoreKeys = false,
   onLoadMoreKeys,
-  isLoadingMoreKeys = false,
-  keyStats = null,
-  keyStatusFilter = 'all',
-  keyCourseFilter = 'all',
-  onFilterKeys,
-  onSearchKeyByCode,
-  hasMoreNotifications = false,
-  isLoadingMoreNotifications = false,
-  onLoadMoreNotifications,
-  hasMoreLiveSessions = false,
-  isLoadingMoreLiveSessions = false,
-  onLoadMoreLiveSessions
+  isLoadingMoreKeys = false
 }) => {
   const showToast = useCallback((message: string, type: 'success' | 'error' | 'info' = 'info') => {
     if (typeof showToastProp === 'function') {
@@ -331,71 +306,6 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
   const [genStudentName, setGenStudentName] = useState('');
   const [adminSearchKeyQuery, setAdminSearchKeyQuery] = useState('');
   const [isGeneratingKey, setIsGeneratingKey] = useState(false);
-  const [isSearchingExactKey, setIsSearchingExactKey] = useState(false);
-
-  // Paginated Enrollment / Payment Requests (`course_requests`) state (Main Admin on-demand)
-  const [showCourseRequestsPanel, setShowCourseRequestsPanel] = useState(false);
-  const [courseRequests, setCourseRequests] = useState<(CourseRequest & { studentName?: string; paymentMethod?: string; esewaTransactionId?: string; amount?: number; transactionId?: string })[]>([]);
-  const [courseRequestsCursor, setCourseRequestsCursor] = useState<QueryDocumentSnapshot<DocumentData> | null>(null);
-  const [hasMoreCourseRequests, setHasMoreCourseRequests] = useState(false);
-  const [isLoadingCourseRequests, setIsLoadingCourseRequests] = useState(false);
-  const [reqStatusFilter, setReqStatusFilter] = useState<'all' | 'pending' | 'accepted' | 'declined'>('all');
-
-  const loadCourseRequests = useCallback(async (append = false, nextStatus = reqStatusFilter) => {
-    setIsLoadingCourseRequests(true);
-    try {
-      const page = await fetchCourseRequestsPage({
-        pageSize: 15,
-        cursor: append ? courseRequestsCursor : null,
-        statusFilter: nextStatus,
-      });
-      setCourseRequests((prev) => (append ? mergeUniqueById(prev, page.items) : page.items));
-      setCourseRequestsCursor(page.nextCursor);
-      setHasMoreCourseRequests(page.hasMore);
-    } catch (err) {
-      console.warn('Could not load course_requests page:', err);
-      showToast('Failed to load enrollment requests', 'error');
-    } finally {
-      setIsLoadingCourseRequests(false);
-    }
-  }, [courseRequestsCursor, reqStatusFilter, showToast]);
-
-  const handleUpdateCourseRequestStatus = async (reqId: string, nextStatus: 'accepted' | 'declined') => {
-    try {
-      await updateDoc(doc(db, 'course_requests', reqId), { status: nextStatus, updatedAt: Date.now() });
-      setCourseRequests((prev) => prev.map((r) => (r.id === reqId ? { ...r, status: nextStatus } : r)));
-      showToast(`Enrollment request marked as ${nextStatus}`, 'success');
-    } catch {
-      showToast('Could not update enrollment request status', 'error');
-    }
-  };
-
-  // Paginated Issued Certificates (`activation_keys` used) state (Main Admin on-demand)
-  const [showIssuedCertsPanel, setShowIssuedCertsPanel] = useState(false);
-  const [issuedCerts, setIssuedCerts] = useState<ActivationKey[]>([]);
-  const [issuedCertsCursor, setIssuedCertsCursor] = useState<QueryDocumentSnapshot<DocumentData> | null>(null);
-  const [hasMoreIssuedCerts, setHasMoreIssuedCerts] = useState(false);
-  const [isLoadingIssuedCerts, setIsLoadingIssuedCerts] = useState(false);
-  const [issuedCertsCourseFilter, setIssuedCertsCourseFilter] = useState<string>('all');
-
-  const loadIssuedCerts = useCallback(async (append = false, courseIdFilter = issuedCertsCourseFilter) => {
-    setIsLoadingIssuedCerts(true);
-    try {
-      const page = await fetchCertificatesPage({
-        pageSize: 15,
-        cursor: append ? issuedCertsCursor : null,
-        courseIds: courseIdFilter !== 'all' ? [courseIdFilter] : undefined,
-      });
-      setIssuedCerts((prev) => (append ? mergeUniqueById(prev, page.items) : page.items));
-      setIssuedCertsCursor(page.nextCursor);
-      setHasMoreIssuedCerts(page.hasMore);
-    } catch (err) {
-      console.warn('Could not load certificates page:', err);
-      showToast('Failed to load issued certificates', 'error');
-    } finally {
-      setIsLoadingIssuedCerts(false);
-    }
-  }, [issuedCertsCursor, issuedCertsCourseFilter, showToast]);
 
   // QR & Payment Tab states (supports 'global' for Main Admin, or specific courseId)
   const [selectedPaymentScope, setSelectedPaymentScope] = useState<string>(isSubAdmin && assignedCourseId ? assignedCourseId : 'global');
@@ -1502,95 +1412,14 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                     </div>
                   </div>
 
-                  {/* Server-side count stats bar (zero-document read cost via getCountFromServer) */}
-                  {keyStats && (
-                    <div className="grid grid-cols-4 gap-2 mb-3">
-                      <div className="bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 text-center">
-                        <p className="text-[9px] font-black uppercase text-slate-400">Total</p>
-                        <p className="text-xs font-black text-slate-800">{keyStats.total}</p>
-                      </div>
-                      <div className="bg-emerald-50 border border-emerald-200 rounded-xl px-2.5 py-1.5 text-center">
-                        <p className="text-[9px] font-black uppercase text-emerald-600">Used</p>
-                        <p className="text-xs font-black text-emerald-700">{keyStats.used}</p>
-                      </div>
-                      <div className="bg-blue-50 border border-blue-200 rounded-xl px-2.5 py-1.5 text-center">
-                        <p className="text-[9px] font-black uppercase text-blue-600">Unused</p>
-                        <p className="text-xs font-black text-blue-700">{keyStats.unused}</p>
-                      </div>
-                      <div className="bg-rose-50 border border-rose-200 rounded-xl px-2.5 py-1.5 text-center">
-                        <p className="text-[9px] font-black uppercase text-rose-600">Expired</p>
-                        <p className="text-xs font-black text-rose-700">{keyStats.expired}</p>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Preserved Server Filters (Status & Course) */}
-                  {onFilterKeys && (
-                    <div className="flex flex-wrap items-center gap-2 mb-3">
-                      <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl">
-                        {(['all', 'unused', 'used', 'expired'] as const).map((st) => (
-                          <button
-                            key={st}
-                            type="button"
-                            onClick={() => onFilterKeys({ statusFilter: st, courseId: keyCourseFilter })}
-                            className={`px-2.5 py-1 rounded-lg text-[10px] font-black uppercase transition cursor-pointer ${
-                              keyStatusFilter === st
-                                ? 'bg-purple-700 text-white shadow-2xs'
-                                : 'text-slate-600 hover:bg-white'
-                            }`}
-                          >
-                            {st}
-                          </button>
-                        ))}
-                      </div>
-                      {isMainAdmin && (
-                        <select
-                          value={keyCourseFilter}
-                          onChange={(e) => onFilterKeys({ statusFilter: keyStatusFilter, courseId: e.target.value })}
-                          className="bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 text-[11px] font-bold text-slate-700 outline-hidden focus:border-purple-500 max-w-[200px]"
-                        >
-                          <option value="all">All Courses</option>
-                          {courses.map((c) => (
-                            <option key={c.id} value={c.id}>
-                              {c.title}
-                            </option>
-                          ))}
-                        </select>
-                      )}
-                    </div>
-                  )}
-
-                  <div className="mb-3 flex items-center gap-2">
+                  <div className="mb-3">
                     <input 
                       type="text"
-                      placeholder="Filter loaded keys or enter exact code (e.g. CLIP-XXXX)..."
+                      placeholder="Search by code, course title, or student name..."
                       value={adminSearchKeyQuery}
                       onChange={(e) => setAdminSearchKeyQuery(e.target.value)}
-                      onKeyDown={async (e) => {
-                        if (e.key === 'Enter' && onSearchKeyByCode && adminSearchKeyQuery.trim()) {
-                          e.preventDefault();
-                          setIsSearchingExactKey(true);
-                          await onSearchKeyByCode(adminSearchKeyQuery.trim());
-                          setIsSearchingExactKey(false);
-                        }
-                      }}
-                      className="flex-1 bg-slate-50 border border-slate-200 focus:border-purple-500 rounded-xl px-3 py-2 text-xs transition outline-hidden font-medium text-slate-700"
+                      className="w-full bg-slate-50 border border-slate-200 focus:border-purple-500 rounded-xl px-3 py-2 text-xs transition outline-hidden font-medium text-slate-700"
                     />
-                    {onSearchKeyByCode && (
-                      <button
-                        type="button"
-                        disabled={isSearchingExactKey}
-                        onClick={async () => {
-                          setIsSearchingExactKey(true);
-                          await onSearchKeyByCode(adminSearchKeyQuery.trim());
-                          setIsSearchingExactKey(false);
-                        }}
-                        className="px-3 py-2 rounded-xl bg-purple-50 hover:bg-purple-100 text-purple-700 border border-purple-200 text-[11px] font-black shrink-0 cursor-pointer disabled:opacity-50"
-                        title="Look up exact key code in database (1 read)"
-                      >
-                        {isSearchingExactKey ? 'Finding...' : 'Exact Lookup'}
-                      </button>
-                    )}
                   </div>
 
                   <div className="overflow-y-auto max-h-[380px] space-y-2.5 pr-1">
@@ -1756,159 +1585,32 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                 </div>
               </div>
 
-              {/* Emergency Session Reset & Paginated Enrollment Requests (Main Admin Only) */}
+              {/* Emergency Session Reset (Main Admin Only) */}
               {isMainAdmin && (
-                <>
-                  <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <h4 className="text-xs font-black uppercase text-slate-800 tracking-wider">
-                          💳 Enrollment & Payment Requests (Cursor Paginated)
-                        </h4>
-                        <p className="text-[11px] text-slate-500 font-medium">
-                          Load student payment/enrollment logs in pages of 15 instead of fetching the full collection.
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const next = !showCourseRequestsPanel;
-                          setShowCourseRequestsPanel(next);
-                          if (next && courseRequests.length === 0) {
-                            void loadCourseRequests(false, reqStatusFilter);
-                          }
-                        }}
-                        className="px-3 py-1.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-100 text-xs font-black text-slate-700 cursor-pointer"
-                      >
-                        {showCourseRequestsPanel ? 'Hide Requests' : 'View Requests'}
-                      </button>
+                <div className="bg-gradient-to-r from-rose-950 via-slate-900 to-red-950 rounded-2xl p-5 border border-rose-500/30 text-white flex flex-col md:flex-row items-start md:items-center justify-between gap-4 shadow-xl">
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2">
+                      <span className="w-7 h-7 rounded-xl bg-rose-500/20 text-rose-400 flex items-center justify-center font-black text-xs border border-rose-500/40 shrink-0">
+                        🚨
+                      </span>
+                      <h4 className="text-sm font-black text-white">
+                        Logout All User Devices
+                      </h4>
                     </div>
-
-                    {showCourseRequestsPanel && (
-                      <div className="space-y-3 pt-2 border-t border-slate-200">
-                        <div className="flex items-center justify-between gap-2 flex-wrap">
-                          <div className="flex items-center gap-1 bg-white p-1 rounded-xl border border-slate-200">
-                            {(['all', 'pending', 'accepted', 'declined'] as const).map((st) => (
-                              <button
-                                key={st}
-                                type="button"
-                                onClick={() => {
-                                  setReqStatusFilter(st);
-                                  void loadCourseRequests(false, st);
-                                }}
-                                className={`px-2.5 py-1 rounded-lg text-[10px] font-black uppercase cursor-pointer ${
-                                  reqStatusFilter === st
-                                    ? 'bg-purple-700 text-white'
-                                    : 'text-slate-600 hover:bg-slate-100'
-                                }`}
-                              >
-                                {st}
-                              </button>
-                            ))}
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => void loadCourseRequests(false, reqStatusFilter)}
-                            disabled={isLoadingCourseRequests}
-                            className="text-[11px] font-black text-purple-700 hover:underline flex items-center gap-1 cursor-pointer"
-                          >
-                            <RefreshCw className={`w-3.5 h-3.5 ${isLoadingCourseRequests ? 'animate-spin' : ''}`} /> Refresh
-                          </button>
-                        </div>
-
-                        {courseRequests.length === 0 ? (
-                          <p className="text-xs text-slate-500 text-center py-4 bg-white rounded-xl border border-dashed border-slate-200">
-                            {isLoadingCourseRequests ? 'Loading enrollment requests...' : 'No enrollment requests found for this filter.'}
-                          </p>
-                        ) : (
-                          <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
-                            {courseRequests.map((reqItem: any) => (
-                              <div key={reqItem.id} className="bg-white border border-slate-200 rounded-xl p-3 flex items-center justify-between gap-3 text-xs">
-                                <div className="min-w-0 space-y-0.5">
-                                  <p className="font-black text-slate-900 truncate">
-                                    {reqItem.fullName || reqItem.studentName || reqItem.userEmail || 'Student'} • <span className="text-purple-700">{reqItem.courseTitle || reqItem.courseId}</span>
-                                  </p>
-                                  <p className="text-[10px] text-slate-500 font-semibold">
-                                    {reqItem.phone ? `📞 ${reqItem.phone} ` : ''}
-                                    {reqItem.transactionId || reqItem.esewaTransactionId ? `• Txn: ${reqItem.transactionId || reqItem.esewaTransactionId}` : ''}
-                                    {reqItem.createdAt ? ` • ${new Date(reqItem.createdAt).toLocaleString()}` : ''}
-                                  </p>
-                                </div>
-                                <div className="flex items-center gap-1.5 shrink-0">
-                                  <span className={`px-2 py-0.5 rounded-full text-[9px] font-black uppercase ${
-                                    reqItem.status === 'accepted'
-                                      ? 'bg-emerald-100 text-emerald-700'
-                                      : reqItem.status === 'declined'
-                                      ? 'bg-rose-100 text-rose-700'
-                                      : 'bg-amber-100 text-amber-700'
-                                  }`}>
-                                    {reqItem.status || 'pending'}
-                                  </span>
-                                  {reqItem.status !== 'accepted' && (
-                                    <button
-                                      type="button"
-                                      onClick={() => void handleUpdateCourseRequestStatus(reqItem.id, 'accepted')}
-                                      className="px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-black text-[10px] cursor-pointer"
-                                    >
-                                      Accept
-                                    </button>
-                                  )}
-                                  {reqItem.status !== 'declined' && (
-                                    <button
-                                      type="button"
-                                      onClick={() => void handleUpdateCourseRequestStatus(reqItem.id, 'declined')}
-                                      className="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 font-black text-[10px] cursor-pointer"
-                                    >
-                                      Decline
-                                    </button>
-                                  )}
-                                </div>
-                              </div>
-                            ))}
-                          </div>
-                        )}
-
-                        {hasMoreCourseRequests && (
-                          <div className="flex justify-center">
-                            <button
-                              type="button"
-                              onClick={() => void loadCourseRequests(true, reqStatusFilter)}
-                              disabled={isLoadingCourseRequests}
-                              className="px-4 py-1.5 rounded-xl bg-purple-50 hover:bg-purple-100 text-purple-700 border border-purple-200 text-xs font-black cursor-pointer disabled:opacity-50"
-                            >
-                              {isLoadingCourseRequests ? 'Loading More...' : 'Load More Requests'}
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    )}
+                    <p className="text-xs text-rose-200/80 font-medium">
+                      Force-logout all student and user active devices and sessions at once during issues or major updates.
+                    </p>
                   </div>
 
-                  <div className="bg-gradient-to-r from-rose-950 via-slate-900 to-red-950 rounded-2xl p-5 border border-rose-500/30 text-white flex flex-col md:flex-row items-start md:items-center justify-between gap-4 shadow-xl">
-                    <div className="space-y-1">
-                      <div className="flex items-center gap-2">
-                        <span className="w-7 h-7 rounded-xl bg-rose-500/20 text-rose-400 flex items-center justify-center font-black text-xs border border-rose-500/40 shrink-0">
-                          🚨
-                        </span>
-                        <h4 className="text-sm font-black text-white">
-                          Logout All User Devices
-                        </h4>
-                      </div>
-                      <p className="text-xs text-rose-200/80 font-medium">
-                        Force-logout all student and user active devices and sessions at once during issues or major updates.
-                      </p>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={onOpenLogoutConfirm}
-                      className="bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-500 hover:to-red-500 text-white font-black px-5 py-3 rounded-xl text-xs uppercase tracking-wider transition shadow-lg cursor-pointer shrink-0 active:scale-95 border border-rose-400/30 flex items-center gap-2"
-                    >
-                      <LogOut className="w-4 h-4" />
-                      Logout All User Devices 🚀
-                    </button>
-                  </div>
-                </>
+                  <button
+                    type="button"
+                    onClick={onOpenLogoutConfirm}
+                    className="bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-500 hover:to-red-500 text-white font-black px-5 py-3 rounded-xl text-xs uppercase tracking-wider transition shadow-lg cursor-pointer shrink-0 active:scale-95 border border-rose-400/30 flex items-center gap-2"
+                  >
+                    <LogOut className="w-4 h-4" />
+                    Logout All User Devices 🚀
+                  </button>
+                </div>
               )}
             </div>
           )}
@@ -3444,99 +3146,6 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                   Reset Form to Defaults
                 </button>
               </div>
-
-              {/* Paginated Issued Certificates Registry (15/page via startAfter + limit) */}
-              <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h4 className="text-xs font-black uppercase text-slate-800 tracking-wider">
-                      🎓 Issued Student Certificates (Cursor Paginated)
-                    </h4>
-                    <p className="text-[11px] text-slate-500 font-medium">
-                      Browse claimed enrollments eligible for certificates in pages of 15 records.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const next = !showIssuedCertsPanel;
-                      setShowIssuedCertsPanel(next);
-                      if (next && issuedCerts.length === 0) {
-                        void loadIssuedCerts(false, issuedCertsCourseFilter);
-                      }
-                    }}
-                    className="px-3 py-1.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-100 text-xs font-black text-slate-700 cursor-pointer"
-                  >
-                    {showIssuedCertsPanel ? 'Hide Registry' : 'View Issued Certificates'}
-                  </button>
-                </div>
-
-                {showIssuedCertsPanel && (
-                  <div className="space-y-3 pt-2 border-t border-slate-200">
-                    <div className="flex items-center justify-between gap-2 flex-wrap">
-                      <select
-                        value={issuedCertsCourseFilter}
-                        onChange={(e) => {
-                          const cid = e.target.value;
-                          setIssuedCertsCourseFilter(cid);
-                          void loadIssuedCerts(false, cid);
-                        }}
-                        className="bg-white border border-slate-200 rounded-xl px-3 py-1.5 text-xs font-bold text-slate-700 outline-hidden"
-                      >
-                        <option value="all">All Courses</option>
-                        {courses.map((c) => (
-                          <option key={c.id} value={c.id}>{c.title}</option>
-                        ))}
-                      </select>
-                      <button
-                        type="button"
-                        onClick={() => void loadIssuedCerts(false, issuedCertsCourseFilter)}
-                        disabled={isLoadingIssuedCerts}
-                        className="text-[11px] font-black text-purple-700 hover:underline flex items-center gap-1 cursor-pointer"
-                      >
-                        <RefreshCw className={`w-3.5 h-3.5 ${isLoadingIssuedCerts ? 'animate-spin' : ''}`} /> Refresh
-                      </button>
-                    </div>
-
-                    {issuedCerts.length === 0 ? (
-                      <p className="text-xs text-slate-500 text-center py-4 bg-white rounded-xl border border-dashed border-slate-200">
-                        {isLoadingIssuedCerts ? 'Loading issued certificates...' : 'No claimed student records found.'}
-                      </p>
-                    ) : (
-                      <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
-                        {issuedCerts.map((cert) => (
-                          <div key={cert.id} className="bg-white border border-slate-200 rounded-xl p-2.5 flex items-center justify-between gap-3 text-xs">
-                            <div className="min-w-0">
-                              <p className="font-black text-slate-900 truncate">
-                                {cert.claimedByName || cert.studentName || cert.claimedByEmail || 'Student'} • <span className="font-mono text-purple-700">{cert.code || cert.id}</span>
-                              </p>
-                              <p className="text-[10px] text-slate-500 font-semibold truncate">
-                                {cert.courseTitle || cert.courseId} {cert.claimedAt ? `• Issued ${new Date(cert.claimedAt).toLocaleDateString()}` : ''}
-                              </p>
-                            </div>
-                            <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 text-[9px] font-black uppercase shrink-0">
-                              Verified
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-
-                    {hasMoreIssuedCerts && (
-                      <div className="flex justify-center">
-                        <button
-                          type="button"
-                          onClick={() => void loadIssuedCerts(true, issuedCertsCourseFilter)}
-                          disabled={isLoadingIssuedCerts}
-                          className="px-4 py-1.5 rounded-xl bg-purple-50 hover:bg-purple-100 text-purple-700 border border-purple-200 text-xs font-black cursor-pointer disabled:opacity-50"
-                        >
-                          {isLoadingIssuedCerts ? 'Loading More...' : 'Load More Certificates'}
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
             </form>
           )}
 
@@ -3868,9 +3477,6 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
               onDeleteSession={onDeleteLiveSession}
               onUpdateStatus={onUpdateLiveSessionStatus}
               showToast={showToast}
-              hasMore={hasMoreLiveSessions}
-              isLoadingMore={isLoadingMoreLiveSessions}
-              onLoadMore={onLoadMoreLiveSessions}
             />
           )}
 
@@ -3885,9 +3491,6 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
               showToast={showToast}
               instituteName={siteSettings.instituteName || 'HamroLms'}
               instituteLogoUrl={siteSettings.instituteLogoUrl || ''}
-              hasMore={hasMoreNotifications}
-              isLoadingMore={isLoadingMoreNotifications}
-              onLoadMore={onLoadMoreNotifications}
             />
           )}
 

@@ -1,98 +1,151 @@
 {
   "entities": {
-    "AdminGrant": {
-      "title": "AdminGrant",
-      "description": "Explicit Main Administrator UID grant record",
-      "type": "object",
-      "properties": {
-        "uid": { "type": "string" },
-        "email": { "type": "string", "format": "email" },
-        "role": { "type": "string", "enum": ["main_admin"] },
-        "createdAt": { "type": "number" }
-      },
-      "required": ["uid", "role", "createdAt"]
-    },
     "CourseRequest": {
       "title": "CourseRequest",
-      "description": "Represents a student's payment/enrollment access request for a course",
+      "description": "Represents a student's access request for a premium AI course",
       "type": "object",
       "properties": {
-        "id": { "type": "string" },
-        "userId": { "type": "string" },
-        "userEmail": { "type": "string" },
-        "fullName": { "type": "string" },
-        "phone": { "type": "string" },
-        "courseId": { "type": "string" },
-        "courseTitle": { "type": "string" },
-        "coursePrice": { "type": "string" },
-        "transactionId": { "type": "string" },
-        "screenshotUrl": { "type": "string" },
-        "status": { "type": "string", "enum": ["pending", "accepted", "declined"] },
-        "requestedAt": { "type": "number" },
-        "createdAt": { "type": "number" },
-        "updatedAt": { "type": "number" }
+        "userId": {
+          "type": "string",
+          "description": "The unique Firebase Authentication UID of the student"
+        },
+        "userEmail": {
+          "type": "string",
+          "format": "email",
+          "description": "The email address of the student"
+        },
+        "courseId": {
+          "type": "string",
+          "description": "The custom string ID of the course requested"
+        },
+        "courseTitle": {
+          "type": "string",
+          "description": "The title of the requested course"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "accepted", "declined"],
+          "description": "The current verification and activation status of the request"
+        },
+        "requestedAt": {
+          "type": "number",
+          "description": "The timestamp when the request was made"
+        }
       },
-      "required": ["userId", "courseId", "courseTitle", "status", "createdAt"]
+      "required": ["userId", "userEmail", "courseId", "courseTitle", "status", "requestedAt"]
     },
     "ActivationKey": {
       "title": "ActivationKey",
       "description": "Represents a generated unique subscription license key/code",
       "type": "object",
       "properties": {
-        "id": { "type": "string" },
-        "code": { "type": "string" },
-        "activeDeviceId": { "type": "string" },
-        "status": { "type": "string", "enum": ["unused", "used", "expired", "deleted"] },
-        "duration": { "type": "string", "enum": ["1day", "1month", "1year"] },
-        "createdAt": { "type": "number" },
-        "claimedByEmail": { "type": "string" },
-        "claimedByUid": { "type": "string" },
-        "originalOwnerUid": { "type": "string" },
-        "claimedByName": { "type": "string" },
-        "claimedAt": { "type": "number" },
-        "expiresAt": { "type": "number" },
-        "courseId": { "type": "string" },
-        "courseTitle": { "type": "string" },
-        "createdByRole": { "type": "string", "enum": ["main_admin", "sub_admin"] },
-        "createdBySubAdminCode": { "type": "string" },
-        "createdByName": { "type": "string" },
-        "studentName": { "type": "string" },
-        "studentPhone": { "type": "string" },
-        "isFreeEnrollment": { "type": "boolean" },
-        "studentAvatar": { "type": "string" },
-        "studentAvatarUpdatedAt": { "type": "number" }
+        "code": {
+          "type": "string",
+          "description": "The unique code like AI45NP"
+        },
+        "activeDeviceId": {
+          "type": "string",
+          "description": "The ID of the device currently active with this code for single-device restriction"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["unused", "used"],
+          "description": "Whether the key has been claimed"
+        },
+        "duration": {
+          "type": "string",
+          "enum": ["1month", "1year"],
+          "description": "Duration of the license"
+        },
+        "createdAt": {
+          "type": "number",
+          "description": "Timestamp when key was created"
+        },
+        "claimedByEmail": {
+          "type": "string",
+          "format": "email",
+          "description": "The email of the student who claimed the key"
+        },
+        "claimedByUid": {
+          "type": "string",
+          "description": "The Firebase Auth UID of the student who claimed the key"
+        },
+        "claimedAt": {
+          "type": "number",
+          "description": "Timestamp when the key was claimed"
+        },
+        "expiresAt": {
+          "type": "number",
+          "description": "Timestamp when the license expires"
+        },
+        "courseId": {
+          "type": "string",
+          "description": "The course ID associated with this activation key"
+        },
+        "courseTitle": {
+          "type": "string",
+          "description": "The title of the course associated with this activation key"
+        },
+        "createdByRole": {
+          "type": "string",
+          "enum": ["main_admin", "sub_admin"],
+          "description": "Whether the key was generated by the Main Admin or a course-scoped Sub-Admin"
+        },
+        "createdBySubAdminCode": {
+          "type": "string",
+          "description": "The secret code of the Sub-Admin who generated this key, if applicable"
+        },
+        "createdByName": {
+          "type": "string",
+          "description": "Display name of the Sub-Admin who generated this key"
+        },
+        "studentName": {
+          "type": "string",
+          "description": "Student name assigned to this activation key"
+        },
+        "studentPhone": {
+          "type": "string",
+          "description": "Student phone number captured during enrollment"
+        },
+        "isFreeEnrollment": {
+          "type": "boolean",
+          "description": "Whether this key was automatically issued for a free course enrollment"
+        },
+        "studentAvatar": {
+          "type": "string",
+          "description": "Saved profile photo or logo data URI/URL for the student"
+        }
       },
       "required": ["code", "status", "duration", "createdAt"]
     },
     "SubAdminAccount": {
       "title": "SubAdminAccount",
-      "description": "Course-scoped Sub-Admin credentials created by the Main Admin (never listable publicly)",
+      "description": "Course-scoped Sub-Admin credentials created by the Main Admin",
       "type": "object",
       "properties": {
         "id": { "type": "string" },
-        "code": { "type": "string" },
-        "publicProfileId": { "type": "string" },
-        "name": { "type": "string" },
-        "courseId": { "type": "string" },
-        "courseTitle": { "type": "string" },
-        "courseIds": { "type": "array", "items": { "type": "string" } },
-        "courseTitles": { "type": "array", "items": { "type": "string" } },
-        "avatarUrl": { "type": "string" },
+        "code": { "type": "string", "description": "Unique Sub-Admin login secret code (e.g. SUB-XXXXXX)" },
+        "name": { "type": "string", "description": "Display label/name for the Sub-Admin" },
+        "courseId": { "type": "string", "description": "Primary course ID this Sub-Admin is permitted to manage" },
+        "courseTitle": { "type": "string", "description": "Primary title of the assigned course" },
+        "courseIds": { "type": "array", "items": { "type": "string" }, "description": "List of all course IDs assigned to this Sub-Admin" },
+        "courseTitles": { "type": "array", "items": { "type": "string" }, "description": "List of all course titles assigned to this Sub-Admin" },
+        "avatarUrl": { "type": "string", "description": "Custom logo or profile image URL/data URI for the Sub-Admin" },
         "status": { "type": "string", "enum": ["active", "disabled"] },
         "createdAt": { "type": "number" },
         "updatedAt": { "type": "number" },
         "lastLoginAt": { "type": "number" },
-        "activeDeviceId": { "type": "string" },
-        "activeUid": { "type": "string" }
+        "activeDeviceId": { "type": "string" }
       },
       "required": ["code", "name", "courseId", "courseTitle", "status", "createdAt"]
     },
     "SubAdminPublicProfile": {
       "title": "SubAdminPublicProfile",
-      "description": "Non-secret public display profile for course instructors/support routing (never contains secret login code)",
+      "description": "Public instructor routing and display metadata without secret login codes or activeDeviceId",
       "type": "object",
       "properties": {
         "id": { "type": "string" },
+        "publicProfileId": { "type": "string" },
         "name": { "type": "string" },
         "courseId": { "type": "string" },
         "courseTitle": { "type": "string" },
@@ -103,37 +156,65 @@
         "activeUid": { "type": "string" },
         "updatedAt": { "type": "number" }
       },
-      "required": ["id", "name", "courseId", "status", "updatedAt"]
+      "required": ["id", "name", "courseId", "courseTitle", "status"]
     },
-    "SubAdminUidLink": {
-      "title": "SubAdminUidLink",
-      "description": "Cryptographically verified link between a Firebase Auth UID and an active Sub-Admin code + assigned courses",
+    "AdminGrant": {
+      "title": "AdminGrant",
+      "description": "Allowlist entry granting Main Admin privileges to a specific Firebase Auth UID",
       "type": "object",
       "properties": {
-        "subAdminCode": { "type": "string" },
-        "courseId": { "type": "string" },
-        "courseIds": { "type": "array", "items": { "type": "string" } },
-        "status": { "type": "string", "enum": ["active", "disabled"] },
-        "updatedAt": { "type": "number" }
+        "role": { "type": "string", "enum": ["main_admin"] },
+        "grantedAt": { "type": "number" },
+        "grantedBy": { "type": "string" }
       },
-      "required": ["subAdminCode", "courseId", "courseIds", "status", "updatedAt"]
+      "required": ["role"]
     },
     "Course": {
       "title": "Course",
-      "description": "Represents a dynamic course offered by HamroLMS",
+      "description": "Represents a dynamic course offered by AI Clipzone",
       "type": "object",
       "properties": {
-        "id": { "type": "string" },
-        "title": { "type": "string" },
-        "price": { "type": "string" },
-        "amount": { "type": "number" },
-        "isFree": { "type": "boolean" },
-        "message": { "type": "string" },
-        "learn": { "type": "array", "items": { "type": "string" } },
-        "image": { "type": "string" },
-        "isPopular": { "type": "boolean" },
-        "popularText": { "type": "string" },
-        "order": { "type": "number" },
+        "id": {
+          "type": "string",
+          "description": "The unique course slug ID"
+        },
+        "title": {
+          "type": "string",
+          "description": "The title of the course"
+        },
+        "price": {
+          "type": "string",
+          "description": "The displayed price tag of the course"
+        },
+        "amount": {
+          "type": "number",
+          "description": "Numerical price value for calculation"
+        },
+        "isFree": {
+          "type": "boolean",
+          "description": "Whether this course is free (no payment QR or screenshot required)"
+        },
+        "message": {
+          "type": "string",
+          "description": "Suffix message for WhatsApp purchases"
+        },
+        "learn": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Key learn highlights of the course"
+        },
+        "image": {
+          "type": "string",
+          "description": "URL to the course display thumbnail"
+        },
+        "isPopular": {
+          "type": "boolean",
+          "description": "Whether this is marked as a popular bestseller"
+        },
+        "popularText": {
+          "type": "string",
+          "description": "Display banner text for popular courses"
+        },
         "videos": {
           "type": "array",
           "items": {
@@ -141,34 +222,34 @@
             "properties": {
               "title": { "type": "string" },
               "duration": { "type": "string" },
-              "videoUrl": { "type": "string" },
-              "chapterTitle": { "type": "string" }
+              "videoUrl": { "type": "string" }
             },
             "required": ["title", "duration", "videoUrl"]
-          }
+          },
+          "description": "List of instructional videos in this course"
         },
-        "includeLive": { "type": "boolean" },
-        "includeCertificate": { "type": "boolean" },
-        "isHidden": { "type": "boolean" },
-        "paymentConfig": { "type": "object" },
-        "lastEditedBySubAdminCode": { "type": "string" },
-        "updatedAt": { "type": "number" }
+        "includeLive": {
+          "type": "boolean",
+          "description": "Whether live Zoom sessions are enabled for this course (replaces Certificate for activated students)"
+        },
+        "includeCertificate": {
+          "type": "boolean",
+          "description": "Whether completion certificate is enabled for this course"
+        },
+        "isHidden": {
+          "type": "boolean",
+          "description": "When true, Main Admin hides this course from the public Home screen while Sub-Admin can still generate student enrollment codes"
+        },
+        "paymentConfig": {
+          "type": "object",
+          "description": "Optional per-course payment QR, eSewa, bank, and WhatsApp override"
+        }
       },
       "required": ["id", "title", "price", "amount", "message", "learn", "image", "videos"]
     },
-    "UserProgress": {
-      "title": "UserProgress",
-      "description": "Per-student course video completion tracking",
-      "type": "object",
-      "properties": {
-        "userId": { "type": "string" },
-        "completedVideos": { "type": "object" },
-        "updatedAt": { "type": "number" }
-      }
-    },
     "LiveSession": {
       "title": "LiveSession",
-      "description": "Public student-facing metadata for a course live class (never stores raw join link)",
+      "description": "Public student-facing metadata for a course live Zoom class (never stores raw Zoom link)",
       "type": "object",
       "properties": {
         "id": { "type": "string" },
@@ -190,94 +271,19 @@
     },
     "LiveSessionSecret": {
       "title": "LiveSessionSecret",
-      "description": "Protected document holding the meeting join URL for a live session",
+      "description": "Protected document holding the AES-GCM encrypted Zoom payload for a live session, resolved into opaque launch tokens",
       "type": "object",
       "properties": {
         "sessionId": { "type": "string" },
         "courseId": { "type": "string" },
+        "encryptedZoomLink": { "type": "string" },
         "zoomLink": { "type": "string" },
+        "createdByRole": { "type": "string" },
+        "createdBySubAdminCode": { "type": "string" },
+        "createdByUid": { "type": "string" },
         "updatedAt": { "type": "number" }
       },
-      "required": ["sessionId", "courseId", "zoomLink", "updatedAt"]
-    },
-    "LiveClass": {
-      "title": "LiveClass",
-      "description": "Server-managed live classroom / Zoom / Meet session metadata",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string" },
-        "courseId": { "type": "string" },
-        "courseTitle": { "type": "string" },
-        "title": { "type": "string" },
-        "description": { "type": "string" },
-        "instructorName": { "type": "string" },
-        "provider": { "type": "string", "enum": ["builtin", "zoom", "google_meet", "manual"] },
-        "scheduledStartAt": { "type": "number" },
-        "durationMinutes": { "type": "number" },
-        "scheduledEndAt": { "type": "number" },
-        "maxCapacity": { "type": "number" },
-        "registeredCount": { "type": "number" },
-        "status": { "type": "string", "enum": ["draft", "published", "cancelled", "completed"] },
-        "createdAt": { "type": "number" },
-        "updatedAt": { "type": "number" }
-      },
-      "required": ["id", "courseId", "title", "scheduledStartAt", "status"]
-    },
-    "LiveClassSecret": {
-      "title": "LiveClassSecret",
-      "description": "Server-only meeting join/host secrets for LiveClass",
-      "type": "object",
-      "properties": {
-        "liveClassId": { "type": "string" },
-        "provider": { "type": "string" },
-        "zoomMeetingId": { "type": "string" },
-        "zoomJoinUrl": { "type": "string" },
-        "zoomStartUrl": { "type": "string" },
-        "zoomPasscode": { "type": "string" }
-      }
-    },
-    "PushNotification": {
-      "title": "PushNotification",
-      "description": "Broadcast announcement or live-class reminder notification",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string" },
-        "title": { "type": "string" },
-        "body": { "type": "string" },
-        "type": { "type": "string" },
-        "badge": { "type": "string" },
-        "target": { "type": "string" },
-        "courseId": { "type": "string" },
-        "author": { "type": "string" },
-        "createdAt": { "type": "number" }
-      },
-      "required": ["title", "body", "createdAt"]
-    },
-    "NotificationDelivery": {
-      "title": "NotificationDelivery",
-      "description": "Idempotency & audit log entry for scheduled reminder dispatches",
-      "type": "object",
-      "properties": {
-        "deliveryKey": { "type": "string" },
-        "liveClassId": { "type": "string" },
-        "courseId": { "type": "string" },
-        "reminderType": { "type": "string" },
-        "createdAt": { "type": "number" }
-      },
-      "required": ["deliveryKey", "liveClassId", "reminderType", "createdAt"]
-    },
-    "FcmToken": {
-      "title": "FcmToken",
-      "description": "Registered Web Push / FCM device token scoped by enrolled courses",
-      "type": "object",
-      "properties": {
-        "token": { "type": "string" },
-        "userId": { "type": "string" },
-        "enrolledCourseIds": { "type": "array", "items": { "type": "string" } },
-        "isPwa": { "type": "boolean" },
-        "updatedAt": { "type": "number" }
-      },
-      "required": ["token", "enrolledCourseIds", "updatedAt"]
+      "required": ["sessionId", "courseId", "encryptedZoomLink", "updatedAt"]
     },
     "PaymentQrConfig": {
       "title": "PaymentQrConfig",
@@ -318,7 +324,7 @@
     },
     "SiteSettingsConfig": {
       "title": "SiteSettingsConfig",
-      "description": "Global website banner, contact info, institute branding, and certificate template configuration",
+      "description": "Global website banner, contact info, institute branding, logo URLs, and certificate design & signatures",
       "type": "object",
       "properties": {
         "siteTitle": { "type": "string" },
@@ -344,33 +350,22 @@
         "certificateStampUrl": { "type": "string" },
         "certificateSealText": { "type": "string" },
         "apkDownloadUrl": { "type": "string" },
-        "updatedAt": { "type": "number" }
-      }
-    },
-    "SystemConfig": {
-      "title": "SystemConfig",
-      "description": "Global session epoch & catalog version metadata for cache invalidation",
-      "type": "object",
-      "properties": {
-        "coursesUpdatedAt": { "type": "number" },
-        "lastSessionReset": { "type": "number" },
+        "androidPackageName": { "type": "string" },
+        "androidSha256Fingerprints": { "type": "string" },
         "updatedAt": { "type": "number" }
       }
     },
     "SupportConversation": {
       "title": "SupportConversation",
-      "description": "Role-isolated support conversation (Sub-Admin <-> Student or Main Admin <-> Sub-Admin)",
+      "description": "Represents a role-isolated support conversation (Sub-Admin <-> Student or Main Admin <-> Sub-Admin)",
       "type": "object",
       "properties": {
-        "id": { "type": "string" },
         "userId": { "type": "string" },
-        "ownerUid": { "type": "string" },
         "userName": { "type": "string" },
         "userEmail": { "type": "string" },
         "userAvatar": { "type": "string" },
         "channelType": { "type": "string", "enum": ["student_mainadmin", "student_subadmin", "subadmin_mainadmin"] },
         "subAdminCode": { "type": "string" },
-        "subAdminProfileId": { "type": "string" },
         "subAdminName": { "type": "string" },
         "courseId": { "type": "string" },
         "activeCourse": { "type": "string" },
@@ -409,89 +404,57 @@
     }
   },
   "firestore": {
-    "admins/{uid}": {
-      "schema": "AdminGrant",
-      "description": "Main Admin UID allowlist grants (Admin SDK managed)"
-    },
     "course_requests/{requestId}": {
       "schema": "CourseRequest",
-      "description": "Student payment and enrollment course requests"
+      "description": "Collection tracking student payment and activation course requests"
     },
     "activation_keys/{code}": {
       "schema": "ActivationKey",
-      "description": "Subscription activation codes"
+      "description": "Collection tracking subscription activation codes"
     },
     "courses/{courseId}": {
       "schema": "Course",
-      "description": "Dynamic courses catalog"
-    },
-    "user_progress/{userId}": {
-      "schema": "UserProgress",
-      "description": "Private student video progress tracking"
+      "description": "Collection tracking dynamic courses available for enrollment"
     },
     "live_sessions/{sessionId}": {
       "schema": "LiveSession",
-      "description": "Public live class session metadata without exposing Zoom links"
+      "description": "Collection storing public live class session metadata without exposing Zoom links"
     },
     "live_session_secrets/{sessionId}": {
       "schema": "LiveSessionSecret",
-      "description": "Protected Zoom join URLs (get only; disallow listing)"
-    },
-    "liveClasses/{classId}": {
-      "schema": "LiveClass",
-      "description": "Server-managed live classes with capacity & reminder tracking"
-    },
-    "liveClassSecrets/{classId}": {
-      "schema": "LiveClassSecret",
-      "description": "Server-only live class join/host secrets"
-    },
-    "notifications/{notificationId}": {
-      "schema": "PushNotification",
-      "description": "Broadcast and live-reminder notifications"
-    },
-    "notificationDeliveries/{deliveryId}": {
-      "schema": "NotificationDelivery",
-      "description": "Server-only reminder idempotency and delivery audit logs"
-    },
-    "fcmTokens/{tokenId}": {
-      "schema": "FcmToken",
-      "description": "Registered FCM Web Push tokens scoped to enrolled courses"
-    },
-    "system/config": {
-      "schema": "SystemConfig",
-      "description": "Global cache version (coursesUpdatedAt) & session reset timestamp"
+      "description": "Collection storing raw Zoom meeting URLs separately for opaque token resolution"
     },
     "system/payment_qr": {
       "schema": "PaymentQrConfig",
-      "description": "Dynamic payment QR and checkout credentials"
+      "description": "Document holding dynamic payment QR and checkout credentials"
     },
     "system/faqs": {
       "schema": "FAQConfig",
-      "description": "Dynamic FAQs list"
+      "description": "Document holding dynamic FAQs list"
     },
     "system/site_settings": {
       "schema": "SiteSettingsConfig",
-      "description": "Global website branding, settings, and certificate template"
+      "description": "Document holding global website branding and settings"
     },
     "support_conversations/{conversationId}": {
       "schema": "SupportConversation",
-      "description": "Role-isolated support conversations"
+      "description": "Collection of student support threads"
     },
     "support_conversations/{conversationId}/messages/{messageId}": {
       "schema": "SupportMessage",
-      "description": "Real-time messages within an active support conversation"
+      "description": "Real-time messages between student and admin"
     },
     "sub_admins/{code}": {
       "schema": "SubAdminAccount",
-      "description": "Secret course-scoped sub-admin accounts managed by Main Admin"
+      "description": "Collection of course-scoped sub-admin accounts managed by the Main Admin"
     },
     "sub_admin_profiles/{profileId}": {
       "schema": "SubAdminPublicProfile",
-      "description": "Non-secret public instructor profiles for UI & support routing"
+      "description": "Public instructor display profiles stripped of secret sub-admin login codes"
     },
-    "sub_admin_uid_links/{uid}": {
-      "schema": "SubAdminUidLink",
-      "description": "Cryptographically verified UID -> Sub-Admin course assignment links"
+    "admins/{uid}": {
+      "schema": "AdminGrant",
+      "description": "UID allowlist documents granting Main Admin permissions in Firestore rules"
     }
   }
 }

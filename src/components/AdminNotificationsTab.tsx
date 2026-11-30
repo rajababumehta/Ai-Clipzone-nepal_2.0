@@ -17,8 +17,6 @@ import {
 } from 'lucide-react';
 import { PushNotificationItem } from '../types';
 import { showNativeNotification, requestNotificationPermission } from '../utils/notifications';
-import { fetchNotificationLogsPage, mergeUniqueById, type NotificationDeliveryLog } from '../services/lmsDataService';
-import type { DocumentData, QueryDocumentSnapshot } from 'firebase/firestore';
 
 interface AdminNotificationsTabProps {
   notifications?: PushNotificationItem[];
@@ -27,9 +25,6 @@ interface AdminNotificationsTabProps {
   showToast: (msg: string, type: 'success' | 'info' | 'error') => void;
   instituteName?: string;
   instituteLogoUrl?: string;
-  hasMore?: boolean;
-  isLoadingMore?: boolean;
-  onLoadMore?: () => void | Promise<void>;
 }
 
 export const AdminNotificationsTab: React.FC<AdminNotificationsTabProps> = ({
@@ -38,10 +33,7 @@ export const AdminNotificationsTab: React.FC<AdminNotificationsTabProps> = ({
   onDeleteNotification,
   showToast: showToastProp,
   instituteName = 'HamroLms',
-  instituteLogoUrl = '/pwa-192x192.png',
-  hasMore = false,
-  isLoadingMore = false,
-  onLoadMore
+  instituteLogoUrl = '/pwa-192x192.png'
 }) => {
   const showToast = (msg: string, type: 'success' | 'info' | 'error' = 'info') => {
     if (typeof showToastProp === 'function') {
@@ -60,28 +52,6 @@ export const AdminNotificationsTab: React.FC<AdminNotificationsTabProps> = ({
   const [target, setTarget] = useState<'all' | 'students'>('all');
   const [isSending, setIsSending] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
-  const [showLogs, setShowLogs] = useState(false);
-  const [deliveryLogs, setDeliveryLogs] = useState<NotificationDeliveryLog[]>([]);
-  const [logsCursor, setLogsCursor] = useState<QueryDocumentSnapshot<DocumentData> | null>(null);
-  const [hasMoreLogs, setHasMoreLogs] = useState(false);
-  const [isLoadingLogs, setIsLoadingLogs] = useState(false);
-
-  const loadDeliveryLogs = async (loadMore = false) => {
-    setIsLoadingLogs(true);
-    try {
-      const page = await fetchNotificationLogsPage({
-        cursor: loadMore ? logsCursor : null,
-        pageSize: 15,
-      });
-      setDeliveryLogs((prev) => (loadMore ? mergeUniqueById(prev, page.items) : page.items));
-      setLogsCursor(page.nextCursor);
-      setHasMoreLogs(page.hasMore);
-    } catch {
-      showToast('Could not load delivery logs.', 'error');
-    } finally {
-      setIsLoadingLogs(false);
-    }
-  };
 
   // Quick Preset Handlers
   const applyPreset = (presetType: 'discount' | 'welcome' | 'course' | 'announcement') => {
@@ -565,106 +535,7 @@ export const AdminNotificationsTab: React.FC<AdminNotificationsTabProps> = ({
                 </div>
               );
             })}
-            {hasMore && onLoadMore && (
-              <div className="pt-3 pb-1 flex justify-center">
-                <button
-                  type="button"
-                  onClick={onLoadMore}
-                  disabled={isLoadingMore}
-                  className="px-4 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-purple-300 text-xs font-bold transition cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${isLoadingMore ? 'animate-spin' : ''}`} />
-                  <span>{isLoadingMore ? 'Loading older broadcasts...' : 'Load Older Broadcasts'}</span>
-                </button>
-              </div>
-            )}
           </div>
-        )}
-      </div>
-
-      {/* Paginated Delivery & Reminder Activity Logs (On-Demand) */}
-      <div className="bg-zinc-900/60 border border-zinc-800 rounded-2xl p-4 sm:p-5 space-y-3">
-        <div className="flex items-center justify-between flex-wrap gap-2">
-          <div>
-            <h4 className="text-xs font-black uppercase text-zinc-400 tracking-wider">
-              📜 Live Reminder & Delivery Logs ({deliveryLogs.length})
-            </h4>
-            <p className="text-[10px] text-zinc-500">
-              Loaded on-demand with cursor pagination (15 records/page) to conserve Firestore reads.
-            </p>
-          </div>
-          <div className="flex items-center gap-2">
-            {showLogs && (
-              <button
-                type="button"
-                onClick={() => void loadDeliveryLogs(false)}
-                disabled={isLoadingLogs}
-                className="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
-              >
-                <RefreshCw className={`w-3 h-3 ${isLoadingLogs ? 'animate-spin' : ''}`} />
-                <span>Refresh</span>
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => {
-                const next = !showLogs;
-                setShowLogs(next);
-                if (next && deliveryLogs.length === 0) {
-                  void loadDeliveryLogs(false);
-                }
-              }}
-              className="px-3 py-1.5 rounded-lg bg-purple-600/20 hover:bg-purple-600/30 border border-purple-500/40 text-purple-200 text-[11px] font-black cursor-pointer"
-            >
-              {showLogs ? 'Hide Logs' : 'Load Delivery Logs'}
-            </button>
-          </div>
-        </div>
-
-        {showLogs && (
-          isLoadingLogs && deliveryLogs.length === 0 ? (
-            <div className="py-6 text-center text-xs text-zinc-400 flex items-center justify-center gap-2">
-              <RefreshCw className="w-4 h-4 animate-spin text-purple-400" />
-              <span>Loading activity logs...</span>
-            </div>
-          ) : deliveryLogs.length === 0 ? (
-            <div className="py-6 text-center text-xs text-zinc-500">
-              No automated delivery logs recorded yet.
-            </div>
-          ) : (
-            <div className="divide-y divide-zinc-800/80 max-h-60 overflow-y-auto space-y-1">
-              {deliveryLogs.map((log) => (
-                <div key={log.id} className="py-2.5 flex items-center justify-between gap-3 text-xs">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded bg-blue-950 text-blue-300 border border-blue-500/30">
-                        {log.reminderType || 'alert'}
-                      </span>
-                      <span className="font-mono text-[11px] text-zinc-300 truncate">{log.deliveryKey}</span>
-                    </div>
-                    <p className="text-[10px] text-zinc-500 mt-0.5">
-                      Class: {log.liveClassId || 'N/A'} • Course: {log.courseId || 'N/A'}
-                    </p>
-                  </div>
-                  <span className="text-[10px] text-zinc-400 shrink-0">
-                    {log.createdAt ? new Date(log.createdAt).toLocaleString() : ''}
-                  </span>
-                </div>
-              ))}
-              {hasMoreLogs && (
-                <div className="pt-2.5 flex justify-center">
-                  <button
-                    type="button"
-                    onClick={() => void loadDeliveryLogs(true)}
-                    disabled={isLoadingLogs}
-                    className="px-4 py-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-purple-300 text-xs font-bold cursor-pointer disabled:opacity-50"
-                  >
-                    {isLoadingLogs ? 'Loading...' : 'Load Older Logs'}
-                  </button>
-                </div>
-              )}
-            </div>
-          )
         )}
       </div>
     </div>

@@ -29,6 +29,7 @@ import {
   verifyAdminIdentity,
   verifyStudentEnrollment,
   isActivationKeyExpiredServer,
+  isSubAdminAllowedForCourse,
 } from './authAndEnrollment.ts';
 import {
   endLiveRoom,
@@ -217,6 +218,10 @@ export async function dispatchLiveClassNotifications(params: {
 
       for (const docSnap of fcmSnap.docs) {
         const d = docSnap.data() as Record<string, any>;
+        const enrolled = Array.isArray(d.enrolledCourseIds) ? d.enrolledCourseIds : [];
+        if (targetCourseId && !enrolled.includes(targetCourseId) && !enrolled.includes('course-all')) {
+          continue;
+        }
         const token = typeof d.token === 'string' ? d.token.trim() : '';
         if (!token) continue;
         targetTokens.push({ docId: docSnap.id, token });
@@ -416,7 +421,7 @@ export function createLiveClassRouter(deps: LiveClassRouterDeps = {}): Router {
     }
   });
 
-  // List Live Classes with cursor pagination (Student-safe: NEVER returns password, joinUrl, or startUrl)
+  // List Live Classes (Student-safe: NEVER returns password, joinUrl, or startUrl)
   router.get('/', async (req: Request, res: Response) => {
     let db = getRequestDb(req);
 
@@ -426,40 +431,29 @@ export function createLiveClassRouter(deps: LiveClassRouterDeps = {}): Router {
       const studentCtx = adminCtx ? null : await verifyStudentEnrollment(req, db, adminAuth);
       const isRestDb = Boolean((db as any).isRestFallback);
 
-      const pageLimit = Math.min(Math.max(Number(req.query.limit) || 20, 1), 50);
-      const startAfterMs = Number(req.query.startAfter || 0);
-      const needsOverfetch = Boolean(!adminCtx || adminCtx.role === 'sub_admin');
-      const queryLimit = needsOverfetch ? pageLimit * 3 + 1 : pageLimit + 1;
-
       let rawDocs: any[] = [];
-      let usedFilteredCursorQuery = false;
-
       try {
+        // Non-admin callers only list non-draft classes; verified Admins & Sub-Admins see all including drafts.
         if (isRestDb && !adminCtx) {
           const publicRestDb = createRestFirestore();
-          const snap = await publicRestDb.collection('liveClasses').where('status', '!=', 'draft').limit(100).get();
+          const snap = await publicRestDb.collection('liveClasses').where('status', '!=', 'draft').get();
           rawDocs = snap.docs;
         } else {
-          let baseQuery: any = db.collection('liveClasses').orderBy('scheduledStartAt', 'asc');
-          if (startAfterMs > 0) {
-            baseQuery = baseQuery.startAfter(startAfterMs);
-          }
-          const snap = await baseQuery.limit(queryLimit).get();
+          const snap = await db.collection('liveClasses').orderBy('scheduledStartAt', 'asc').get();
           rawDocs = snap.docs;
-          usedFilteredCursorQuery = true;
         }
       } catch (queryErr: any) {
         const msg = String(queryErr?.message || '');
         if (!isRestDb && (msg.includes('PERMISSION_DENIED') || queryErr?.code === 7)) {
+          // If an environment ADC credential failed with PERMISSION_DENIED, transparently downgrade to REST
           markAdminSdkUnusable(msg);
           const authHeader = String(req.headers.authorization || '');
           const idToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
           db = createRestFirestore(adminCtx?.email ? idToken : undefined) as unknown as Firestore;
           const fallbackSnap = adminCtx
-            ? await db.collection('liveClasses').orderBy('scheduledStartAt', 'asc').limit(100).get()
-            : await db.collection('liveClasses').where('status', '!=', 'draft').limit(100).get();
+            ? await db.collection('liveClasses').orderBy('scheduledStartAt', 'asc').get()
+            : await db.collection('liveClasses').where('status', '!=', 'draft').get();
           rawDocs = fallbackSnap.docs;
-          usedFilteredCursorQuery = false;
         } else {
           throw queryErr;
         }
@@ -469,29 +463,18 @@ export function createLiveClassRouter(deps: LiveClassRouterDeps = {}): Router {
         (a, b) => Number(a.data()?.scheduledStartAt || 0) - Number(b.data()?.scheduledStartAt || 0)
       );
 
-      if (!usedFilteredCursorQuery && startAfterMs > 0) {
-        rawDocs = rawDocs.filter((d) => Number(d.data()?.scheduledStartAt || 0) > startAfterMs);
-      }
-
       const now = Date.now();
-      const filteredDocs: any[] = [];
+      const items: any[] = [];
+
       for (const docSnap of rawDocs) {
         const data = docSnap.data() as Record<string, any>;
-        if (adminCtx?.role === 'sub_admin' && adminCtx.assignedCourseId && data.courseId !== adminCtx.assignedCourseId) {
+        if (adminCtx?.role === 'sub_admin' && !isSubAdminAllowedForCourse(adminCtx, data.courseId)) {
           continue;
         }
         if (!adminCtx && data.status === 'draft') {
           continue;
         }
-        filteredDocs.push(docSnap);
-      }
 
-      const hasMore = filteredDocs.length > pageLimit || (usedFilteredCursorQuery && rawDocs.length === queryLimit);
-      const pageDocs = filteredDocs.slice(0, pageLimit);
-      const items: any[] = [];
-
-      for (const docSnap of pageDocs) {
-        const data = docSnap.data() as Record<string, any>;
         const effectiveStatus = computeEffectiveStatus(data, now);
         const safeItem: Record<string, any> = {
           id: docSnap.id,
@@ -521,8 +504,8 @@ export function createLiveClassRouter(deps: LiveClassRouterDeps = {}): Router {
           updatedAt: Number(data.updatedAt || 0),
         };
 
-        // Only hydrate secret details for active (non-completed/non-cancelled) classes for verified Admins
-        if (adminCtx && data.zoomCreated && effectiveStatus !== 'completed' && effectiveStatus !== 'cancelled') {
+        // Only hydrate Zoom secret details for verified Admins
+        if (adminCtx && data.zoomCreated) {
           try {
             const secSnap = await db.collection('liveClassSecrets').doc(docSnap.id).get();
             if (secSnap.exists) {
@@ -554,14 +537,9 @@ export function createLiveClassRouter(deps: LiveClassRouterDeps = {}): Router {
         items.push(safeItem);
       }
 
-      const nextCursor =
-        hasMore && items.length > 0 ? items[items.length - 1].scheduledStartAt : null;
-
       res.json({
         classes: items,
         role: adminCtx?.role || (studentCtx?.authorized ? 'student' : 'guest'),
-        hasMore,
-        nextCursor,
       });
     } catch (err: any) {
       console.error('[LiveClasses] List error:', err);
@@ -605,7 +583,7 @@ export function createLiveClassRouter(deps: LiveClassRouterDeps = {}): Router {
     if (!scheduledStartAt || Number.isNaN(scheduledStartAt)) {
       return res.status(400).json({ error: 'Valid class date and start time are required.' });
     }
-    if (adminCtx.role === 'sub_admin' && adminCtx.assignedCourseId && adminCtx.assignedCourseId !== courseId) {
+    if (adminCtx.role === 'sub_admin' && !isSubAdminAllowedForCourse(adminCtx, courseId)) {
       return res.status(403).json({ error: 'Sub-Admin can only create live classes for their assigned course.' });
     }
     if (provider === 'manual' && !/^https?:\/\/\S+/i.test(manualMeetingUrl)) {
@@ -831,7 +809,7 @@ export function createLiveClassRouter(deps: LiveClassRouterDeps = {}): Router {
       if (!classSnap.exists) return res.status(404).json({ error: 'Live class not found.' });
 
       const data = classSnap.data() as Record<string, any>;
-      if (adminCtx.role === 'sub_admin' && adminCtx.assignedCourseId !== data.courseId) {
+      if (adminCtx.role === 'sub_admin' && !isSubAdminAllowedForCourse(adminCtx, data.courseId)) {
         return res.status(403).json({ error: 'Unauthorized for this course.' });
       }
 
@@ -990,7 +968,7 @@ export function createLiveClassRouter(deps: LiveClassRouterDeps = {}): Router {
     if (!classSnap.exists) return res.status(404).json({ error: 'Live class not found.' });
 
     const existing = classSnap.data() as Record<string, any>;
-    if (adminCtx.role === 'sub_admin' && adminCtx.assignedCourseId !== existing.courseId) {
+    if (adminCtx.role === 'sub_admin' && !isSubAdminAllowedForCourse(adminCtx, existing.courseId)) {
       return res.status(403).json({ error: 'Unauthorized for this course.' });
     }
 
@@ -1075,7 +1053,7 @@ export function createLiveClassRouter(deps: LiveClassRouterDeps = {}): Router {
       if (!classSnap.exists) return res.status(404).json({ error: 'Live class not found.' });
 
       const data = classSnap.data() as Record<string, any>;
-      if (adminCtx.role === 'sub_admin' && adminCtx.assignedCourseId !== data.courseId) {
+      if (adminCtx.role === 'sub_admin' && !isSubAdminAllowedForCourse(adminCtx, data.courseId)) {
         return res.status(403).json({ error: 'Unauthorized for this course.' });
       }
       if (!data.zoomCreated) {
@@ -1125,7 +1103,7 @@ export function createLiveClassRouter(deps: LiveClassRouterDeps = {}): Router {
       if (!classSnap.exists) return res.status(404).json({ error: 'Live class not found.' });
 
       const data = classSnap.data() as Record<string, any>;
-      if (adminCtx.role === 'sub_admin' && adminCtx.assignedCourseId !== data.courseId) {
+      if (adminCtx.role === 'sub_admin' && !isSubAdminAllowedForCourse(adminCtx, data.courseId)) {
         return res.status(403).json({ error: 'Unauthorized for this course.' });
       }
 
@@ -1163,7 +1141,7 @@ export function createLiveClassRouter(deps: LiveClassRouterDeps = {}): Router {
       if (!classSnap.exists) return res.status(404).json({ error: 'Live class not found.' });
 
       const data = classSnap.data() as Record<string, any>;
-      if (adminCtx.role === 'sub_admin' && adminCtx.assignedCourseId !== data.courseId) {
+      if (adminCtx.role === 'sub_admin' && !isSubAdminAllowedForCourse(adminCtx, data.courseId)) {
         return res.status(403).json({ error: 'Unauthorized for this course.' });
       }
 
@@ -1207,7 +1185,7 @@ export function createLiveClassRouter(deps: LiveClassRouterDeps = {}): Router {
       if (!classSnap.exists) return res.status(404).json({ error: 'Live class not found.' });
 
       const data = classSnap.data() as Record<string, any>;
-      if (adminCtx.role === 'sub_admin' && adminCtx.assignedCourseId !== data.courseId) {
+      if (adminCtx.role === 'sub_admin' && !isSubAdminAllowedForCourse(adminCtx, data.courseId)) {
         return res.status(403).json({ error: 'Unauthorized for this course.' });
       }
 
@@ -1217,13 +1195,9 @@ export function createLiveClassRouter(deps: LiveClassRouterDeps = {}): Router {
         await zoomApi.deleteMeeting(secSnap.data()!.zoomMeetingId).catch(() => {});
       }
 
-      // Delete registrations subcollection in batch
-      const regSnap = await classRef.collection('registrations').limit(450).get();
-      if (!regSnap.empty) {
-        const batch = db.batch();
-        regSnap.docs.forEach((d) => batch.delete(d.ref));
-        await batch.commit();
-      }
+      // Delete registrations subcollection
+      const regSnap = await classRef.collection('registrations').get();
+      await Promise.all(regSnap.docs.map((d) => d.ref.delete()));
       await secRef.delete().catch(() => {});
       await classRef.delete();
 
@@ -1234,7 +1208,7 @@ export function createLiveClassRouter(deps: LiveClassRouterDeps = {}): Router {
     }
   });
 
-  // Admin: View Registered Participants & Course-Enrolled Students (bounded, course-scoped)
+  // Admin: View Registered Participants & Course-Enrolled Students
   router.get('/:id/participants', async (req: Request, res: Response) => {
     try {
       const db = requireDb(res, req);
@@ -1247,7 +1221,7 @@ export function createLiveClassRouter(deps: LiveClassRouterDeps = {}): Router {
       if (!classSnap.exists) return res.status(404).json({ error: 'Live class not found.' });
 
       const classData = classSnap.data() as Record<string, any>;
-      if (adminCtx.role === 'sub_admin' && adminCtx.assignedCourseId !== classData.courseId) {
+      if (adminCtx.role === 'sub_admin' && !isSubAdminAllowedForCourse(adminCtx, classData.courseId)) {
         return res.status(403).json({ error: 'Unauthorized for this course.' });
       }
 
@@ -1256,19 +1230,18 @@ export function createLiveClassRouter(deps: LiveClassRouterDeps = {}): Router {
         .doc(classId)
         .collection('registrations')
         .orderBy('registeredAt', 'desc')
-        .limit(200)
         .get();
       const registrations = regSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
 
-      // Fetch course-scoped enrolled students from activation_keys (avoids full collection scan)
+      // Fetch enrolled students scoped strictly to this course (bounded query)
       const targetCourseIds =
         classData.courseId && classData.courseId !== 'course-all'
-          ? [String(classData.courseId), 'course-all']
+          ? [classData.courseId, 'course-all']
           : ['course-all'];
       const keysSnap = await db
         .collection('activation_keys')
         .where('courseId', 'in', targetCourseIds)
-        .limit(250)
+        .limit(1000)
         .get();
       const now = Date.now();
       const enrolledStudents: any[] = [];
@@ -1276,8 +1249,7 @@ export function createLiveClassRouter(deps: LiveClassRouterDeps = {}): Router {
 
       keysSnap.forEach((docSnap) => {
         const k = docSnap.data() as Record<string, any>;
-        if (k.status !== 'used') return;
-        if (isActivationKeyExpiredServer(k, now)) return;
+        if (k.status !== 'used' || isActivationKeyExpiredServer(k, now)) return;
         if (k.courseId !== classData.courseId && k.courseId !== 'course-all') return;
         const key = String(k.claimedByUid || docSnap.id);
         if (seenStudents.has(key)) return;
@@ -1684,7 +1656,7 @@ export function createLiveClassRouter(deps: LiveClassRouterDeps = {}): Router {
       }
 
       const now = Date.now();
-      const snap = await db.collection('liveClasses').where('status', '==', 'published').limit(100).get();
+      const snap = await db.collection('liveClasses').where('status', '==', 'published').get();
       const messaging = resolveMessaging();
       const triggered: any[] = [];
 
