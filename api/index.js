@@ -652,7 +652,7 @@ async function verifyStudentEnrollment(req, db, adminAuth, requiredCourseId) {
       studentEmail: adminCtx.email,
       enrolledCourseIds: adminAllowedCourseIds,
       isAdminBypass: true,
-      reason: authorized ? void 0 : "Sub-Admin is only authorized for their assigned courses."
+      reason: authorized ? void 0 : "Sub-Admin is only authorized for their assigned course."
     };
   }
   let verifiedUid = "";
@@ -1112,7 +1112,7 @@ async function createGoogleMeetSpace(accessToken, fetchFn = fetch) {
   const token = String(accessToken || "").trim();
   if (!token) {
     throw new GoogleMeetApiError(
-      'Google Meet \u091C\u0921\u093E\u0928 \u0917\u0930\u094D\u0928 \u092A\u0939\u093F\u0932\u0947 "Sign in with Google" \u0925\u093F\u091A\u0947\u0930 \u0905\u0928\u0941\u092E\u0924\u093F \u0926\u093F\u0928\u0941\u0939\u094B\u0938\u094D\u0964',
+      'Please click "Sign in with Google" and grant permission before connecting Google Meet.',
       401,
       "GOOGLE_MEET_REAUTH"
     );
@@ -1134,7 +1134,7 @@ async function createGoogleMeetSpace(accessToken, fetchFn = fetch) {
     const rawMsg = data?.error?.message || data?.message || `Google Meet Space creation failed (${res.status})`;
     if (res.status === 401) {
       throw new GoogleMeetApiError(
-        'Google Meet \u0938\u0947\u0938\u0928\u0915\u094B \u0938\u092E\u092F \u0938\u0915\u093F\u090F\u0915\u094B \u091B\u0964 \u0915\u0943\u092A\u092F\u093E \u092A\u0941\u0928\u0903 "Sign in with Google" \u0925\u093F\u091A\u094D\u0928\u0941\u0939\u094B\u0938\u094D\u0964',
+        'Your Google Meet session has expired. Please click "Sign in with Google" again.',
         401,
         "GOOGLE_MEET_REAUTH"
       );
@@ -1662,15 +1662,25 @@ function createLiveClassRouter(deps = {}) {
       const adminCtx = await verifyAdminIdentity(req, db, adminAuth);
       const studentCtx = adminCtx ? null : await verifyStudentEnrollment(req, db, adminAuth);
       const isRestDb = Boolean(db.isRestFallback);
+      const pageLimit = Math.min(Math.max(Number(req.query.limit) || 20, 1), 50);
+      const startAfterMs = Number(req.query.startAfter || 0);
+      const needsOverfetch = Boolean(!adminCtx || adminCtx.role === "sub_admin");
+      const queryLimit = needsOverfetch ? pageLimit * 3 + 1 : pageLimit + 1;
       let rawDocs = [];
+      let usedFilteredCursorQuery = false;
       try {
         if (isRestDb && !adminCtx) {
           const publicRestDb = createRestFirestore();
-          const snap = await publicRestDb.collection("liveClasses").where("status", "!=", "draft").get();
+          const snap = await publicRestDb.collection("liveClasses").where("status", "!=", "draft").limit(100).get();
           rawDocs = snap.docs;
         } else {
-          const snap = await db.collection("liveClasses").orderBy("scheduledStartAt", "asc").get();
+          let baseQuery = db.collection("liveClasses").orderBy("scheduledStartAt", "asc");
+          if (startAfterMs > 0) {
+            baseQuery = baseQuery.startAfter(startAfterMs);
+          }
+          const snap = await baseQuery.limit(queryLimit).get();
           rawDocs = snap.docs;
+          usedFilteredCursorQuery = true;
         }
       } catch (queryErr) {
         const msg = String(queryErr?.message || "");
@@ -1679,8 +1689,9 @@ function createLiveClassRouter(deps = {}) {
           const authHeader = String(req.headers.authorization || "");
           const idToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
           db = createRestFirestore(adminCtx?.email ? idToken : void 0);
-          const fallbackSnap = adminCtx ? await db.collection("liveClasses").orderBy("scheduledStartAt", "asc").get() : await db.collection("liveClasses").where("status", "!=", "draft").get();
+          const fallbackSnap = adminCtx ? await db.collection("liveClasses").orderBy("scheduledStartAt", "asc").limit(100).get() : await db.collection("liveClasses").where("status", "!=", "draft").limit(100).get();
           rawDocs = fallbackSnap.docs;
+          usedFilteredCursorQuery = false;
         } else {
           throw queryErr;
         }
@@ -1688,8 +1699,11 @@ function createLiveClassRouter(deps = {}) {
       rawDocs.sort(
         (a, b) => Number(a.data()?.scheduledStartAt || 0) - Number(b.data()?.scheduledStartAt || 0)
       );
+      if (!usedFilteredCursorQuery && startAfterMs > 0) {
+        rawDocs = rawDocs.filter((d) => Number(d.data()?.scheduledStartAt || 0) > startAfterMs);
+      }
       const now = Date.now();
-      const items = [];
+      const filteredDocs = [];
       for (const docSnap of rawDocs) {
         const data = docSnap.data();
         if (adminCtx?.role === "sub_admin" && adminCtx.assignedCourseId && data.courseId !== adminCtx.assignedCourseId) {
@@ -1698,6 +1712,13 @@ function createLiveClassRouter(deps = {}) {
         if (!adminCtx && data.status === "draft") {
           continue;
         }
+        filteredDocs.push(docSnap);
+      }
+      const hasMore = filteredDocs.length > pageLimit || usedFilteredCursorQuery && rawDocs.length === queryLimit;
+      const pageDocs = filteredDocs.slice(0, pageLimit);
+      const items = [];
+      for (const docSnap of pageDocs) {
+        const data = docSnap.data();
         const effectiveStatus = computeEffectiveStatus(data, now);
         const safeItem = {
           id: docSnap.id,
@@ -1726,7 +1747,7 @@ function createLiveClassRouter(deps = {}) {
           createdAt: Number(data.createdAt || 0),
           updatedAt: Number(data.updatedAt || 0)
         };
-        if (adminCtx && data.zoomCreated) {
+        if (adminCtx && data.zoomCreated && effectiveStatus !== "completed" && effectiveStatus !== "cancelled") {
           try {
             const secSnap = await db.collection("liveClassSecrets").doc(docSnap.id).get();
             if (secSnap.exists) {
@@ -1748,9 +1769,12 @@ function createLiveClassRouter(deps = {}) {
         }
         items.push(safeItem);
       }
+      const nextCursor = hasMore && items.length > 0 ? items[items.length - 1].scheduledStartAt : null;
       res.json({
         classes: items,
-        role: adminCtx?.role || (studentCtx?.authorized ? "student" : "guest")
+        role: adminCtx?.role || (studentCtx?.authorized ? "student" : "guest"),
+        hasMore,
+        nextCursor
       });
     } catch (err) {
       console.error("[LiveClasses] List error:", err);
@@ -2290,8 +2314,12 @@ function createLiveClassRouter(deps = {}) {
         await zoomApi.deleteMeeting(secSnap.data().zoomMeetingId).catch(() => {
         });
       }
-      const regSnap = await classRef.collection("registrations").get();
-      await Promise.all(regSnap.docs.map((d) => d.ref.delete()));
+      const regSnap = await classRef.collection("registrations").limit(450).get();
+      if (!regSnap.empty) {
+        const batch = db.batch();
+        regSnap.docs.forEach((d) => batch.delete(d.ref));
+        await batch.commit();
+      }
       await secRef.delete().catch(() => {
       });
       await classRef.delete();
@@ -2313,14 +2341,16 @@ function createLiveClassRouter(deps = {}) {
       if (adminCtx.role === "sub_admin" && adminCtx.assignedCourseId !== classData.courseId) {
         return res.status(403).json({ error: "Unauthorized for this course." });
       }
-      const regSnap = await db.collection("liveClasses").doc(classId).collection("registrations").orderBy("registeredAt", "desc").get();
+      const regSnap = await db.collection("liveClasses").doc(classId).collection("registrations").orderBy("registeredAt", "desc").limit(200).get();
       const registrations = regSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
-      const keysSnap = await db.collection("activation_keys").where("status", "==", "used").get();
+      const targetCourseIds = classData.courseId && classData.courseId !== "course-all" ? [String(classData.courseId), "course-all"] : ["course-all"];
+      const keysSnap = await db.collection("activation_keys").where("courseId", "in", targetCourseIds).limit(250).get();
       const now = Date.now();
       const enrolledStudents = [];
       const seenStudents = /* @__PURE__ */ new Set();
       keysSnap.forEach((docSnap) => {
         const k = docSnap.data();
+        if (k.status !== "used") return;
         if (isActivationKeyExpiredServer(k, now)) return;
         if (k.courseId !== classData.courseId && k.courseId !== "course-all") return;
         const key = String(k.claimedByUid || docSnap.id);
@@ -2653,7 +2683,7 @@ function createLiveClassRouter(deps = {}) {
         return res.status(403).json({ error: "Unauthorized reminder trigger." });
       }
       const now = Date.now();
-      const snap = await db.collection("liveClasses").where("status", "==", "published").get();
+      const snap = await db.collection("liveClasses").where("status", "==", "published").limit(100).get();
       const messaging = resolveMessaging();
       const triggered = [];
       for (const docSnap of snap.docs) {
@@ -2698,7 +2728,7 @@ function createLiveClassRouter(deps = {}) {
 
 // server/seoCatalog.js
 var DEFAULT_PUBLIC_ORIGIN = "https://hamrolms.vercel.app";
-var SUPPORTED_LOCALES = ["en", "ne", "hi"];
+var SUPPORTED_LOCALES = ["en"];
 var FIREBASE_PROJECT_ID = typeof process !== "undefined" && process.env?.FIREBASE_PROJECT_ID?.trim() || "gen-lang-client-0360487518";
 var RAW_DB_ID = typeof process !== "undefined" ? process.env?.FIREBASE_DATABASE_ID?.trim() : "";
 var FIREBASE_DATABASE_ID = RAW_DB_ID && !/^https?:\/\//i.test(RAW_DB_ID) && !RAW_DB_ID.includes("/") ? RAW_DB_ID : "ai-studio-aiclipzonenepal-13e41d9c-1db8-4842-a387-8c950c1f5b2a";
@@ -2716,7 +2746,7 @@ var SEED_COURSES = [
     amount: 449,
     isFree: false,
     order: 0,
-    language: "Hindi & Nepali",
+    language: "English",
     instructorSlug: "rajababu-mehta",
     instructorName: "Rajababu Mehta",
     includeCertificate: true,
@@ -2743,21 +2773,21 @@ var SEED_COURSES = [
     amount: 849,
     isFree: false,
     order: 1,
-    language: "Hindi & Nepali",
+    language: "English",
     instructorSlug: "rajababu-mehta",
     instructorName: "Rajababu Mehta",
     includeCertificate: true,
     includeLive: false,
     learn: [
-      "Channel setup \u0930 niche \u091B\u0928\u094B\u091F",
-      "Video idea \u0916\u094B\u091C\u094D\u0928\u0947 \u0924\u0930\u093F\u0915\u093E",
-      "Script writing storytelling",
-      "Shooting presentation",
+      "Channel setup & niche selection",
+      "Finding winning video ideas",
+      "Script writing & storytelling",
+      "Shooting & presentation",
       "Editing skills",
-      "Thumbnail title",
+      "Thumbnail & title strategy",
       "YouTube growth strategy",
-      "Monetization earning methods",
-      "AI tools \u092A\u094D\u0930\u092F\u094B\u0917 \u0917\u0930\u0947\u0930 content \u092C\u0928\u093E\u0909\u0928\u0947 \u0924\u0930\u093F\u0915\u093E"
+      "Monetization & earning methods",
+      "Creating content with AI tools"
     ],
     image: "https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEh0HHAMfJvAn3a08BTUd1ayj-Jo1A0C8abgyeft2SGJw_Q-AeiLwxD0DY6Ho8IcmU62EXVnzDtHJ4bZErIVuFi8vGipXH9AxO6vRwesLUcHIVLLbozUyVwq4mZFEixr2vEduC-RxIQ5q13R-tngJPDFgCA0oJr9EbVuivCA6VCTz1BLb3Y9DcZJQtcroANa/s1672/37587.png",
     updatedAt: "2026-11-20"
@@ -2779,7 +2809,7 @@ var CORE_INSTRUCTORS = [
     ],
     avatarUrl: "/institute-logo.png",
     location: "Birgunj, Nepal",
-    languages: ["English", "Nepali", "Hindi"],
+    languages: ["English"],
     courseIds: [
       "Ai master class course by Ai clipzone",
       "youtube-blueprint-course-by-al-clipzone"
@@ -2957,7 +2987,7 @@ function mergePublicInstructors(courses, subAdmins) {
     if (!rawSlug || rawSlug === "item") continue;
     const slug = BRAND_ALIAS_SLUGS.has(rawSlug) ? "rajababu-mehta" : rawSlug;
     const subIds = Array.from(
-      new Set([
+      /* @__PURE__ */ new Set([
         ...Array.isArray(sub.courseIds) ? sub.courseIds.map(String).filter(Boolean) : [],
         ...sub.courseId ? [String(sub.courseId)] : []
       ])
@@ -2997,7 +3027,7 @@ function mergePublicInstructors(courses, subAdmins) {
           headline: `Instructor for ${c.title}`,
           bio: `${String(c.instructorName).trim()} teaches ${c.title} on Hamro LMS.`,
           avatarUrl: "/institute-logo.png",
-          languages: c.language ? [c.language] : ["English", "Nepali"],
+          languages: c.language && !/nepali|hindi/i.test(c.language) ? [c.language] : ["English"],
           courseIds: [c.id],
           expertise: Array.isArray(c.learn) ? c.learn.slice(0, 4) : ["Online Education"]
         });
@@ -3057,7 +3087,7 @@ async function fetchPublicCatalogSnapshot() {
       for (const docItem of docList) {
         const d = fromFirestoreDoc2(docItem);
         const docId = String(docItem?.name?.split("/").pop() || d.id || "");
-        if (!docId || deletedIds.includes(docId)) continue;
+        if (!docId || deletedIds.includes(docId) || d.isHidden === true) continue;
         const normalizedTitle = normalizeLegacyBrandText(String(d.title || "Course")).replace(/\s+/g, " ").trim();
         liveCourses.push({
           id: docId,
@@ -3072,7 +3102,7 @@ async function fetchPublicCatalogSnapshot() {
           amount: typeof d.amount === "number" ? d.amount : 0,
           isFree: Boolean(d.isFree),
           order: typeof d.order === "number" ? d.order : 0,
-          language: d.language ? String(d.language) : "Nepali & Hindi",
+          language: d.language && !/nepali|hindi/i.test(String(d.language)) ? String(d.language) : "English",
           instructorSlug: d.instructorSlug ? String(d.instructorSlug) : void 0,
           instructorName: d.instructorName ? String(d.instructorName) : void 0,
           includeCertificate: d.includeCertificate !== false,
@@ -3082,9 +3112,7 @@ async function fetchPublicCatalogSnapshot() {
           updatedAt: d.updatedAt || docItem.updateTime || void 0
         });
       }
-      if (liveCourses.length > 0) {
-        courses = liveCourses.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-      }
+      courses = liveCourses.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
     } else if (deletedIds.length > 0) {
       courses = courses.filter((c) => !deletedIds.includes(c.id));
     }
@@ -3113,6 +3141,9 @@ function buildSitemapXmlFromCatalog(origin, courses, instructors) {
   const today = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
   const specs = [
     { cleanPath: "/", lastmod: today, changefreq: "daily", priority: "1.0" },
+    { cleanPath: "/courses", lastmod: today, changefreq: "daily", priority: "0.95" },
+    { cleanPath: "/about-us", lastmod: today, changefreq: "monthly", priority: "0.85" },
+    { cleanPath: "/learn", lastmod: today, changefreq: "monthly", priority: "0.85" },
     { cleanPath: "/instructors", lastmod: today, changefreq: "weekly", priority: "0.85" },
     { cleanPath: "/blog", lastmod: today, changefreq: "weekly", priority: "0.85" }
   ];
@@ -3160,8 +3191,8 @@ function buildSitemapXmlFromCatalog(origin, courses, instructors) {
     });
   }
   specs.push(
-    { cleanPath: "/privacy-policy", lastmod: "2026-01-01", changefreq: "yearly", priority: "0.4" },
-    { cleanPath: "/terms", lastmod: "2026-01-01", changefreq: "yearly", priority: "0.4" }
+    { cleanPath: "/privacy-policy", lastmod: "2026-01-01", changefreq: "yearly", priority: "0.7" },
+    { cleanPath: "/terms", lastmod: "2026-01-01", changefreq: "yearly", priority: "0.5" }
   );
   const urlNodes = [];
   for (const spec of specs) {
@@ -3174,6 +3205,16 @@ function buildSitemapXmlFromCatalog(origin, courses, instructors) {
         `${origin}${buildLocalizedPath(spec.cleanPath, "en")}`
       )}" />`
     ].join("\n");
+    const matchedCourse = spec.cleanPath.startsWith("/courses/") ? (courses || []).find((c) => `/courses/${getCourseSlug(c)}` === spec.cleanPath) : null;
+    const imageXml = matchedCourse?.image ? `
+    <image:image>
+      <image:loc>${escapeXml(resolveAbsImg(matchedCourse.image, origin))}</image:loc>
+      <image:title>${escapeXml(matchedCourse.title)}</image:title>
+    </image:image>` : spec.cleanPath === "/" ? `
+    <image:image>
+      <image:loc>${escapeXml(`${origin}/institute-logo.png`)}</image:loc>
+      <image:title>HamroLms \u2013 Online Learning &amp; Digital Skill Courses</image:title>
+    </image:image>` : "";
     for (const loc of SUPPORTED_LOCALES) {
       const fullLoc = `${origin}${buildLocalizedPath(spec.cleanPath, loc)}`;
       urlNodes.push(
@@ -3182,14 +3223,15 @@ function buildSitemapXmlFromCatalog(origin, courses, instructors) {
     <lastmod>${escapeXml(spec.lastmod)}</lastmod>
     <changefreq>${spec.changefreq}</changefreq>
     <priority>${loc === "en" ? spec.priority : (Number(spec.priority) * 0.9).toFixed(2)}</priority>
-${alternatesXml}
+${alternatesXml}${imageXml}
   </url>`
       );
     }
   }
   return `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
-        xmlns:xhtml="http://www.w3.org/1999/xhtml">
+        xmlns:xhtml="http://www.w3.org/1999/xhtml"
+        xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">
 ${urlNodes.join("\n")}
 </urlset>
 `;
@@ -3204,9 +3246,7 @@ async function generateSitemapXml(origin = DEFAULT_PUBLIC_ORIGIN) {
 }
 function generateRobotsTxt(origin = DEFAULT_PUBLIC_ORIGIN) {
   const safeOrigin = String(origin || DEFAULT_PUBLIC_ORIGIN).replace(/\/+$/, "");
-  return [
-    "User-agent: *",
-    "Allow: /",
+  const privateDisallows = [
     "Disallow: /api/",
     "Disallow: /admin",
     "Disallow: /classroom",
@@ -3214,11 +3254,114 @@ function generateRobotsTxt(origin = DEFAULT_PUBLIC_ORIGIN) {
     "Disallow: /enroll",
     "Disallow: /live",
     "Disallow: /ask",
-    "Disallow: /delete-account",
+    "Disallow: /delete-account"
+  ];
+  const aiCrawlers = [
+    "GPTBot",
+    "OAI-SearchBot",
+    "ChatGPT-User",
+    "PerplexityBot",
+    "ClaudeBot",
+    "anthropic-ai",
+    "Google-Extended",
+    "Applebot-Extended"
+  ];
+  return [
+    "User-agent: *",
+    "Allow: /",
+    ...privateDisallows,
     "",
+    ...aiCrawlers.flatMap((bot) => [
+      `User-agent: ${bot}`,
+      "Allow: /",
+      "Allow: /llms.txt",
+      "Allow: /llms-full.txt",
+      ...privateDisallows,
+      ""
+    ]),
     `Sitemap: ${safeOrigin}/sitemap.xml`,
+    `# LLMs Context: ${safeOrigin}/llms.txt`,
+    `# Full LLMs Context: ${safeOrigin}/llms-full.txt`,
     ""
   ].join("\n");
+}
+function buildLlmsTxtFromCatalog(origin, courses, instructors, isFull = false) {
+  const safeOrigin = String(origin || DEFAULT_PUBLIC_ORIGIN).replace(/\/+$/, "");
+  const safeCourses = Array.isArray(courses) && courses.length > 0 ? courses : SEED_COURSES;
+  const safeInstructors = Array.isArray(instructors) && instructors.length > 0 ? instructors : CORE_INSTRUCTORS;
+  const lines = [
+    "# HamroLms",
+    "",
+    "> HamroLms (also known as Hamro LMS) is an online learning management system in Nepal offering practical digital skill courses in AI tools, prompt engineering, video editing, graphic design, YouTube growth, and web development, taught in English by verified instructors with structured video modules, downloadable PDF notes, and certificates.",
+    "",
+    "## Platform Facts",
+    `- Official Website: ${safeOrigin}/`,
+    `- Course Catalog: ${safeOrigin}/courses`,
+    `- Instructors Directory: ${safeOrigin}/instructors`,
+    `- Learning Blog & Tutorials: ${safeOrigin}/blog`,
+    `- About Us: ${safeOrigin}/about-us`,
+    `- Learning Pathway: ${safeOrigin}/learn`,
+    `- Privacy Policy: ${safeOrigin}/privacy-policy`,
+    `- Terms of Use: ${safeOrigin}/terms`,
+    "- Primary Language: English",
+    "- Support Email: support.hamrolms@gmail.com",
+    "- Region Served: Nepal and global online learners",
+    "- Format: Self-paced HD video chapters, downloadable PDF notes, live workshops (course-dependent), and digital certificates of completion",
+    "",
+    "## Online Courses"
+  ];
+  for (const c of safeCourses) {
+    const cUrl = `${safeOrigin}/courses/${getCourseSlug(c)}`;
+    const priceLabel = c.isFree || c.amount === 0 ? "Free" : c.price || "Paid";
+    const instLabel = c.instructorName ? ` | Instructor: ${c.instructorName}` : "";
+    const desc = c.overview || c.seoDescription || `Structured online course covering ${c.category || "digital skills"}.`;
+    lines.push(`- [${c.title}](${cUrl}) (${priceLabel}${instLabel}): ${desc}`);
+    if (isFull && Array.isArray(c.learn) && c.learn.length > 0) {
+      lines.push(`  - Key Skills Covered: ${c.learn.join("; ")}`);
+    }
+  }
+  lines.push("", "## Verified Instructors");
+  for (const inst of safeInstructors) {
+    const instUrl = `${safeOrigin}/instructors/${inst.slug}`;
+    lines.push(`- [${inst.name}](${instUrl}) \u2013 ${inst.role}: ${inst.bio}`);
+    if (isFull && Array.isArray(inst.expertise) && inst.expertise.length > 0) {
+      lines.push(`  - Expertise: ${inst.expertise.join(", ")}`);
+    }
+  }
+  lines.push("", "## Learning Guides & Blog Articles");
+  for (const post of SEED_BLOG_POSTS) {
+    const postUrl = `${safeOrigin}/blog/${post.slug}`;
+    lines.push(`- [${post.title}](${postUrl}) (${post.category}): ${post.excerpt}`);
+    if (isFull && post.seoDescription) {
+      lines.push(`  - Summary: ${post.seoDescription}`);
+    }
+  }
+  if (isFull) {
+    lines.push(
+      "",
+      "## Frequently Asked Questions",
+      "- What is HamroLms? HamroLms is an online learning platform in Nepal designed for students, creators, and professionals seeking practical digital skills in AI tools, video production, and web development.",
+      "- How do students enroll in HamroLms courses? Students choose a course from the catalog, complete enrollment (free or via QR/eSewa payment), and activate their access key in the student portal to unlock HD video lessons and study notes.",
+      "- Do HamroLms courses include certificates? Eligible self-paced courses include a verifiable Certificate of Completion once enrolled."
+    );
+  }
+  lines.push("", `Sitemap: ${safeOrigin}/sitemap.xml`, "");
+  return lines.join("\n");
+}
+async function generateLlmsDocument(origin = DEFAULT_PUBLIC_ORIGIN, isFull = false) {
+  try {
+    const { courses, instructors } = await fetchPublicCatalogSnapshot();
+    return buildLlmsTxtFromCatalog(origin, courses, instructors, isFull);
+  } catch {
+    return buildLlmsTxtFromCatalog(origin, SEED_COURSES, CORE_INSTRUCTORS, isFull);
+  }
+}
+function resolveAbsImg(img, origin) {
+  const cleanOrigin = String(origin || DEFAULT_PUBLIC_ORIGIN).replace(/\/+$/, "");
+  const raw = String(img || "").trim();
+  if (!raw) return `${cleanOrigin}/institute-logo.png`;
+  if (/^https?:\/\//i.test(raw)) return raw;
+  return `${cleanOrigin}${raw.startsWith("/") ? raw : `/${raw}`}`;
 }
 
 // server/seoRoutes.ts
@@ -3251,6 +3394,14 @@ function mountSeoRoutes(app2) {
     res.setHeader("Content-Type", "text/plain; charset=utf-8");
     res.setHeader("Cache-Control", "public, max-age=3600");
     res.status(200).send(generateRobotsTxt2(origin));
+  });
+  app2.get(["/llms.txt", "/llms-full.txt"], async (req, res) => {
+    const origin = resolvePublicOrigin2(req);
+    const isFull = req.path.includes("llms-full.txt");
+    const txt = await generateLlmsDocument(origin, isFull);
+    res.setHeader("Content-Type", "text/plain; charset=utf-8");
+    res.setHeader("Cache-Control", "public, max-age=1800, s-maxage=3600, stale-while-revalidate=86400");
+    res.status(200).send(txt);
   });
 }
 
@@ -3434,7 +3585,7 @@ function mountSharedApiMiddlewareAndRoutes(app2) {
       }
       if (!ai) {
         return res.json({
-          reply: "\u0928\u092E\u0938\u094D\u0924\u0947! \u{1F64F} HamroLms \u092E\u093E \u092F\u0939\u093E\u0901\u0932\u093E\u0908 \u0938\u094D\u0935\u093E\u0917\u0924 \u091B\u0964 \u0939\u093E\u092E\u094D\u0930\u093E \u092A\u094D\u0930\u093F\u092E\u093F\u092F\u092E \u0915\u094B\u0930\u094D\u0937\u0939\u0930\u0942 (AI Masterclass, YouTube Blueprint, AI Video & Song Creation), Activation Key, \u0935\u093E eSewa \u092D\u0941\u0915\u094D\u0924\u093E\u0928\u0940 \u0938\u092E\u094D\u092C\u0928\u094D\u0927\u0940 \u091C\u093E\u0928\u0915\u093E\u0930\u0940\u0915\u093E \u0932\u093E\u0917\u093F \u0938\u093F\u0927\u0948 \u0939\u093E\u092E\u094D\u0930\u094B \u0906\u0927\u093F\u0915\u093E\u0930\u093F\u0915 WhatsApp \u0928\u092E\u094D\u092C\u0930 976-3323268 \u092E\u093E \u0938\u092E\u094D\u092A\u0930\u094D\u0915 \u0917\u0930\u094D\u0928\u0941\u0939\u094B\u0938\u094D\u0964"
+          reply: "Hello! Welcome to HamroLms. For information about our premium courses (AI Masterclass, YouTube Blueprint, AI Video & Song Creation), Activation Keys, or eSewa payments, please contact our official WhatsApp at 976-3323268."
         });
       }
       const contents = [];
@@ -3466,7 +3617,7 @@ Payment & Activation Flow:
 - Activation: Send payment screenshot to official WhatsApp 976-3323268 to receive instant course activation code.
 - Live Classes are available inside the website classroom for live-enabled courses; recorded courses include completion certificates.
 
-Respond concisely and politely in the user's language (Nepali or English).`;
+Respond concisely and politely in English.`;
       const response = await ai.models.generateContent({
         model: "gemini-2.5-flash",
         contents,
@@ -3476,12 +3627,12 @@ Respond concisely and politely in the user's language (Nepali or English).`;
           maxOutputTokens: 800
         }
       });
-      const replyText = response.text || "\u0925\u092A \u091C\u093E\u0928\u0915\u093E\u0930\u0940\u0915\u093E \u0932\u093E\u0917\u093F \u0915\u0943\u092A\u092F\u093E \u0939\u093E\u092E\u094D\u0930\u094B \u0906\u0927\u093F\u0915\u093E\u0930\u093F\u0915 WhatsApp \u0928\u092E\u094D\u092C\u0930 976-3323268 \u092E\u093E \u0938\u092E\u094D\u092A\u0930\u094D\u0915 \u0917\u0930\u094D\u0928\u0941\u0939\u094B\u0938\u094D\u0964";
+      const replyText = response.text || "For further information, please contact our official WhatsApp number at 976-3323268.";
       res.json({ reply: replyText });
     } catch (error) {
       console.error("Gemini API Error:", error);
       res.json({
-        reply: "\u0928\u092E\u0938\u094D\u0924\u0947! \u{1F64F} HamroLms \u092E\u093E \u092F\u0939\u093E\u0901\u0932\u093E\u0908 \u0938\u094D\u0935\u093E\u0917\u0924 \u091B\u0964 \u0939\u093E\u092E\u094D\u0930\u093E \u092A\u094D\u0930\u093F\u092E\u093F\u092F\u092E \u0915\u094B\u0930\u094D\u0937\u0939\u0930\u0942 (AI Masterclass, YouTube Blueprint, AI Video & Song Creation), Activation Key, \u0935\u093E eSewa \u092D\u0941\u0915\u094D\u0924\u093E\u0928\u0940 \u0938\u092E\u094D\u092C\u0928\u094D\u0927\u0940 \u091C\u093E\u0928\u0915\u093E\u0930\u0940\u0915\u093E \u0932\u093E\u0917\u093F \u0938\u093F\u0927\u0948 \u0939\u093E\u092E\u094D\u0930\u094B \u0906\u0927\u093F\u0915\u093E\u0930\u093F\u0915 WhatsApp \u0928\u092E\u094D\u092C\u0930 976-3323268 \u092E\u093E \u0938\u092E\u094D\u092A\u0930\u094D\u0915 \u0917\u0930\u094D\u0928\u0941\u0939\u094B\u0938\u094D\u0964"
+        reply: "Hello! Welcome to HamroLms. For information about our premium courses (AI Masterclass, YouTube Blueprint, AI Video & Song Creation), Activation Keys, or eSewa payments, please contact our official WhatsApp at 976-3323268."
       });
     }
   });

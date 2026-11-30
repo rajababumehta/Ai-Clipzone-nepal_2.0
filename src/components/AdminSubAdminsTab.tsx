@@ -37,6 +37,9 @@ interface AdminSubAdminsTabProps {
   onUpdateAvatar?: (subAdmin: SubAdminAccount, avatarUrl: string) => Promise<void>;
   onDeleteSubAdmin: (code: string) => Promise<void>;
   showToast: (message: string, type?: 'success' | 'error' | 'info') => void;
+  hasMore?: boolean;
+  isLoadingMore?: boolean;
+  onLoadMore?: () => void | Promise<void>;
 }
 
 export const AdminSubAdminsTab: React.FC<AdminSubAdminsTabProps> = ({
@@ -49,6 +52,9 @@ export const AdminSubAdminsTab: React.FC<AdminSubAdminsTabProps> = ({
   onUpdateAvatar,
   onDeleteSubAdmin,
   showToast,
+  hasMore = false,
+  isLoadingMore = false,
+  onLoadMore
 }) => {
   const [nameInput, setNameInput] = useState('');
   const [selectedCourseIds, setSelectedCourseIds] = useState<string[]>(() =>
@@ -666,6 +672,19 @@ export const AdminSubAdminsTab: React.FC<AdminSubAdminsTabProps> = ({
                   </div>
                 );
               })
+            )}
+            {hasMore && onLoadMore && (
+              <div className="pt-2 flex justify-center">
+                <button
+                  type="button"
+                  onClick={onLoadMore}
+                  disabled={isLoadingMore}
+                  className="px-4 py-2 rounded-xl bg-purple-50 hover:bg-purple-100 border border-purple-200 text-purple-700 text-xs font-black transition cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isLoadingMore ? 'animate-spin' : ''}`} />
+                  <span>{isLoadingMore ? 'Loading more...' : 'Load More Sub-Admins'}</span>
+                </button>
+              </div>
             )}
           </div>
         </div>

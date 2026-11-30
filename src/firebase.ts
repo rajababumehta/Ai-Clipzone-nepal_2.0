@@ -60,7 +60,7 @@ export async function fetchCoursesViaRest(timeoutMs = 3500): Promise<any[] | nul
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const url = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/${firebaseConfig.firestoreDatabaseId}/documents/courses?pageSize=100`;
-    const res = await fetch(url, { signal: controller.signal, cache: 'no-store' });
+    const res = await fetch(url, { signal: controller.signal });
     if (!res.ok) return null;
     const json = await res.json();
     const docs = Array.isArray(json?.documents) ? json.documents : null;
@@ -150,23 +150,14 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
-async function testConnection(attempt = 1) {
+export async function verifyFirestoreConnection(): Promise<boolean> {
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
-    return;
+    return false;
   }
   try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      if (attempt < 2) {
-        setTimeout(() => {
-          void testConnection(attempt + 1);
-        }, 1500);
-        return;
-      }
-      console.error('Please check your Firebase configuration.');
-    }
+    await getDocFromServer(doc(db, 'system', 'config'));
+    return true;
+  } catch {
+    return false;
   }
 }
-
-void testConnection();

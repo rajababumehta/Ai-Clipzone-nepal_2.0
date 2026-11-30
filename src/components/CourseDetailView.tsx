@@ -14,15 +14,14 @@ import {
   Video,
   Zap,
 } from 'lucide-react';
-import { BlogPost, Course, PublicInstructorProfile, SupportedLocale } from '../types';
+import { Course, PublicInstructorProfile, SupportedLocale } from '../types';
 import { getLocaleDict } from '../utils/i18n';
 import { buildLocalizedPath, getCourseSlug } from '../utils/seoRouting';
 
 interface CourseDetailViewProps {
   course: Course;
   allCourses: Course[];
-  instructor: PublicInstructorProfile;
-  relatedPosts: BlogPost[];
+  instructor: PublicInstructorProfile | null;
   locale: SupportedLocale;
   isEnrolled: boolean;
   isCourseFree: boolean;
@@ -35,7 +34,6 @@ export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
   course,
   allCourses,
   instructor,
-  relatedPosts,
   locale,
   isEnrolled,
   isCourseFree,
@@ -158,20 +156,24 @@ export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
             <p className="text-sm text-zinc-300 leading-relaxed">{overviewText}</p>
 
             <div className="flex flex-wrap items-center gap-4 pt-1 text-xs text-zinc-400">
-              <span>
-                Instructor:{' '}
-                <a
-                  href={buildLocalizedPath(`/instructors/${instructor.slug}`, locale)}
-                  onClick={(e) => {
-                    e.preventDefault();
-                    onNavigatePath(`/instructors/${instructor.slug}`);
-                  }}
-                  className="text-blue-400 hover:underline font-bold"
-                >
-                  {instructor.name}
-                </a>
-              </span>
-              <span>•</span>
+              {instructor && (
+                <>
+                  <span>
+                    Instructor:{' '}
+                    <a
+                      href={buildLocalizedPath(`/instructors/${instructor.slug}`, locale)}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        onNavigatePath(`/instructors/${instructor.slug}`);
+                      }}
+                      className="text-blue-400 hover:underline font-bold"
+                    >
+                      {instructor.name}
+                    </a>
+                  </span>
+                  <span>•</span>
+                </>
+              )}
               <span>{videos.length} Video Lessons</span>
               {pdfs.length > 0 && (
                 <>
@@ -341,107 +343,73 @@ export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
             </ul>
           </section>
 
-          <section className="bg-zinc-950 border border-zinc-800 rounded-3xl p-6 space-y-4">
-            <h2 className="text-base font-black text-white flex items-center gap-2">
-              <UserCheck className="w-4 h-4 text-blue-400" />
-              <span>{t.instructorTitle}</span>
-            </h2>
-            <div className="flex items-center gap-3">
-              <img
-                src={instructor.avatarUrl || '/institute-logo.png'}
-                alt={`${instructor.name} – ${instructor.role}`}
-                loading="lazy"
-                decoding="async"
-                className="w-12 h-12 rounded-2xl object-cover border border-zinc-800 bg-black shrink-0"
-              />
-              <div className="min-w-0">
-                <h3 className="text-sm font-extrabold text-white truncate">{instructor.name}</h3>
-                <p className="text-xs text-blue-400 font-semibold truncate">{instructor.role}</p>
+          {instructor && (
+            <section className="bg-zinc-950 border border-zinc-800 rounded-3xl p-6 space-y-4">
+              <h2 className="text-base font-black text-white flex items-center gap-2">
+                <UserCheck className="w-4 h-4 text-blue-400" />
+                <span>{t.instructorTitle}</span>
+              </h2>
+              <div className="flex items-center gap-3">
+                <img
+                  src={instructor.avatarUrl || '/institute-logo.png'}
+                  alt={`${instructor.name} – ${instructor.role}`}
+                  loading="lazy"
+                  decoding="async"
+                  className="w-12 h-12 rounded-2xl object-cover border border-zinc-800 bg-black shrink-0"
+                />
+                <div className="min-w-0">
+                  <h3 className="text-sm font-extrabold text-white truncate">{instructor.name}</h3>
+                  <p className="text-xs text-blue-400 font-semibold truncate">{instructor.role}</p>
+                </div>
               </div>
-            </div>
-            <p className="text-xs text-zinc-400 leading-relaxed">{instructor.bio}</p>
-            <a
-              href={buildLocalizedPath(`/instructors/${instructor.slug}`, locale)}
-              onClick={(e) => {
-                e.preventDefault();
-                onNavigatePath(`/instructors/${instructor.slug}`);
-              }}
-              className="inline-flex items-center gap-1.5 text-xs font-bold text-blue-400 hover:text-blue-300 transition"
-            >
-              <span>View Full Instructor Profile</span>
-              <ArrowRight className="w-3.5 h-3.5" />
-            </a>
-          </section>
+              <p className="text-xs text-zinc-400 leading-relaxed">{instructor.bio}</p>
+              <a
+                href={buildLocalizedPath(`/instructors/${instructor.slug}`, locale)}
+                onClick={(e) => {
+                  e.preventDefault();
+                  onNavigatePath(`/instructors/${instructor.slug}`);
+                }}
+                className="inline-flex items-center gap-1.5 text-xs font-bold text-blue-400 hover:text-blue-300 transition"
+              >
+                <span>View Full Instructor Profile</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </a>
+            </section>
+          )}
         </aside>
       </div>
 
-      {/* Internal Links: Related Courses & Blog Articles */}
-      {(relatedCourses.length > 0 || relatedPosts.length > 0) && (
-        <section className="pt-4 border-t border-zinc-900 grid grid-cols-1 md:grid-cols-2 gap-6">
-          {relatedCourses.length > 0 && (
-            <div className="space-y-3">
-              <h2 className="text-base font-black text-white">{t.relatedCoursesTitle}</h2>
-              <div className="space-y-2.5">
-                {relatedCourses.map((rc) => {
-                  const rcSlug = getCourseSlug(rc);
-                  const rcHref = buildLocalizedPath(`/courses/${rcSlug}`, locale);
-                  return (
-                    <a
-                      key={rc.id}
-                      href={rcHref}
-                      onClick={(e) => {
-                        e.preventDefault();
-                        onNavigatePath(`/courses/${rcSlug}`);
-                      }}
-                      className="flex items-center justify-between gap-3 p-3.5 rounded-2xl bg-zinc-950 border border-zinc-800 hover:border-blue-500/40 transition group"
-                    >
-                      <div className="min-w-0">
-                        <h3 className="text-sm font-bold text-white group-hover:text-blue-400 truncate">
-                          {rc.title}
-                        </h3>
-                        <span className="text-xs text-emerald-400 font-semibold">
-                          {rc.isFree || rc.amount === 0 ? 'FREE' : rc.price}
-                        </span>
-                      </div>
-                      <ArrowRight className="w-4 h-4 text-zinc-500 group-hover:text-blue-400 shrink-0" />
-                    </a>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-          {relatedPosts.length > 0 && (
-            <div className="space-y-3">
-              <h2 className="text-base font-black text-white">{t.relatedArticlesTitle}</h2>
-              <div className="space-y-2.5">
-                {relatedPosts.map((post) => {
-                  const postHref = buildLocalizedPath(`/blog/${post.slug}`, locale);
-                  return (
-                    <a
-                      key={post.slug}
-                      href={postHref}
-                      onClick={(e) => {
-                        e.preventDefault();
-                        onNavigatePath(`/blog/${post.slug}`);
-                      }}
-                      className="flex items-center justify-between gap-3 p-3.5 rounded-2xl bg-zinc-950 border border-zinc-800 hover:border-blue-500/40 transition group"
-                    >
-                      <div className="min-w-0">
-                        <h3 className="text-sm font-bold text-white group-hover:text-blue-400 truncate">
-                          {post.title}
-                        </h3>
-                        <span className="text-xs text-zinc-400">
-                          {post.category} • {post.readTimeMinutes} min read
-                        </span>
-                      </div>
-                      <ArrowRight className="w-4 h-4 text-zinc-500 group-hover:text-blue-400 shrink-0" />
-                    </a>
-                  );
-                })}
-              </div>
-            </div>
-          )}
+      {/* Internal Links: Related Courses */}
+      {relatedCourses.length > 0 && (
+        <section className="pt-4 border-t border-zinc-900 space-y-3">
+          <h2 className="text-base font-black text-white">{t.relatedCoursesTitle}</h2>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {relatedCourses.map((rc) => {
+              const rcSlug = getCourseSlug(rc);
+              const rcHref = buildLocalizedPath(`/courses/${rcSlug}`, locale);
+              return (
+                <a
+                  key={rc.id}
+                  href={rcHref}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    onNavigatePath(`/courses/${rcSlug}`);
+                  }}
+                  className="flex items-center justify-between gap-3 p-3.5 rounded-2xl bg-zinc-950 border border-zinc-800 hover:border-blue-500/40 transition group"
+                >
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-bold text-white group-hover:text-blue-400 truncate">
+                      {rc.title}
+                    </h3>
+                    <span className="text-xs text-emerald-400 font-semibold">
+                      {rc.isFree || rc.amount === 0 ? 'FREE' : rc.price}
+                    </span>
+                  </div>
+                  <ArrowRight className="w-4 h-4 text-zinc-500 group-hover:text-blue-400 shrink-0" />
+                </a>
+              );
+            })}
+          </div>
         </section>
       )}
 

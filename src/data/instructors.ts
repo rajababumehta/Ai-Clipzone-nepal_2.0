@@ -1,4 +1,4 @@
-import type { Course, PublicInstructorProfile, SubAdminAccount } from '../types.ts';
+import type { Course, PublicInstructorProfile, SubAdminAccount, SubAdminPublicProfile } from '../types.ts';
 import { slugifyText } from '../utils/seoRouting.ts';
 import { getSubAdminCourseIds } from '../utils/subAdminCourses.ts';
 
@@ -46,7 +46,7 @@ const BRAND_ALIAS_INSTRUCTOR_SLUGS = new Set([
  */
 export function buildPublicInstructors(
   courses: Course[],
-  activeSubAdmins: SubAdminAccount[] = []
+  activeSubAdmins: (SubAdminAccount | SubAdminPublicProfile)[] = []
 ): PublicInstructorProfile[] {
   const bySlug = new Map<string, PublicInstructorProfile>();
 

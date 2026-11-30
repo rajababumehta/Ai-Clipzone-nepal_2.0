@@ -85,7 +85,15 @@ async function dispatchReminder(
     reminderType,
   });
 
-  const tokenSnap = await db.collection('fcmTokens').get();
+  const filterCourses =
+    classData.courseId && classData.courseId !== 'course-all'
+      ? [String(classData.courseId), 'course-all', 'all']
+      : ['course-all', 'all'];
+  const tokenSnap = await db
+    .collection('fcmTokens')
+    .where('enrolledCourseIds', 'array-contains-any', filterCourses)
+    .limit(1000)
+    .get();
   const tokens: string[] = [];
   tokenSnap.forEach((docSnap) => {
     const d = docSnap.data();
@@ -138,7 +146,7 @@ async function dispatchReminder(
 
 async function runReminderScan() {
   const now = Date.now();
-  const snap = await db.collection('liveClasses').where('status', '==', 'published').get();
+  const snap = await db.collection('liveClasses').where('status', '==', 'published').limit(100).get();
   const results: any[] = [];
 
   for (const docSnap of snap.docs) {
