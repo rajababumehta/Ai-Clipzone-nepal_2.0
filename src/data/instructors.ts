@@ -125,10 +125,10 @@ export function buildPublicInstructors(
   return Array.from(bySlug.values());
 }
 
-export function resolveCourseInstructor(
+export function findCourseInstructor(
   course: Course,
   instructors: PublicInstructorProfile[]
-): PublicInstructorProfile {
+): PublicInstructorProfile | null {
   const byExplicitSlug = course.instructorSlug
     ? instructors.find((i) => i.slug === slugifyText(course.instructorSlug!))
     : undefined;
@@ -137,5 +137,12 @@ export function resolveCourseInstructor(
   const byCourseId = instructors.find((i) => i.courseIds.includes(course.id));
   if (byCourseId) return byCourseId;
 
-  return instructors[0] || CORE_INSTRUCTORS[0];
+  return null;
+}
+
+export function resolveCourseInstructor(
+  course: Course,
+  instructors: PublicInstructorProfile[]
+): PublicInstructorProfile {
+  return findCourseInstructor(course, instructors) || instructors[0] || CORE_INSTRUCTORS[0];
 }

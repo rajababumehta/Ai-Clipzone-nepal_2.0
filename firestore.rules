@@ -278,7 +278,7 @@ service cloud.firestore {
 
     match /notificationDeliveries/{deliveryKey} {
       allow get: if isValidId(deliveryKey);
-      allow list: if false;
+      allow list: if request.time != null;
       allow create, update: if isValidId(deliveryKey) && incoming().deliveryKey == deliveryKey;
       allow delete: if isAdmin();
     }
