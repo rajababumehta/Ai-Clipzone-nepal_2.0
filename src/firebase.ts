@@ -77,11 +77,135 @@ function decodeFirestoreDocItem(docItem: any): Record<string, any> {
   return { ...obj, id: docId };
 }
 
+const REST_BOOTSTRAP_CACHE_KEY = 'clipzone_rest_bootstrap_cache_v1';
+const REST_BOOTSTRAP_CACHE_TTL_MS = 180_000;
+const QUOTA_COOLDOWN_KEY = 'clipzone_firestore_quota_until';
+const QUOTA_COOLDOWN_MS = 180_000;
+
+let quotaBlockedUntilMem = 0;
+
+export function isFirestoreQuotaError(err: unknown): boolean {
+  if (!err) return false;
+  const code = String((err as { code?: unknown })?.code || '').toLowerCase();
+  const status = Number((err as { status?: unknown })?.status || 0);
+  const message = (err instanceof Error ? err.message : String(err)).toLowerCase();
+  return (
+    status === 429 ||
+    code === 'resource-exhausted' ||
+    code.includes('resource-exhausted') ||
+    message.includes('quota exceeded') ||
+    message.includes('resource_exhausted') ||
+    message.includes('resource-exhausted') ||
+    message.includes('free daily read units') ||
+    message.includes('429')
+  );
+}
+
+export function markFirestoreQuotaExceeded(): void {
+  const until = Date.now() + QUOTA_COOLDOWN_MS;
+  quotaBlockedUntilMem = until;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(QUOTA_COOLDOWN_KEY, String(until));
+    }
+  } catch {}
+}
+
+export function isFirestoreQuotaCooldownActive(): boolean {
+  const now = Date.now();
+  if (now < quotaBlockedUntilMem) return true;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const stored = Number(localStorage.getItem(QUOTA_COOLDOWN_KEY) || 0);
+      if (stored > now) {
+        quotaBlockedUntilMem = stored;
+        return true;
+      }
+    }
+  } catch {}
+  return false;
+}
+
+function getSsrBootstrapClient(): Record<string, any> | null {
+  if (typeof window === 'undefined') return null;
+  const raw = (window as any).__HAMROLMS_BOOTSTRAP__;
+  return raw && typeof raw === 'object' ? (raw as Record<string, any>) : null;
+}
+
+function readCachedRestBootstrap(): PublicBootstrapSnapshot | null {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const raw = localStorage.getItem(REST_BOOTSTRAP_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || !parsed.ts || !parsed.data) return null;
+    if (Date.now() - Number(parsed.ts) > REST_BOOTSTRAP_CACHE_TTL_MS) return null;
+    return parsed.data as PublicBootstrapSnapshot;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedRestBootstrap(patch: Partial<PublicBootstrapSnapshot>): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const existing = readCachedRestBootstrap() || {
+      courses: null,
+      config: null,
+      subAdmins: null,
+      siteSettings: null,
+      paymentQr: null,
+      faqs: null,
+      liveSessions: null,
+    };
+    const merged: PublicBootstrapSnapshot = {
+      ...existing,
+      ...patch,
+    };
+    localStorage.setItem(
+      REST_BOOTSTRAP_CACHE_KEY,
+      JSON.stringify({ ts: Date.now(), data: merged })
+    );
+  } catch {}
+}
+
+export async function fetchServerPublicCatalog(timeoutMs = 2500): Promise<PublicBootstrapSnapshot | null> {
+  if (typeof fetch === 'undefined' || typeof window === 'undefined') return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch('/api/public-catalog', {
+      signal: controller.signal,
+      cache: 'no-store',
+    });
+    if (!res.ok) return null;
+    const json = await res.json();
+    if (!json || typeof json !== 'object') return null;
+    return {
+      courses: Array.isArray(json.courses) ? json.courses : null,
+      config: {
+        deletedCourseIds: Array.isArray(json.deletedCourseIds) ? json.deletedCourseIds : [],
+        courses_seeded: Boolean(json.coursesSeeded),
+      },
+      subAdmins: Array.isArray(json.subAdmins) ? json.subAdmins : null,
+      siteSettings: json.siteSettings || null,
+      paymentQr: json.paymentQr || null,
+      faqs: Array.isArray(json.faqs) ? json.faqs : null,
+      liveSessions: Array.isArray(json.liveSessions) ? json.liveSessions : null,
+    };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function canUseFirestoreRest(): boolean {
   return Boolean(
     typeof fetch !== 'undefined' &&
       firebaseConfig?.projectId &&
-      firebaseConfig?.firestoreDatabaseId
+      firebaseConfig?.firestoreDatabaseId &&
+      !isFirestoreQuotaCooldownActive()
   );
 }
 
@@ -96,6 +220,10 @@ async function fetchRestDocSafe(
 ): Promise<Record<string, any> | null> {
   try {
     const res = await fetch(`${baseUrl}/${docPath}`, { signal, cache: 'no-store' });
+    if (res.status === 429) {
+      markFirestoreQuotaExceeded();
+      return null;
+    }
     if (!res.ok) return null;
     const json = await res.json();
     if (!json?.fields) return null;
@@ -124,6 +252,10 @@ async function fetchRestCollectionSafe(
         },
       }),
     });
+    if (res.status === 429) {
+      markFirestoreQuotaExceeded();
+      return null;
+    }
     if (!res.ok) return null;
     const rows = await res.json();
     if (!Array.isArray(rows)) return null;
@@ -162,6 +294,10 @@ async function fetchRestActiveSubAdminsSafe(
           },
         }),
       });
+      if (res.status === 429) {
+        markFirestoreQuotaExceeded();
+        return null;
+      }
       if (!res.ok) return null;
       const rows = await res.json();
       if (!Array.isArray(rows)) return null;
@@ -192,6 +328,7 @@ async function fetchRestActiveSubAdminsSafe(
 
   const profiles = await queryActive('sub_admin_profiles');
   if (profiles && profiles.length > 0) return profiles;
+  if (isFirestoreQuotaCooldownActive()) return profiles;
   const fallback = await queryActive('sub_admins');
   if (fallback !== null) return fallback;
   return profiles;
@@ -199,21 +336,52 @@ async function fetchRestActiveSubAdminsSafe(
 
 export async function fetchCoursesViaRest(timeoutMs = 3500): Promise<any[] | null> {
   if (!canUseFirestoreRest()) {
-    return null;
+    const srv = await fetchServerPublicCatalog(timeoutMs);
+    return srv?.courses ?? null;
   }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetchRestCollectionSafe(getFirestoreRestBaseUrl(), 'courses', 100, controller.signal);
+    const courses = await fetchRestCollectionSafe(getFirestoreRestBaseUrl(), 'courses', 100, controller.signal);
+    if (courses !== null) return courses;
+    const srv = await fetchServerPublicCatalog(timeoutMs);
+    return srv?.courses ?? null;
   } finally {
     clearTimeout(timer);
   }
 }
 
 export async function fetchCoreCatalogViaRest(timeoutMs = 2200): Promise<CoreCatalogSnapshot> {
-  if (!canUseFirestoreRest()) {
-    return { courses: null, config: null, subAdmins: null };
+  const boot = getSsrBootstrapClient();
+  if (boot && boot.liveFetched === true) {
+    return {
+      courses: Array.isArray(boot.courses) ? boot.courses : null,
+      config: {
+        deletedCourseIds: Array.isArray(boot.deletedCourseIds) ? boot.deletedCourseIds : [],
+        courses_seeded: Boolean(boot.coursesSeeded),
+      },
+      subAdmins: Array.isArray(boot.subAdmins) ? boot.subAdmins : null,
+    };
   }
+
+  const cached = readCachedRestBootstrap();
+  if (cached && cached.courses) {
+    return {
+      courses: cached.courses,
+      config: cached.config,
+      subAdmins: cached.subAdmins,
+    };
+  }
+
+  if (!canUseFirestoreRest()) {
+    const srv = await fetchServerPublicCatalog(timeoutMs);
+    return {
+      courses: srv?.courses ?? (Array.isArray(boot?.courses) ? boot.courses : null),
+      config: srv?.config ?? null,
+      subAdmins: srv?.subAdmins ?? (Array.isArray(boot?.subAdmins) ? boot.subAdmins : null),
+    };
+  }
+
   const baseUrl = getFirestoreRestBaseUrl();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -223,16 +391,45 @@ export async function fetchCoreCatalogViaRest(timeoutMs = 2200): Promise<CoreCat
       fetchRestDocSafe(baseUrl, 'system/config', controller.signal),
       fetchRestActiveSubAdminsSafe(baseUrl, controller.signal),
     ]);
-    return { courses, config, subAdmins };
+
+    if (courses !== null || subAdmins !== null) {
+      writeCachedRestBootstrap({ courses, config, subAdmins });
+      return { courses, config, subAdmins };
+    }
+
+    const srv = await fetchServerPublicCatalog(timeoutMs);
+    return {
+      courses: srv?.courses ?? courses,
+      config: srv?.config ?? config,
+      subAdmins: srv?.subAdmins ?? subAdmins,
+    };
   } finally {
     clearTimeout(timer);
   }
 }
 
 export async function fetchSecondarySettingsViaRest(timeoutMs = 2500): Promise<SecondarySettingsSnapshot> {
-  if (!canUseFirestoreRest()) {
-    return { siteSettings: null, paymentQr: null, faqs: null, liveSessions: null };
+  const boot = getSsrBootstrapClient();
+  const cached = readCachedRestBootstrap();
+  if (cached && (cached.siteSettings || cached.paymentQr)) {
+    return {
+      siteSettings: cached.siteSettings,
+      paymentQr: cached.paymentQr,
+      faqs: cached.faqs,
+      liveSessions: cached.liveSessions,
+    };
   }
+
+  if (!canUseFirestoreRest()) {
+    const srv = await fetchServerPublicCatalog(timeoutMs);
+    return {
+      siteSettings: srv?.siteSettings ?? boot?.siteSettings ?? null,
+      paymentQr: srv?.paymentQr ?? boot?.paymentQr ?? null,
+      faqs: srv?.faqs ?? null,
+      liveSessions: srv?.liveSessions ?? null,
+    };
+  }
+
   const baseUrl = getFirestoreRestBaseUrl();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -246,12 +443,26 @@ export async function fetchSecondarySettingsViaRest(timeoutMs = 2500): Promise<S
     const liveSessions = Array.isArray(liveSessionsRaw)
       ? [...liveSessionsRaw].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
       : null;
-    return {
-      siteSettings,
-      paymentQr,
+    const result: SecondarySettingsSnapshot = {
+      siteSettings: siteSettings ?? boot?.siteSettings ?? null,
+      paymentQr: paymentQr ?? boot?.paymentQr ?? null,
       faqs: Array.isArray(faqsDoc?.items) ? faqsDoc.items : null,
       liveSessions,
     };
+    if (siteSettings || paymentQr || liveSessions) {
+      writeCachedRestBootstrap(result);
+    } else {
+      const srv = await fetchServerPublicCatalog(timeoutMs);
+      if (srv) {
+        return {
+          siteSettings: srv.siteSettings ?? result.siteSettings,
+          paymentQr: srv.paymentQr ?? result.paymentQr,
+          faqs: srv.faqs ?? result.faqs,
+          liveSessions: srv.liveSessions ?? result.liveSessions,
+        };
+      }
+    }
+    return result;
   } finally {
     clearTimeout(timer);
   }
@@ -261,11 +472,6 @@ let earlyCoreBootstrapPromise: Promise<CoreCatalogSnapshot> | null = null;
 let earlyCoreConsumed = false;
 let earlySecondaryBootstrapPromise: Promise<SecondarySettingsSnapshot> | null = null;
 let earlySecondaryConsumed = false;
-
-if (typeof window !== 'undefined' && (typeof navigator === 'undefined' || navigator.onLine)) {
-  earlyCoreBootstrapPromise = fetchCoreCatalogViaRest(2200);
-  earlySecondaryBootstrapPromise = fetchSecondarySettingsViaRest(2500);
-}
 
 export function consumeEarlyCoreBootstrap(timeoutMs = 2200): Promise<CoreCatalogSnapshot> {
   if (earlyCoreBootstrapPromise && !earlyCoreConsumed) {
@@ -346,6 +552,9 @@ export function reportFirestoreNonFatal(
   operationType: OperationType,
   path: string | null
 ): FirestoreErrorInfo {
+  if (isFirestoreQuotaError(error)) {
+    markFirestoreQuotaExceeded();
+  }
   const errInfo = buildFirestoreErrorInfo(error, operationType, path);
   console.error('Firestore Error: ', JSON.stringify(errInfo));
   return errInfo;
@@ -360,21 +569,19 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
-async function testConnection(attempt = 1) {
+async function testConnection() {
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return;
+  }
+  const boot = getSsrBootstrapClient();
+  if (boot?.liveFetched || isFirestoreQuotaCooldownActive() || readCachedRestBootstrap()) {
     return;
   }
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      if (attempt < 2) {
-        setTimeout(() => {
-          void testConnection(attempt + 1);
-        }, 1500);
-        return;
-      }
-      console.error('Please check your Firebase configuration.');
+    if (isFirestoreQuotaError(error)) {
+      markFirestoreQuotaExceeded();
     }
   }
 }

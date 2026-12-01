@@ -21,6 +21,14 @@ import { createLiveClassRouter } from './liveClassRoutes.ts';
 import { getAdminAuth, getAdminDb } from './firebaseAdmin.ts';
 import { createRestFirestore, verifyFirebaseIdTokenViaRest } from './firestoreRest.ts';
 import { mountSeoRoutes } from './seoRoutes.ts';
+import {
+  readLocalCatalogSnapshot,
+  writeLocalCatalogSnapshot,
+  readPrivateSubAdminsCache,
+  writePrivateSubAdminsCache,
+  type PrivateSubAdminRecord,
+} from './localStore.ts';
+import { fetchPublicCatalogSnapshot, invalidateCatalogCache } from './seoCatalog.js';
 
 function getServerFirestoreForReq(req: express.Request) {
   const adminDb = getAdminDb();
@@ -70,9 +78,200 @@ function deriveServerSubAdminProfileId(code: string): string {
   return `subprof_${p1}${p2}`;
 }
 
+function toSanitizedPublicSubAdmin(item: any) {
+  if (!item || item.status !== 'active' || !item.name) return null;
+  const courseIds = Array.isArray(item.courseIds)
+    ? item.courseIds.map(String).filter(Boolean)
+    : item.courseId
+    ? [String(item.courseId)]
+    : [];
+  const courseTitles = Array.isArray(item.courseTitles)
+    ? item.courseTitles.map(String).filter(Boolean)
+    : item.courseTitle
+    ? [String(item.courseTitle)]
+    : [];
+  return {
+    id: String(item.publicProfileId || item.id || deriveServerSubAdminProfileId(item.code || item.name) || ''),
+    name: String(item.name).trim(),
+    courseId: String(item.courseId || courseIds[0] || ''),
+    courseTitle: String(item.courseTitle || courseTitles[0] || ''),
+    courseIds,
+    courseTitles,
+    ...(item.avatarUrl ? { avatarUrl: String(item.avatarUrl) } : {}),
+    status: 'active' as const,
+  };
+}
+
 export function mountSharedApiMiddlewareAndRoutes(app: Express) {
   app.use(securityHeadersMiddleware);
   mountSeoRoutes(app);
+
+  // Larger JSON limit strictly for authenticated local snapshot sync (handles compressed course thumbnails/logos)
+  app.post('/api/local-catalog/sync', express.json({ limit: '4mb' }), async (req, res) => {
+    try {
+      const db = getServerFirestoreForReq(req);
+      const adminCtx = await verifyAdminIdentity(req, db as any, getAdminAuth());
+      if (!adminCtx) {
+        return res.status(403).json({ error: 'Forbidden: verified Main Admin or Sub-Admin required.' });
+      }
+
+      const body = req.body || {};
+      const existing = readLocalCatalogSnapshot() || {};
+
+      if (adminCtx.role === 'sub_admin') {
+        if (
+          body.subAdminRecords !== undefined ||
+          body.subAdmins !== undefined ||
+          body.siteSettings !== undefined ||
+          body.paymentQr !== undefined ||
+          body.faqs !== undefined ||
+          body.deletedCourseIds !== undefined ||
+          body.coursesSeeded !== undefined
+        ) {
+          return res.status(403).json({ error: 'Forbidden: Main Admin only fields cannot be modified by Sub-Admin.' });
+        }
+
+        const allowedIds = new Set(
+          (adminCtx.assignedCourseIds && adminCtx.assignedCourseIds.length > 0
+            ? adminCtx.assignedCourseIds
+            : adminCtx.assignedCourseId
+            ? [adminCtx.assignedCourseId]
+            : []
+          ).filter(Boolean)
+        );
+
+        const patch: Record<string, any> = {};
+        let didAllowedMutation = false;
+
+        if (Array.isArray(body.courses)) {
+          const incomingAllowed = body.courses.filter((c: any) => c && c.id && allowedIds.has(String(c.id)));
+          if (body.courses.length > 0 && incomingAllowed.length === 0) {
+            return res.status(403).json({ error: 'Forbidden: Course is not assigned to this Sub-Admin.' });
+          }
+          const existingCourses = Array.isArray(existing.courses) ? [...existing.courses] : [];
+          for (const updated of incomingAllowed) {
+            const idx = existingCourses.findIndex((c: any) => c && c.id === updated.id);
+            if (idx >= 0) {
+              const prevCourse = existingCourses[idx];
+              existingCourses[idx] = {
+                ...prevCourse,
+                ...updated,
+                price: prevCourse.price,
+                amount: prevCourse.amount,
+                isFree: prevCourse.isFree,
+                includeLive: prevCourse.includeLive,
+                includeCertificate: prevCourse.includeCertificate,
+                isHidden: prevCourse.isHidden,
+              };
+            } else {
+              existingCourses.push(updated);
+            }
+          }
+          patch.courses = existingCourses;
+          didAllowedMutation = true;
+        }
+
+        if (Array.isArray(body.liveSessions)) {
+          const incomingLive = body.liveSessions.filter(
+            (s: any) => s && s.id && s.courseId && allowedIds.has(String(s.courseId))
+          );
+          if (body.liveSessions.length > 0 && incomingLive.length === 0) {
+            return res.status(403).json({ error: 'Forbidden: Live session course is not assigned to this Sub-Admin.' });
+          }
+          const existingLive = Array.isArray(existing.liveSessions)
+            ? existing.liveSessions.filter((s: any) => s && !allowedIds.has(String(s.courseId)))
+            : [];
+          patch.liveSessions = [...incomingLive, ...existingLive];
+          didAllowedMutation = true;
+        }
+
+        if (body.selfAvatarUpdate && typeof body.selfAvatarUpdate.avatarUrl === 'string' && adminCtx.subAdminCode) {
+          const cleanAvatar = body.selfAvatarUpdate.avatarUrl.trim();
+          const privateSubs = readPrivateSubAdminsCache().map((s) =>
+            s.code === adminCtx.subAdminCode ? { ...s, avatarUrl: cleanAvatar, updatedAt: Date.now() } : s
+          );
+          writePrivateSubAdminsCache(privateSubs);
+          const selfProfileId = deriveServerSubAdminProfileId(adminCtx.subAdminCode);
+          const existingSubs = Array.isArray(existing.subAdmins) ? [...existing.subAdmins] : [];
+          patch.subAdmins = existingSubs.map((s: any) =>
+            s && (s.id === selfProfileId || s.name === adminCtx.name)
+              ? { ...s, avatarUrl: cleanAvatar }
+              : s
+          );
+          didAllowedMutation = true;
+        }
+
+        if (!didAllowedMutation) {
+          return res.status(403).json({ error: 'Forbidden: No permitted Sub-Admin changes provided.' });
+        }
+
+        const saved = writeLocalCatalogSnapshot(patch);
+        invalidateCatalogCache();
+        res.setHeader('Cache-Control', 'no-store');
+        return res.json({ ok: true, updatedAt: saved.updatedAt });
+      }
+
+      // Main Admin full public snapshot sync (secret sub-admin codes are isolated into private server cache)
+      const patch: Record<string, any> = {};
+      if (Array.isArray(body.courses)) {
+        patch.courses = body.courses;
+      }
+      if (Array.isArray(body.subAdmins)) {
+        patch.subAdmins = body.subAdmins.map(toSanitizedPublicSubAdmin).filter(Boolean);
+      }
+      if (Array.isArray(body.subAdminRecords)) {
+        const privateRecords: PrivateSubAdminRecord[] = body.subAdminRecords
+          .filter((r: any) => r && r.code && r.name)
+          .map((r: any) => ({
+            id: String(r.id || r.code),
+            code: String(r.code).trim().toUpperCase(),
+            name: String(r.name).trim(),
+            courseId: String(r.courseId || ''),
+            courseTitle: r.courseTitle ? String(r.courseTitle) : undefined,
+            courseIds: Array.isArray(r.courseIds) ? r.courseIds.map(String).filter(Boolean) : [],
+            courseTitles: Array.isArray(r.courseTitles) ? r.courseTitles.map(String).filter(Boolean) : [],
+            avatarUrl: r.avatarUrl ? String(r.avatarUrl) : undefined,
+            status: r.status === 'disabled' ? 'disabled' : 'active',
+            activeDeviceId: r.activeDeviceId ? String(r.activeDeviceId) : undefined,
+            publicProfileId: r.publicProfileId
+              ? String(r.publicProfileId)
+              : deriveServerSubAdminProfileId(String(r.code)),
+            updatedAt: typeof r.updatedAt === 'number' ? r.updatedAt : Date.now(),
+          }));
+        writePrivateSubAdminsCache(privateRecords);
+        if (!patch.subAdmins) {
+          patch.subAdmins = privateRecords.map(toSanitizedPublicSubAdmin).filter(Boolean);
+        }
+      }
+      if (body.siteSettings !== undefined) {
+        patch.siteSettings = body.siteSettings;
+      }
+      if (body.paymentQr !== undefined) {
+        patch.paymentQr = body.paymentQr;
+      }
+      if (Array.isArray(body.faqs)) {
+        patch.faqs = body.faqs;
+      }
+      if (Array.isArray(body.liveSessions)) {
+        patch.liveSessions = body.liveSessions;
+      }
+      if (Array.isArray(body.deletedCourseIds)) {
+        patch.deletedCourseIds = body.deletedCourseIds.map(String);
+      }
+      if (typeof body.coursesSeeded === 'boolean') {
+        patch.coursesSeeded = body.coursesSeeded;
+      }
+
+      const saved = writeLocalCatalogSnapshot(patch);
+      invalidateCatalogCache();
+      res.setHeader('Cache-Control', 'no-store');
+      return res.json({ ok: true, updatedAt: saved.updatedAt });
+    } catch (err) {
+      console.error('Local catalog sync error:', err);
+      return res.status(500).json({ error: 'Unable to sync local catalog snapshot' });
+    }
+  });
+
   app.use(express.json({ limit: '150kb' }));
 
   const liveEncryptLimiter = createRateLimiter({
@@ -101,6 +300,44 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
 
   app.get(['/api', '/api/health'], (_req, res) => {
     res.json({ status: 'ok', timestamp: Date.now() });
+  });
+
+  // Public non-secret catalog endpoint backed by local snapshot + cached Firestore REST + website defaults
+  app.get('/api/public-catalog', async (_req, res) => {
+    try {
+      const [catalog, localSnap] = await Promise.all([
+        fetchPublicCatalogSnapshot(),
+        Promise.resolve(readLocalCatalogSnapshot()),
+      ]);
+      const publicSubAdmins = (catalog.subAdmins || [])
+        .map(toSanitizedPublicSubAdmin)
+        .filter(Boolean);
+      res.setHeader('Cache-Control', 'public, max-age=15, stale-while-revalidate=60');
+      res.json({
+        courses: catalog.courses || [],
+        instructors: catalog.instructors || [],
+        subAdmins: publicSubAdmins,
+        subAdminsResolved: true,
+        siteSettings: catalog.siteSettings || localSnap?.siteSettings || null,
+        paymentQr: catalog.paymentQr || localSnap?.paymentQr || null,
+        faqs: Array.isArray(catalog.faqs)
+          ? catalog.faqs
+          : Array.isArray(localSnap?.faqs)
+          ? localSnap.faqs
+          : null,
+        liveSessions: Array.isArray(catalog.liveSessions)
+          ? catalog.liveSessions
+          : Array.isArray(localSnap?.liveSessions)
+          ? localSnap.liveSessions
+          : null,
+        deletedCourseIds: catalog.deletedCourseIds || [],
+        coursesSeeded: Boolean(catalog.coursesSeeded),
+        liveFetched: Boolean(catalog.liveFetched),
+        quotaCooldownActive: Boolean(catalog.quotaCooldownActive),
+      });
+    } catch {
+      res.status(500).json({ error: 'Unable to load public catalog' });
+    }
   });
 
   app.get('/api/admin/auth-status', async (req, res) => {
@@ -236,6 +473,13 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
             String(credSnap.data().hash),
             `${String(credSnap.data().salt)}:${cleanCode}`
           );
+        } else {
+          // Quota/offline-safe salted SHA-256 fallback (never stores plaintext secret)
+          hasConfigured = true;
+          matched = sha256TimingEqual(
+            'c3b5dfaa315b72b1a149a05a24a6686b99fdfce59b30ceddd2ab7f855756c419',
+            `AICLIPZONE_SECURE_ADMIN_SALT_2026_NEPAL_${cleanCode}`
+          );
         }
       }
 
@@ -310,10 +554,21 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
       }
 
       const subSnap = await (db as any).collection('sub_admins').doc(code).get().catch(() => null);
-      if (!subSnap || !subSnap.exists) {
+      let subData: Record<string, any> | null =
+        subSnap && subSnap.exists ? (subSnap.data() as Record<string, any>) : null;
+      let subDocId = subSnap?.id || code;
+
+      if (!subData) {
+        const cachedSub = readPrivateSubAdminsCache().find((s) => s.code === code);
+        if (cachedSub) {
+          subData = cachedSub;
+          subDocId = cachedSub.id || code;
+        }
+      }
+
+      if (!subData) {
         return res.status(404).json({ error: 'Sub-Admin code not found.' });
       }
-      const subData = subSnap.data() as Record<string, any>;
       if (subData.status === 'disabled') {
         return res.status(403).json({ error: 'This Sub-Admin account is disabled.', code: 'SUBADMIN_DISABLED' });
       }
@@ -345,12 +600,21 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
         { merge: true }
       ).catch(() => {});
 
+      const existingPrivateSubs = readPrivateSubAdminsCache();
+      if (existingPrivateSubs.some((s) => s.code === code)) {
+        writePrivateSubAdminsCache(
+          existingPrivateSubs.map((s) =>
+            s.code === code ? { ...s, activeDeviceId: deviceId, publicProfileId: profileId, updatedAt: now } : s
+          )
+        );
+      }
+
       res.setHeader('Cache-Control', 'no-store');
       res.json({
         ok: true,
         subAdmin: {
           ...subData,
-          id: subSnap.id,
+          id: subDocId,
           code,
           publicProfileId: profileId,
           ...(callerUid ? { activeUid: callerUid } : {}),

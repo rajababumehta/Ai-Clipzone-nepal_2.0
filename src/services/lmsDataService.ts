@@ -10,7 +10,16 @@ import {
   type QueryConstraint,
   type QueryDocumentSnapshot,
 } from 'firebase/firestore';
-import { db, OperationType, reportFirestoreNonFatal } from '../firebase';
+import {
+  db,
+  fetchServerPublicCatalog,
+  isFirestoreQuotaCooldownActive,
+  isFirestoreQuotaError,
+  markFirestoreQuotaExceeded,
+  OperationType,
+  reportFirestoreNonFatal,
+} from '../firebase';
+import { BUILTIN_SUB_ADMIN_INSTRUCTORS } from '../data/instructors';
 import type { ActivationKey, CourseRequest, SubAdminPublicProfile } from '../types';
 
 export interface ActivationKeyStats {
@@ -302,6 +311,42 @@ function mapPublicSubAdminProfile(d: QueryDocumentSnapshot<DocumentData>): SubAd
   };
 }
 
+function readLocalFallbackPublicSubAdmins(): SubAdminPublicProfile[] {
+  const byId = new Map<string, SubAdminPublicProfile>();
+  for (const item of BUILTIN_SUB_ADMIN_INSTRUCTORS) {
+    if (item && item.status === 'active' && item.name) {
+      byId.set(item.id || item.name, item);
+    }
+  }
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const raw = localStorage.getItem('clipzone_public_sub_admins_cache');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          for (const item of parsed) {
+            if (item && item.status === 'active' && item.name) {
+              const id = String(item.publicProfileId || item.id || item.name);
+              byId.set(id, {
+                id,
+                name: String(item.name),
+                courseId: String(item.courseId || ''),
+                courseTitle: String(item.courseTitle || ''),
+                courseIds: Array.isArray(item.courseIds) ? item.courseIds.map(String).filter(Boolean) : [],
+                courseTitles: Array.isArray(item.courseTitles) ? item.courseTitles.map(String).filter(Boolean) : [],
+                avatarUrl: item.avatarUrl ? String(item.avatarUrl) : undefined,
+                status: 'active',
+                activeUid: item.activeUid ? String(item.activeUid) : undefined,
+              });
+            }
+          }
+        }
+      }
+    }
+  } catch {}
+  return Array.from(byId.values());
+}
+
 export async function getPublicSubAdminsCached(forceRefresh = false): Promise<SubAdminPublicProfile[]> {
   const now = Date.now();
   if (!forceRefresh && cachedPublicSubAdmins && now - cachedPublicSubAdminsAt < SUB_ADMIN_CACHE_TTL_MS) {
@@ -313,6 +358,15 @@ export async function getPublicSubAdminsCached(forceRefresh = false): Promise<Su
 
   inflightPublicSubAdmins = (async () => {
     try {
+      if (isFirestoreQuotaCooldownActive()) {
+        const srv = await fetchServerPublicCatalog(2200);
+        const srvSubs = Array.isArray(srv?.subAdmins) ? (srv.subAdmins as SubAdminPublicProfile[]) : [];
+        const fallback = srvSubs.length > 0 ? srvSubs : readLocalFallbackPublicSubAdmins();
+        cachedPublicSubAdmins = fallback;
+        cachedPublicSubAdminsAt = Date.now();
+        return fallback;
+      }
+
       const profilesSnap = await getDocs(
         query(collection(db, 'sub_admin_profiles'), where('status', '==', 'active'))
       );
@@ -329,12 +383,27 @@ export async function getPublicSubAdminsCached(forceRefresh = false): Promise<Su
           .filter((item): item is SubAdminPublicProfile => item !== null);
       }
 
+      if (list.length === 0) {
+        const localSubs = readLocalFallbackPublicSubAdmins();
+        if (localSubs.length > 0) {
+          list = localSubs;
+        }
+      }
+
       cachedPublicSubAdmins = list;
       cachedPublicSubAdminsAt = Date.now();
       return list;
     } catch (err) {
+      if (isFirestoreQuotaError(err)) {
+        markFirestoreQuotaExceeded();
+      }
       reportFirestoreNonFatal(err, OperationType.LIST, 'sub_admin_profiles');
-      throw err;
+      const srv = await fetchServerPublicCatalog(2200).catch(() => null);
+      const srvSubs = Array.isArray(srv?.subAdmins) ? (srv.subAdmins as SubAdminPublicProfile[]) : [];
+      const fallback = srvSubs.length > 0 ? srvSubs : readLocalFallbackPublicSubAdmins();
+      cachedPublicSubAdmins = fallback;
+      cachedPublicSubAdminsAt = Date.now();
+      return fallback;
     } finally {
       inflightPublicSubAdmins = null;
     }

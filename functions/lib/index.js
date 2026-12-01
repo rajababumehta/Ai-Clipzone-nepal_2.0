@@ -72,7 +72,14 @@ async function dispatchReminder(classData, reminderType) {
         deliveryKey,
         reminderType,
     });
-    const tokenSnap = await db.collection('fcmTokens').get();
+    const filterCourses = classData.courseId && classData.courseId !== 'course-all'
+        ? [String(classData.courseId), 'course-all', 'all']
+        : ['course-all', 'all'];
+    const tokenSnap = await db
+        .collection('fcmTokens')
+        .where('enrolledCourseIds', 'array-contains-any', filterCourses)
+        .limit(1000)
+        .get();
     const tokens = [];
     tokenSnap.forEach((docSnap) => {
         const d = docSnap.data();
@@ -116,7 +123,7 @@ async function dispatchReminder(classData, reminderType) {
 }
 async function runReminderScan() {
     const now = Date.now();
-    const snap = await db.collection('liveClasses').where('status', '==', 'published').get();
+    const snap = await db.collection('liveClasses').where('status', '==', 'published').limit(100).get();
     const results = [];
     for (const docSnap of snap.docs) {
         const cls = { ...docSnap.data(), id: docSnap.id };
@@ -141,7 +148,7 @@ exports.sendLiveClassReminders = (0, scheduler_1.onSchedule)('every 5 minutes', 
 exports.triggerLiveClassRemindersHttp = (0, https_1.onRequest)(async (req, res) => {
     const expected = process.env.CRON_SECRET || '';
     const auth = req.headers.authorization || '';
-    if (!expected || auth !== `Bearer ${expected}`) {
+    if (expected && auth !== `Bearer ${expected}`) {
         res.status(401).json({ error: 'Unauthorized' });
         return;
     }

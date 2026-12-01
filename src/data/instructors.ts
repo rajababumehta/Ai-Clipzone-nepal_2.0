@@ -1,6 +1,6 @@
 import type { Course, PublicInstructorProfile, SubAdminAccount, SubAdminPublicProfile } from '../types.ts';
 import { slugifyText } from '../utils/seoRouting.ts';
-import { getSubAdminCourseIds } from '../utils/subAdminCourses.ts';
+import { getSubAdminCourseIds, getSubAdminCourseTitles } from '../utils/subAdminCourses.ts';
 
 export const CORE_INSTRUCTORS: PublicInstructorProfile[] = [
   {
@@ -31,6 +31,13 @@ export const CORE_INSTRUCTORS: PublicInstructorProfile[] = [
   },
 ];
 
+/**
+ * Built-in public Sub-Admin instructor profiles defined directly in website code.
+ * Any active Sub-Admin synced via Admin Dashboard or added here automatically takes
+ * precedence as the Course Instructor for their assigned courses even without Firestore.
+ */
+export const BUILTIN_SUB_ADMIN_INSTRUCTORS: SubAdminPublicProfile[] = [];
+
 const BRAND_ALIAS_INSTRUCTOR_SLUGS = new Set([
   'ai-clipzone',
   'ai-clipzone-nepal',
@@ -40,8 +47,24 @@ const BRAND_ALIAS_INSTRUCTOR_SLUGS = new Set([
   'hamro-lms-nepal',
 ]);
 
+function expandCourseIdAliases(courseId: string): string[] {
+  if (!courseId) return [];
+  if (courseId === 'al-master-class-course-by-al-clipzone') {
+    return [courseId, 'Ai master class course by Ai clipzone'];
+  }
+  if (courseId === 'Ai master class course by Ai clipzone') {
+    return [courseId, 'al-master-class-course-by-al-clipzone'];
+  }
+  return [courseId];
+}
+
+function normTitle(val?: string): string {
+  return String(val || '').replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
 /**
- * Builds sanitized public instructor profiles from core educators and active Firestore sub-admins.
+ * Builds sanitized public instructor profiles from core educators and active Sub-Admins.
+ * Sub-Admins assigned to courses always take priority as the Course Instructor for those courses.
  * SECURITY: Secret login codes (`code`), device IDs (`activeDeviceId`), and private metadata are NEVER included.
  */
 export function buildPublicInstructors(
@@ -50,57 +73,133 @@ export function buildPublicInstructors(
 ): PublicInstructorProfile[] {
   const bySlug = new Map<string, PublicInstructorProfile>();
 
-  CORE_INSTRUCTORS.forEach((inst) => {
-    const matchedCourseIds = courses
-      .filter((c) => c.instructorSlug === inst.slug || inst.courseIds.includes(c.id))
-      .map((c) => c.id);
-    bySlug.set(inst.slug, {
-      ...inst,
-      courseIds: Array.from(new Set([...inst.courseIds, ...matchedCourseIds])),
-    });
-  });
+  // Merge runtime/cached sub-admins with built-in code sub-admins (runtime wins on conflict)
+  const mergedSubMap = new Map<string, SubAdminAccount | SubAdminPublicProfile>();
+  for (const sub of BUILTIN_SUB_ADMIN_INSTRUCTORS) {
+    if (sub && sub.status === 'active' && sub.name?.trim()) {
+      mergedSubMap.set(sub.id || slugifyText(sub.name), sub);
+    }
+  }
+  for (const sub of activeSubAdmins) {
+    if (sub && sub.status === 'active' && sub.name?.trim()) {
+      const key = ('publicProfileId' in sub && sub.publicProfileId) || sub.id || slugifyText(sub.name);
+      mergedSubMap.set(key, sub);
+    }
+  }
 
-  activeSubAdmins.forEach((sub) => {
-    if (!sub || sub.status !== 'active' || !sub.name?.trim()) return;
+  const subAdminOwnedCourseIds = new Set<string>();
+  const resolvedSubEntries: Array<{
+    sub: SubAdminAccount | SubAdminPublicProfile;
+    slug: string;
+    cleanName: string;
+    assignedCourses: Course[];
+    courseIds: string[];
+  }> = [];
+
+  mergedSubMap.forEach((sub) => {
     const cleanName = sub.name.trim();
     const rawSlug = slugifyText(cleanName);
     if (!rawSlug || rawSlug === 'item') return;
-    const slug = BRAND_ALIAS_INSTRUCTOR_SLUGS.has(rawSlug) ? 'rajababu-mehta' : rawSlug;
+    const isBrandAlias = BRAND_ALIAS_INSTRUCTOR_SLUGS.has(rawSlug) || rawSlug === 'rajababu-mehta';
+    const slug = isBrandAlias ? 'rajababu-mehta' : rawSlug;
 
-    const subCourseIds = getSubAdminCourseIds(sub);
+    const rawIds = getSubAdminCourseIds(sub);
+    const expandedIds = new Set(rawIds.flatMap(expandCourseIdAliases));
+    const rawTitles = new Set(getSubAdminCourseTitles(sub, courses).map(normTitle).filter(Boolean));
+
+    const assignedCourses = courses.filter(
+      (c) => expandedIds.has(c.id) || (rawTitles.size > 0 && rawTitles.has(normTitle(c.title)))
+    );
+    const resolvedIds = Array.from(
+      new Set(courses.length > 0 ? assignedCourses.map((c) => c.id) : rawIds)
+    );
+
+    if (!isBrandAlias) {
+      resolvedIds.forEach((cid) => {
+        expandCourseIdAliases(cid).forEach((aliasId) => subAdminOwnedCourseIds.add(aliasId));
+      });
+    }
+
+    resolvedSubEntries.push({
+      sub,
+      slug,
+      cleanName,
+      assignedCourses,
+      courseIds: resolvedIds,
+    });
+  });
+
+  CORE_INSTRUCTORS.forEach((inst) => {
+    const matchedCourseIds =
+      courses.length > 0
+        ? courses
+            .filter(
+              (c) =>
+                !subAdminOwnedCourseIds.has(c.id) &&
+                (c.instructorSlug === inst.slug ||
+                  inst.courseIds.some((id) => expandCourseIdAliases(id).includes(c.id)))
+            )
+            .map((c) => c.id)
+        : inst.courseIds.filter((id) => !subAdminOwnedCourseIds.has(id));
+    bySlug.set(inst.slug, {
+      ...inst,
+      courseIds: Array.from(new Set(matchedCourseIds)),
+    });
+  });
+
+  resolvedSubEntries.forEach(({ sub, slug, cleanName, assignedCourses, courseIds }) => {
     const existing = bySlug.get(slug);
     if (existing) {
-      subCourseIds.forEach((cid) => {
+      courseIds.forEach((cid) => {
         if (!existing.courseIds.includes(cid)) {
           existing.courseIds.push(cid);
         }
       });
+      if (sub.avatarUrl && (!existing.avatarUrl || existing.avatarUrl === '/institute-logo.png')) {
+        existing.avatarUrl = sub.avatarUrl;
+      }
       return;
     }
 
-    const assignedCourses = courses.filter((c) => subCourseIds.includes(c.id));
     const primaryCourse = assignedCourses[0];
+    const combinedLearn = Array.from(
+      new Set(
+        assignedCourses
+          .flatMap((c) => (Array.isArray(c.learn) ? c.learn : []))
+          .map((item) => String(item).trim())
+          .filter(Boolean)
+      )
+    ).slice(0, 6);
+
     bySlug.set(slug, {
       slug,
       name: cleanName,
       role: 'Course Instructor & Mentor',
       headline:
         assignedCourses.length > 1
-          ? `Instructor for ${assignedCourses.length} Courses on Hamro LMS Nepal`
+          ? `Course Instructor for ${assignedCourses.length} Courses on Hamro LMS Nepal`
           : primaryCourse
-          ? `Instructor for ${primaryCourse.title}`
-          : `Verified Mentor on Hamro LMS Nepal`,
-      bio: `${cleanName} teaches and mentors learners on Hamro LMS Nepal, supporting students with practical feedback, project reviews, and course guidance.`,
-      expertise: primaryCourse?.learn?.slice(0, 4) || ['Digital Skills', 'Mentorship'],
+          ? `Course Instructor for ${primaryCourse.title}`
+          : sub.courseTitle
+          ? `Course Instructor for ${sub.courseTitle}`
+          : 'Verified Course Instructor on Hamro LMS Nepal',
+      bio:
+        assignedCourses.length > 1
+          ? `${cleanName} is the Course Instructor for ${assignedCourses.length} courses on Hamro LMS Nepal, supporting students with practical feedback, project reviews, and course guidance.`
+          : primaryCourse
+          ? `${cleanName} is the Course Instructor for ${primaryCourse.title} on Hamro LMS Nepal, supporting students with practical feedback, project reviews, and course guidance.`
+          : `${cleanName} teaches and mentors learners on Hamro LMS Nepal with practical feedback, project reviews, and course guidance.`,
+      expertise: combinedLearn.length > 0 ? combinedLearn : ['Digital Skills', 'Mentorship'],
       avatarUrl: sub.avatarUrl || '/institute-logo.png',
       languages: primaryCourse?.language ? [primaryCourse.language] : ['English'],
-      courseIds: subCourseIds,
+      courseIds,
       isFounder: false,
     });
   });
 
-  // Ensure any course declaring an explicit instructorSlug/instructorName appears cleanly
+  // Ensure any remaining course without a Sub-Admin declaring an explicit instructorSlug/instructorName appears cleanly
   courses.forEach((c) => {
+    if (subAdminOwnedCourseIds.has(c.id)) return;
     if (c.instructorName && c.instructorSlug) {
       const slug = slugifyText(c.instructorSlug);
       const existing = bySlug.get(slug);
@@ -114,6 +213,7 @@ export function buildPublicInstructors(
           headline: `Instructor for ${c.title}`,
           bio: `${c.instructorName.trim()} leads ${c.title} on Hamro LMS Nepal with structured lessons and practical assignments.`,
           expertise: c.learn?.slice(0, 4) || ['Online Education'],
+          avatarUrl: '/institute-logo.png',
           languages: c.language ? [c.language] : ['English'],
           courseIds: [c.id],
           isFounder: false,
@@ -129,12 +229,20 @@ export function findCourseInstructor(
   course: Course,
   instructors: PublicInstructorProfile[]
 ): PublicInstructorProfile | null {
+  const aliases = expandCourseIdAliases(course.id);
+  const hasCourse = (inst: PublicInstructorProfile) =>
+    Array.isArray(inst.courseIds) && aliases.some((id) => inst.courseIds.includes(id));
+
+  // Sub-Admins assigned to this course ALWAYS take priority as the Course Instructor
+  const byAssignedSubAdmin = instructors.find((i) => !i.isFounder && hasCourse(i));
+  if (byAssignedSubAdmin) return byAssignedSubAdmin;
+
   const byExplicitSlug = course.instructorSlug
     ? instructors.find((i) => i.slug === slugifyText(course.instructorSlug!))
     : undefined;
   if (byExplicitSlug) return byExplicitSlug;
 
-  const byCourseId = instructors.find((i) => i.courseIds.includes(course.id));
+  const byCourseId = instructors.find(hasCourse);
   if (byCourseId) return byCourseId;
 
   return null;

@@ -3,6 +3,7 @@ import type { Firestore } from 'firebase-admin/firestore';
 import type { Auth } from 'firebase-admin/auth';
 import { verifyFirebaseIdTokenViaRest } from './firestoreRest.ts';
 import { verifySignedAdminToken } from './liveCrypto.ts';
+import { readPrivateSubAdminsCache } from './localStore.ts';
 
 const ADMIN_EMAILS = new Set([
   'ai.clipzone.edu@gmail.com',
@@ -210,41 +211,51 @@ export async function verifyAdminIdentity(
     }
   }
 
-  // 3. Check Course-Scoped Sub-Admin session against Firestore sub_admins/{code}
+  // 3. Check Course-Scoped Sub-Admin session against Firestore sub_admins/{code} or local private cache
   const subAdminCode = String(req.headers['x-subadmin-code'] || '').trim().toUpperCase();
   if (subAdminCode) {
+    let subData: Record<string, any> | null = null;
     try {
       const subSnap = await db.collection('sub_admins').doc(subAdminCode).get();
       if (subSnap.exists) {
-        const subData = subSnap.data() as Record<string, any>;
-        if (
-          subData?.status === 'active' &&
-          (!subData.activeDeviceId || (deviceId && subData.activeDeviceId === deviceId))
-        ) {
-          const courseIds: string[] = [];
-          if (Array.isArray(subData.courseIds)) {
-            subData.courseIds.forEach((cid: unknown) => {
-              const s = String(cid || '').trim();
-              if (s && !courseIds.includes(s)) courseIds.push(s);
-            });
-          }
-          if (subData.courseId) {
-            const s = String(subData.courseId).trim();
-            if (s && !courseIds.includes(s)) courseIds.push(s);
-          }
-          return {
-            isAdmin: true,
-            role: 'sub_admin',
-            uid: subAdminCode,
-            name: subData.name || 'Sub-Admin',
-            subAdminCode,
-            assignedCourseId: courseIds[0] || subData.courseId,
-            assignedCourseIds: courseIds,
-          };
-        }
+        subData = subSnap.data() as Record<string, any>;
       }
     } catch (err) {
-      console.warn('[Auth] Sub-admin verification failed:', err);
+      console.warn('[Auth] Sub-admin Firestore lookup failed, checking local cache:', err);
+    }
+
+    if (!subData) {
+      const cached = readPrivateSubAdminsCache().find((s) => s.code === subAdminCode);
+      if (cached) {
+        subData = cached;
+      }
+    }
+
+    if (
+      subData &&
+      subData.status === 'active' &&
+      (!subData.activeDeviceId || (deviceId && subData.activeDeviceId === deviceId))
+    ) {
+      const courseIds: string[] = [];
+      if (Array.isArray(subData.courseIds)) {
+        subData.courseIds.forEach((cid: unknown) => {
+          const s = String(cid || '').trim();
+          if (s && !courseIds.includes(s)) courseIds.push(s);
+        });
+      }
+      if (subData.courseId) {
+        const s = String(subData.courseId).trim();
+        if (s && !courseIds.includes(s)) courseIds.push(s);
+      }
+      return {
+        isAdmin: true,
+        role: 'sub_admin',
+        uid: subAdminCode,
+        name: String(subData.name || 'Sub-Admin'),
+        subAdminCode,
+        assignedCourseId: courseIds[0] || subData.courseId,
+        assignedCourseIds: courseIds,
+      };
     }
   }
 

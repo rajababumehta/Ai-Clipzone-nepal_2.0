@@ -104,6 +104,10 @@ test('Security: /api/live-encrypt, /api/live-join-token, /api/admin/login enforc
   }
 });
 
+import fs from 'node:fs';
+import path from 'node:path';
+import { buildPublicInstructors, findCourseInstructor } from '../src/data/instructors.ts';
+
 test('Performance & UX: injectRouteSeoMeta embeds __HAMROLMS_BOOTSTRAP__ with subAdminsResolved', async () => {
   const html = '<!DOCTYPE html><html><head><title>App</title></head><body><div id="root"></div></body></html>';
   const result = await injectRouteSeoMeta(html, '/', 'https://hamrolms.vercel.app');
@@ -111,3 +115,150 @@ test('Performance & UX: injectRouteSeoMeta embeds __HAMROLMS_BOOTSTRAP__ with su
   assert.ok(result.html.includes('window.__HAMROLMS_BOOTSTRAP__'));
   assert.ok(result.html.includes('"subAdminsResolved"'));
 });
+
+test('Instructors: active Sub-Admin claims assigned course over CORE_INSTRUCTORS and course.instructorSlug', () => {
+  const courses = [
+    {
+      id: 'course-1',
+      title: 'Premiere Pro Mastery',
+      price: 'Rs. 1,499',
+      amount: 1499,
+      instructorName: 'Rajababu Mehta',
+      instructorSlug: 'rajababu-mehta',
+    } as any,
+    {
+      id: 'course-2',
+      title: 'AI Filmmaking',
+      price: 'Rs. 1,999',
+      amount: 1999,
+      instructorName: 'Rajababu Mehta',
+      instructorSlug: 'rajababu-mehta',
+    } as any,
+  ];
+  const subAdmins = [
+    {
+      id: 'pub_sub_1',
+      code: '',
+      name: 'Sita Sharma',
+      courseId: 'course-1',
+      courseIds: ['course-1'],
+      courseTitle: 'Premiere Pro Mastery',
+      courseTitles: ['Premiere Pro Mastery'],
+      status: 'active' as const,
+      createdAt: 0,
+    },
+  ];
+  const instructors = buildPublicInstructors(courses, subAdmins);
+  const matched = findCourseInstructor(courses[0], instructors);
+  assert.ok(matched);
+  assert.equal(matched?.name, 'Sita Sharma');
+  assert.equal(matched?.isFounder, false);
+
+  const founderMatched = findCourseInstructor(courses[1], instructors);
+  assert.ok(founderMatched);
+  assert.equal(founderMatched?.name, 'Rajababu Mehta');
+});
+
+test('Security & Quota Fallback: /api/local-catalog/sync enforces auth & sub-admin scoping while /api/public-catalog strips codes', async () => {
+  const prevSecret = process.env.ADMIN_SECRET_CODE;
+  process.env.ADMIN_SECRET_CODE = 'TEST-ADMIN-SECRET-999';
+  const dataDir = path.join(process.cwd(), 'data');
+  const hadDataDir = fs.existsSync(dataDir);
+  const pubFile = path.join(dataDir, 'site-snapshot.json');
+  const privFile = path.join(dataDir, 'private-subadmins.json');
+  const prevPub = fs.existsSync(pubFile) ? fs.readFileSync(pubFile, 'utf8') : null;
+  const prevPriv = fs.existsSync(privFile) ? fs.readFileSync(privFile, 'utf8') : null;
+
+  const srv = await startCoreServer();
+  try {
+    // 1. Unauthenticated /api/local-catalog/sync MUST fail with 403
+    const unauthSync = await fetch(`${srv.baseUrl}/api/local-catalog/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ courses: [] }),
+    });
+    assert.equal(unauthSync.status, 403);
+
+    // 2. Main Admin login + sync stores public catalog + private sub-admin records separately
+    const loginRes = await fetch(`${srv.baseUrl}/api/admin/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: 'TEST-ADMIN-SECRET-999', deviceId: 'dev-sync-1' }),
+    });
+    assert.equal(loginRes.status, 200);
+    const { sessionId } = (await loginRes.json()) as any;
+
+    const syncRes = await fetch(`${srv.baseUrl}/api/local-catalog/sync`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-admin-session-id': sessionId,
+        'x-device-id': 'dev-sync-1',
+      },
+      body: JSON.stringify({
+        subAdminRecords: [
+          {
+            id: 'SUB-TEST99',
+            code: 'SUB-TEST99',
+            name: 'Sub Instructor Test',
+            courseId: 'course-1',
+            courseIds: ['course-1'],
+            status: 'active',
+          },
+        ],
+        subAdmins: [
+          {
+            id: 'subp_test99',
+            code: 'LEAK-SHOULD-STRIP',
+            name: 'Sub Instructor Test',
+            courseId: 'course-1',
+            courseIds: ['course-1'],
+            status: 'active',
+          },
+        ],
+      }),
+    });
+    assert.equal(syncRes.status, 200);
+
+    // 3. /api/public-catalog MUST NOT leak secret Sub-Admin codes
+    const catRes = await fetch(`${srv.baseUrl}/api/public-catalog`);
+    assert.equal(catRes.status, 200);
+    const catJson = (await catRes.json()) as any;
+    const rawCat = JSON.stringify(catJson);
+    assert.equal(rawCat.includes('SUB-TEST99'), false);
+    assert.equal(rawCat.includes('LEAK-SHOULD-STRIP'), false);
+
+    // 4. Sub-Admin login via server local cache fallback works & Sub-Admin sync cannot edit unassigned courses
+    const subLoginRes = await fetch(`${srv.baseUrl}/api/subadmin/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: 'SUB-TEST99', deviceId: 'sub-dev-1' }),
+    });
+    assert.equal(subLoginRes.status, 200);
+
+    const badSubSync = await fetch(`${srv.baseUrl}/api/local-catalog/sync`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-subadmin-code': 'SUB-TEST99',
+        'x-device-id': 'sub-dev-1',
+      },
+      body: JSON.stringify({
+        courses: [{ id: 'course-unassigned', title: 'Hijack' }],
+      }),
+    });
+    assert.equal(badSubSync.status, 403);
+  } finally {
+    if (prevSecret === undefined) delete process.env.ADMIN_SECRET_CODE;
+    else process.env.ADMIN_SECRET_CODE = prevSecret;
+    if (prevPub !== null) fs.writeFileSync(pubFile, prevPub, 'utf8');
+    else if (fs.existsSync(pubFile)) fs.unlinkSync(pubFile);
+    if (prevPriv !== null) fs.writeFileSync(privFile, prevPriv, 'utf8');
+    else if (fs.existsSync(privFile)) fs.unlinkSync(privFile);
+    if (!hadDataDir && fs.existsSync(dataDir) && fs.readdirSync(dataDir).length === 0) {
+      fs.rmdirSync(dataDir);
+    }
+    await srv.close();
+  }
+});
+
