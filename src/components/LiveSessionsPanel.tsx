@@ -101,6 +101,9 @@ interface LiveSessionsPanelProps {
   onDeleteSession?: (sessionId: string) => Promise<void>;
   onUpdateStatus?: (session: LiveSession, nextStatus: 'live' | 'scheduled' | 'ended') => Promise<void>;
   showToast?: (message: string, type?: 'success' | 'error' | 'info') => void;
+  hasMore?: boolean;
+  isLoadingMore?: boolean;
+  onLoadMore?: () => void | Promise<void>;
 }
 
 export const LiveSessionsPanel: React.FC<LiveSessionsPanelProps> = ({
@@ -114,7 +117,10 @@ export const LiveSessionsPanel: React.FC<LiveSessionsPanelProps> = ({
   onSaveSession,
   onDeleteSession,
   onUpdateStatus,
-  showToast
+  showToast,
+  hasMore = false,
+  isLoadingMore = false,
+  onLoadMore
 }) => {
   const notify = useCallback(
     (msg: string, type: 'success' | 'error' | 'info' = 'info') => {
@@ -222,14 +228,12 @@ export const LiveSessionsPanel: React.FC<LiveSessionsPanelProps> = ({
               setLaunchUrls((prev) => ({ ...prev, [session.id]: resolved }));
               return resolved;
             }
-          } else if (encryptedZoomLink) {
-            return null;
           }
         } catch {
-          if (encryptedZoomLink) return null;
+          // Fall through only for legacy unencrypted fallback when offline/serverless unreachable
         }
 
-        if (zoomLink && !encryptedZoomLink) {
+        if (zoomLink) {
           const clientUrls = buildClientZoomUrls(zoomLink, cleanStudentName);
           if (clientUrls?.embedUrl) {
             setLaunchUrls((prev) => ({ ...prev, [session.id]: clientUrls.embedUrl }));
@@ -249,19 +253,7 @@ export const LiveSessionsPanel: React.FC<LiveSessionsPanelProps> = ({
     [studentName]
   );
 
-  useEffect(() => {
-    if (mode !== 'student') return;
-    const activeOnes = studentCourseSessions.filter((s) => s.status !== 'ended');
-    if (activeOnes.length === 0) return;
-
-    activeOnes.forEach((s) => {
-      if (!launchUrls[s.id] && !inFlightRef.current[s.id]) {
-        void resolveOpaqueJoinUrl(s);
-      }
-    });
-  }, [mode, studentCourseSessions, resolveOpaqueJoinUrl, launchUrls]);
-
-  // Refresh opaque tokens every 10 minutes while student stays on Live page
+  // Clear cached opaque join URLs every 10 minutes so expired tokens regenerate cleanly on next Join click
   useEffect(() => {
     if (mode !== 'student') return;
     const interval = setInterval(() => {
@@ -558,6 +550,19 @@ export const LiveSessionsPanel: React.FC<LiveSessionsPanelProps> = ({
                 </div>
               );
             })}
+            {hasMore && onLoadMore && (
+              <div className="pt-2 flex justify-center">
+                <button
+                  type="button"
+                  onClick={onLoadMore}
+                  disabled={isLoadingMore}
+                  className="px-4 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-blue-300 text-xs font-bold transition cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isLoadingMore ? 'animate-spin' : ''}`} />
+                  <span>{isLoadingMore ? 'Loading more sessions...' : 'Load More Sessions'}</span>
+                </button>
+              </div>
+            )}
           </div>
         ) : (
           <div className="text-center py-10 bg-zinc-950/80 rounded-2xl border border-zinc-800 p-6 space-y-2">
@@ -1090,6 +1095,19 @@ export const LiveSessionsPanel: React.FC<LiveSessionsPanelProps> = ({
               </div>
             );
           })}
+          {hasMore && onLoadMore && (
+            <div className="pt-2 flex justify-center">
+              <button
+                type="button"
+                onClick={onLoadMore}
+                disabled={isLoadingMore}
+                className="px-4 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-blue-300 text-xs font-bold transition cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isLoadingMore ? 'animate-spin' : ''}`} />
+                <span>{isLoadingMore ? 'Loading more sessions...' : 'Load More Live Sessions'}</span>
+              </button>
+            </div>
+          )}
         </div>
       ) : (
         liveEnabledCourses.length > 0 && !showCreateForm && (

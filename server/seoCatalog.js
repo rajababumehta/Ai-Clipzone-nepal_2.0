@@ -570,7 +570,7 @@ function mergePublicInstructors(courses, subAdmins) {
   return Array.from(bySlug.values());
 }
 
-async function fetchJsonWithTimeout(url, init = {}, timeoutMs = 1800) {
+async function fetchJsonWithTimeout(url, init = {}, timeoutMs = 2800) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -598,7 +598,7 @@ export async function fetchPublicCatalogSnapshot() {
 
   try {
     const baseUrl = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/${FIREBASE_DATABASE_ID}/documents`;
-    const [configJson, coursesJson, subAdminsJson, siteSettingsJson, paymentQrJson] = await Promise.all([
+    const [configJson, coursesJson, subProfilesJson, subAdminsJson, siteSettingsJson, paymentQrJson] = await Promise.all([
       fetchJsonWithTimeout(`${baseUrl}/system/config`),
       fetchJsonWithTimeout(`${baseUrl}:runQuery`, {
         method: 'POST',
@@ -607,6 +607,22 @@ export async function fetchPublicCatalogSnapshot() {
           structuredQuery: {
             from: [{ collectionId: 'courses' }],
             limit: 100,
+          },
+        }),
+      }),
+      fetchJsonWithTimeout(`${baseUrl}:runQuery`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          structuredQuery: {
+            from: [{ collectionId: 'sub_admin_profiles' }],
+            where: {
+              fieldFilter: {
+                field: { fieldPath: 'status' },
+                op: 'EQUAL',
+                value: { stringValue: 'active' },
+              },
+            },
           },
         }),
       }),
@@ -699,9 +715,18 @@ export async function fetchPublicCatalogSnapshot() {
       courses = courses.filter((c) => !deletedIds.includes(c.id));
     }
 
-    if (Array.isArray(subAdminsJson)) {
+    const effectiveSubRows =
+      Array.isArray(subProfilesJson) && subProfilesJson.some((r) => r?.document?.fields)
+        ? subProfilesJson
+        : Array.isArray(subAdminsJson)
+        ? subAdminsJson
+        : Array.isArray(subProfilesJson)
+        ? subProfilesJson
+        : null;
+
+    if (Array.isArray(effectiveSubRows)) {
       subAdminsFetched = true;
-      for (const row of subAdminsJson) {
+      for (const row of effectiveSubRows) {
         if (!row?.document?.fields) continue;
         const d = fromFirestoreDoc(row.document);
         if (d.status !== 'active' || !d.name) continue;
@@ -728,6 +753,7 @@ export async function fetchPublicCatalogSnapshot() {
     courses,
     instructors,
     subAdmins,
+    subAdminsResolved: subAdminsFetched,
     deletedCourseIds: deletedIds,
     coursesSeeded,
     siteSettings,
@@ -974,6 +1000,7 @@ export async function injectRouteSeoMeta(html, pathname, origin = DEFAULT_PUBLIC
     courses,
     instructors,
     subAdmins,
+    subAdminsResolved,
     deletedCourseIds,
     coursesSeeded,
     siteSettings,
@@ -1597,18 +1624,18 @@ export async function injectRouteSeoMeta(html, pathname, origin = DEFAULT_PUBLIC
   );
   updated = updated.replace(/<div id="root"><\/div>/i, ssrShellHtml);
 
-  const bootstrapScript = liveFetched
-    ? `<script id="hamrolms-bootstrap">window.__HAMROLMS_BOOTSTRAP__=${JSON.stringify({
-        courses,
-        subAdmins,
-        deletedCourseIds,
-        coursesSeeded,
-        siteSettings,
-        paymentQr,
-      })
-        .replace(/</g, '\\u003c')
-        .replace(/<\/script/gi, '<\\/script')};</script>`
-    : '';
+  const bootstrapScript = `<script id="hamrolms-bootstrap">window.__HAMROLMS_BOOTSTRAP__=${JSON.stringify({
+    courses,
+    subAdmins,
+    subAdminsResolved: Boolean(subAdminsResolved),
+    liveFetched: Boolean(liveFetched),
+    deletedCourseIds,
+    coursesSeeded,
+    siteSettings,
+    paymentQr,
+  })
+    .replace(/</g, '\\u003c')
+    .replace(/<\/script/gi, '<\\/script')};</script>`;
 
   const extraHeadParts = [
     `<meta name="keywords" content="${escapeHtmlAttr(keywords)}" />`,

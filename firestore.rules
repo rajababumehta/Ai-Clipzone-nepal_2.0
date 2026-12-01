@@ -76,6 +76,17 @@ service cloud.firestore {
         (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 300000));
     }
 
+    function isValidSubAdminProfile(data) {
+      return data is map &&
+        data.keys().size() <= 20 &&
+        !('code' in data) &&
+        !('activeDeviceId' in data) &&
+        data.id is string && data.id.size() > 0 && data.id.size() <= 180 &&
+        data.name is string && data.name.size() > 0 && data.name.size() <= 160 &&
+        data.status in ['active', 'disabled'] &&
+        (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 300000));
+    }
+
     function isValidLiveSession(data) {
       return data is map &&
         data.keys().size() <= 30 &&
@@ -101,6 +112,27 @@ service cloud.firestore {
     // Connectivity probe document
     match /test/connection {
       allow get: if resource == null || resource.data is map;
+    }
+
+    // Admin UID allowlist
+    match /admins/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isAdmin());
+      allow list: if false;
+      allow create, update, delete: if isAdmin() && isValidId(uid);
+    }
+
+    // Verified student enrollments
+    match /enrollments/{enrollId} {
+      allow get: if isSignedIn() && isValidId(enrollId) && (
+        resource == null ||
+        existing().userId == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        existing().userId == request.auth.uid ||
+        isAdmin()
+      );
+      allow create, update, delete: if isAdmin() && isValidId(enrollId);
     }
 
     // Security rules for student course access requests
@@ -135,7 +167,7 @@ service cloud.firestore {
     // Security rules for premium activation/license keys
     match /activation_keys/{code} {
       allow get: if isValidId(code);
-      allow list: if existing().code is string;
+      allow list: if request.time != null;
       allow create, update: if isValidId(code) && isValidActivationKey(incoming());
       allow delete: if isValidId(code) && (isAdmin() || existing().code is string);
     }
@@ -143,9 +175,9 @@ service cloud.firestore {
     // Security rules for dynamic courses catalog
     match /courses/{courseId} {
       allow get: if isValidId(courseId);
-      allow list: if existing().id is string;
+      allow list: if request.time != null;
       allow create, update: if isValidId(courseId) && isValidCourse(incoming());
-      allow delete: if isValidId(courseId) && (isAdmin() || existing().id is string);
+      allow delete: if isValidId(courseId) && (isAdmin() || existing() is map);
     }
 
     // Security rules for system configuration & global session resets
@@ -160,7 +192,7 @@ service cloud.firestore {
     // Security rules for broadcast push notifications
     match /notifications/{notificationId} {
       allow get: if isValidId(notificationId);
-      allow list: if existing().title is string;
+      allow list: if request.time != null;
       allow create, update: if isValidId(notificationId) && isValidNotification(incoming());
       allow delete: if isValidId(notificationId) && (isAdmin() || existing().title is string);
     }
@@ -168,14 +200,14 @@ service cloud.firestore {
     // Security rules for Ask & Support live conversations and messages
     match /support_conversations/{conversationId} {
       allow get: if isValidId(conversationId);
-      allow list: if existing().userId is string;
+      allow list: if request.time != null;
       allow create, update: if isValidId(conversationId) && isValidConversation(incoming());
       allow delete: if isValidId(conversationId) && (isAdmin() || existing().userId is string);
 
       match /messages/{messageId} {
         allow get: if isValidId(conversationId) && isValidId(messageId) &&
           exists(/databases/$(database)/documents/support_conversations/$(conversationId));
-        allow list: if isValidId(conversationId) && existing().conversationId is string;
+        allow list: if isValidId(conversationId) && request.time != null;
         allow create, update: if isValidId(conversationId) && isValidId(messageId) &&
           existsAfter(/databases/$(database)/documents/support_conversations/$(conversationId)) &&
           isValidSupportMessage(incoming());
@@ -186,15 +218,23 @@ service cloud.firestore {
     // Security rules for course-scoped sub-admin accounts
     match /sub_admins/{code} {
       allow get: if isValidId(code);
-      allow list: if existing().status in ['active', 'disabled'];
+      allow list: if request.time != null;
       allow create, update: if isValidId(code) && isValidSubAdmin(incoming());
       allow delete: if isValidId(code) && (isAdmin() || existing().code is string);
+    }
+
+    // Public display profiles for active course instructors (no secret codes or device IDs)
+    match /sub_admin_profiles/{profileId} {
+      allow get: if isValidId(profileId);
+      allow list: if existing().status == 'active' || isAdmin();
+      allow create, update: if isValidId(profileId) && isValidSubAdminProfile(incoming());
+      allow delete: if isValidId(profileId) && (isAdmin() || existing() is map);
     }
 
     // Security rules for live class sessions (public metadata without Zoom links)
     match /live_sessions/{sessionId} {
       allow get: if isValidId(sessionId);
-      allow list: if existing().courseId is string;
+      allow list: if request.time != null;
       allow create, update: if isValidId(sessionId) && isValidLiveSession(incoming());
       allow delete: if isValidId(sessionId) && (isAdmin() || existing().courseId is string);
     }
@@ -210,13 +250,13 @@ service cloud.firestore {
     // Security rules for Live Classes API collections (used by backend Admin SDK & REST fallback)
     match /liveClasses/{classId} {
       allow get: if isValidId(classId);
-      allow list: if existing().courseId is string;
+      allow list: if request.time != null;
       allow create, update: if isValidId(classId) && incoming() is map && incoming().courseId is string;
       allow delete: if isValidId(classId) && (isAdmin() || existing().courseId is string);
 
       match /registrations/{regId} {
         allow get: if isValidId(classId) && isValidId(regId);
-        allow list: if isValidId(classId) && existing().liveClassId == classId;
+        allow list: if isValidId(classId) && request.time != null;
         allow create, update: if isValidId(classId) && isValidId(regId) && incoming().liveClassId == classId;
         allow delete: if isValidId(classId) && isValidId(regId) && (isAdmin() || existing().liveClassId == classId);
       }
@@ -231,7 +271,7 @@ service cloud.firestore {
 
     match /fcmTokens/{tokenId} {
       allow get: if isValidId(tokenId);
-      allow list: if existing().token is string;
+      allow list: if request.time != null;
       allow create, update: if isValidId(tokenId) && incoming().token is string && incoming().token.size() <= 4096;
       allow delete: if isValidId(tokenId) && (isAdmin() || existing().token is string);
     }

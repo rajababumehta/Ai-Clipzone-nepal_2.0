@@ -142,51 +142,59 @@ async function fetchRestActiveSubAdminsSafe(
   baseUrl: string,
   signal: AbortSignal
 ): Promise<any[] | null> {
-  try {
-    const res = await fetch(`${baseUrl}:runQuery`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal,
-      cache: 'no-store',
-      body: JSON.stringify({
-        structuredQuery: {
-          from: [{ collectionId: 'sub_admin_profiles' }],
-          where: {
-            fieldFilter: {
-              field: { fieldPath: 'status' },
-              op: 'EQUAL',
-              value: { stringValue: 'active' },
+  const queryActive = async (collectionId: string): Promise<any[] | null> => {
+    try {
+      const res = await fetch(`${baseUrl}:runQuery`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal,
+        cache: 'no-store',
+        body: JSON.stringify({
+          structuredQuery: {
+            from: [{ collectionId }],
+            where: {
+              fieldFilter: {
+                field: { fieldPath: 'status' },
+                op: 'EQUAL',
+                value: { stringValue: 'active' },
+              },
             },
           },
-        },
-      }),
-    });
-    if (!res.ok) return null;
-    const rows = await res.json();
-    if (!Array.isArray(rows)) return null;
-    const subs: any[] = [];
-    for (const row of rows) {
-      if (!row?.document?.fields) continue;
-      const d = decodeFirestoreDocItem(row.document);
-      if (d.status !== 'active' || !d.name) continue;
-      // Public-safe fields only (never expose secret `code` or `activeDeviceId` from public bootstrap)
-      subs.push({
-        id: d.id,
-        publicProfileId: d.id,
-        name: String(d.name),
-        courseId: String(d.courseId || ''),
-        courseTitle: String(d.courseTitle || ''),
-        courseIds: Array.isArray(d.courseIds) ? d.courseIds.map(String).filter(Boolean) : [],
-        courseTitles: Array.isArray(d.courseTitles) ? d.courseTitles.map(String).filter(Boolean) : [],
-        avatarUrl: d.avatarUrl ? String(d.avatarUrl) : undefined,
-        activeUid: d.activeUid ? String(d.activeUid) : undefined,
-        status: 'active',
+        }),
       });
+      if (!res.ok) return null;
+      const rows = await res.json();
+      if (!Array.isArray(rows)) return null;
+      const subs: any[] = [];
+      for (const row of rows) {
+        if (!row?.document?.fields) continue;
+        const d = decodeFirestoreDocItem(row.document);
+        if (d.status !== 'active' || !d.name) continue;
+        // Public-safe fields only (never expose secret `code` or `activeDeviceId` from public bootstrap)
+        subs.push({
+          id: d.id,
+          publicProfileId: d.publicProfileId ? String(d.publicProfileId) : d.id,
+          name: String(d.name),
+          courseId: String(d.courseId || ''),
+          courseTitle: String(d.courseTitle || ''),
+          courseIds: Array.isArray(d.courseIds) ? d.courseIds.map(String).filter(Boolean) : [],
+          courseTitles: Array.isArray(d.courseTitles) ? d.courseTitles.map(String).filter(Boolean) : [],
+          avatarUrl: d.avatarUrl ? String(d.avatarUrl) : undefined,
+          activeUid: d.activeUid ? String(d.activeUid) : undefined,
+          status: 'active',
+        });
+      }
+      return subs;
+    } catch {
+      return null;
     }
-    return subs;
-  } catch {
-    return null;
-  }
+  };
+
+  const profiles = await queryActive('sub_admin_profiles');
+  if (profiles && profiles.length > 0) return profiles;
+  const fallback = await queryActive('sub_admins');
+  if (fallback !== null) return fallback;
+  return profiles;
 }
 
 export async function fetchCoursesViaRest(timeoutMs = 3500): Promise<any[] | null> {

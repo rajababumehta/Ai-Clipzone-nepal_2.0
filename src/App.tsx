@@ -98,7 +98,7 @@ import { getDirectPdfViewerUrl, getDirectPdfDownloadUrl } from './pdfUtils';
 import { compressImageFile, estimateJsonByteSize } from './utils/chatMedia';
 import { usePWAInstall } from './hooks/usePWAInstall';
 import { PwaDownloadAdModal } from './components/PwaDownloadAdModal';
-import { getSubAdminCourseIds, getSubAdminCourseTitles, subAdminHasCourse } from './utils/subAdminCourses';
+import { deriveSubAdminProfileId, getSubAdminCourseIds, getSubAdminCourseTitles, subAdminHasCourse } from './utils/subAdminCourses';
 
 const courseGridContainerVariants: Variants = {
   hidden: { opacity: 0 },
@@ -176,6 +176,8 @@ function handleFirestoreError(error: unknown, operationType: OperationType, path
 interface SsrBootstrapPayload {
   courses?: Course[];
   subAdmins?: SubAdminAccount[];
+  subAdminsResolved?: boolean;
+  liveFetched?: boolean;
   deletedCourseIds?: string[];
   coursesSeeded?: boolean;
   siteSettings?: Partial<SiteSettingsConfig> | null;
@@ -305,7 +307,7 @@ function getInitialCoursesSnapshot(): { courses: Course[]; hasCatalog: boolean }
   } catch {}
 
   const boot = getSsrBootstrap();
-  if (boot && Array.isArray(boot.courses)) {
+  if (boot && boot.liveFetched !== false && Array.isArray(boot.courses)) {
     const hydrated = boot.courses
       .filter((c: any) => c && c.id && !deletedIds.includes(c.id))
       .map((c: any, index: number) => {
@@ -530,7 +532,7 @@ export default function App() {
   });
   const [activeSubAdmins, setActiveSubAdmins] = useState<SubAdminAccount[]>(() => {
     const boot = getSsrBootstrap();
-    if (Array.isArray(boot?.subAdmins)) {
+    if (boot?.subAdminsResolved === true && Array.isArray(boot?.subAdmins)) {
       const sanitized = toPublicSubAdmins(boot.subAdmins);
       try {
         localStorage.setItem('clipzone_public_sub_admins_cache', JSON.stringify(sanitized));
@@ -547,7 +549,7 @@ export default function App() {
   });
   const [isSubAdminsResolved, setIsSubAdminsResolved] = useState<boolean>(() => {
     const boot = getSsrBootstrap();
-    if (Array.isArray(boot?.subAdmins)) return true;
+    if (boot?.subAdminsResolved === true && Array.isArray(boot?.subAdmins)) return true;
     try {
       const pubSaved = localStorage.getItem('clipzone_public_sub_admins_cache');
       if (pubSaved && toPublicSubAdmins(JSON.parse(pubSaved)).length > 0) return true;
@@ -1665,6 +1667,20 @@ export default function App() {
         lastLoginAt: updatedSub.lastLoginAt,
         activeDeviceId: deviceId
       }, { merge: true });
+      const profileId = subAccount.publicProfileId || deriveSubAdminProfileId(subAccount.code);
+      if (profileId) {
+        setDoc(doc(db, 'sub_admin_profiles', profileId), {
+          id: profileId,
+          name: String(subAccount.name || 'Instructor'),
+          courseId: String(subAccount.courseId || ''),
+          courseTitle: String(subAccount.courseTitle || ''),
+          courseIds: Array.isArray(subAccount.courseIds) ? subAccount.courseIds : [],
+          courseTitles: Array.isArray(subAccount.courseTitles) ? subAccount.courseTitles : [],
+          ...(subAccount.avatarUrl ? { avatarUrl: String(subAccount.avatarUrl) } : {}),
+          status: subAccount.status || 'active',
+          updatedAt: Date.now(),
+        }, { merge: true }).catch(() => {});
+      }
     } catch (err) {
       console.warn('Error updating sub-admin login session:', err);
     }
@@ -3517,6 +3533,20 @@ export default function App() {
 
     try {
       await setDoc(doc(db, 'sub_admins', finalCode), newSubAdmin);
+      const profileId = deriveSubAdminProfileId(finalCode);
+      if (profileId) {
+        setDoc(doc(db, 'sub_admin_profiles', profileId), {
+          id: profileId,
+          name: cleanName,
+          courseId: primaryCourse.id,
+          courseTitle: primaryCourse.title,
+          courseIds: assignedCourseIds,
+          courseTitles: assignedCourseTitles,
+          ...(cleanAvatarUrl ? { avatarUrl: cleanAvatarUrl } : {}),
+          status: 'active',
+          updatedAt: Date.now(),
+        }, { merge: true }).catch(() => {});
+      }
       if (cleanAvatarUrl) {
         const subNow = Date.now();
         const safeSubAvatar = cleanAvatarUrl.length <= 200000 ? cleanAvatarUrl : '';
@@ -3570,6 +3600,20 @@ export default function App() {
         avatarUrl: cleanAvatar,
         updatedAt: now,
       });
+      const profileId = subAdmin.publicProfileId || deriveSubAdminProfileId(subAdmin.code);
+      if (profileId) {
+        setDoc(doc(db, 'sub_admin_profiles', profileId), {
+          id: profileId,
+          name: subAdmin.name,
+          courseId: subAdmin.courseId || '',
+          courseTitle: subAdmin.courseTitle || '',
+          courseIds: Array.isArray(subAdmin.courseIds) ? subAdmin.courseIds : [],
+          courseTitles: Array.isArray(subAdmin.courseTitles) ? subAdmin.courseTitles : [],
+          avatarUrl: cleanAvatar,
+          status: subAdmin.status || 'active',
+          updatedAt: now,
+        }, { merge: true }).catch(() => {});
+      }
       const mainConvRef = doc(db, 'support_conversations', `subadmin_main__${subAdmin.code}`);
       updateDoc(mainConvRef, {
         subAdminName: subAdmin.name,
@@ -3631,6 +3675,19 @@ export default function App() {
         status: nextStatus,
         updatedAt: Date.now(),
       });
+      const profileId = subAdmin.publicProfileId || deriveSubAdminProfileId(subAdmin.code);
+      if (profileId) {
+        setDoc(doc(db, 'sub_admin_profiles', profileId), {
+          id: profileId,
+          name: subAdmin.name,
+          courseId: subAdmin.courseId || '',
+          courseTitle: subAdmin.courseTitle || '',
+          courseIds: Array.isArray(subAdmin.courseIds) ? subAdmin.courseIds : [],
+          courseTitles: Array.isArray(subAdmin.courseTitles) ? subAdmin.courseTitles : [],
+          status: nextStatus,
+          updatedAt: Date.now(),
+        }, { merge: true }).catch(() => {});
+      }
       setSubAdminList(prev => {
         const updated = prev.map(s => s.code === subAdmin.code ? { ...s, status: nextStatus, updatedAt: Date.now() } : s);
         localStorage.setItem('clipzone_sub_admins_cache', JSON.stringify(updated));
@@ -3675,6 +3732,19 @@ export default function App() {
         courseTitles: nextCourseTitles,
         updatedAt: now,
       });
+      const profileId = subAdmin.publicProfileId || deriveSubAdminProfileId(subAdmin.code);
+      if (profileId) {
+        setDoc(doc(db, 'sub_admin_profiles', profileId), {
+          id: profileId,
+          name: subAdmin.name,
+          courseId: primaryCourse.id,
+          courseTitle: primaryCourse.title,
+          courseIds: nextCourseIds,
+          courseTitles: nextCourseTitles,
+          status: subAdmin.status || 'active',
+          updatedAt: now,
+        }, { merge: true }).catch(() => {});
+      }
       setSubAdminList(prev => {
         const updated = prev.map(s =>
           s.code === subAdmin.code
@@ -3710,6 +3780,10 @@ export default function App() {
     }
     try {
       await deleteDoc(doc(db, 'sub_admins', code));
+      const profileId = deriveSubAdminProfileId(code);
+      if (profileId) {
+        deleteDoc(doc(db, 'sub_admin_profiles', profileId)).catch(() => {});
+      }
       setSubAdminList(prev => {
         const updated = prev.filter(s => s.code !== code);
         localStorage.setItem('clipzone_sub_admins_cache', JSON.stringify(updated));
