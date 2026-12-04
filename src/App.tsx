@@ -642,7 +642,11 @@ export default function App() {
   const [activeSubAdmins, setActiveSubAdmins] = useState<SubAdminAccount[]>(() => {
     const builtIn = toPublicSubAdmins(BUILTIN_SUB_ADMIN_INSTRUCTORS);
     const boot = getSsrBootstrap();
-    if (boot?.subAdminsResolved === true && Array.isArray(boot?.subAdmins) && boot.subAdmins.length > 0) {
+    if (
+      boot?.subAdminsResolved === true &&
+      Array.isArray(boot?.subAdmins) &&
+      (boot.liveFetched === true || boot.subAdmins.length > 0)
+    ) {
       const sanitized = toPublicSubAdmins([...builtIn, ...boot.subAdmins]);
       try {
         localStorage.setItem('clipzone_public_sub_admins_cache', JSON.stringify(sanitized));
@@ -661,14 +665,17 @@ export default function App() {
         if (parsed.length > 0) return parsed;
       }
     } catch {}
-    if (boot?.subAdminsResolved === true && Array.isArray(boot?.subAdmins)) {
-      return toPublicSubAdmins([...builtIn, ...boot.subAdmins]);
-    }
     return builtIn;
   });
   const [isSubAdminsResolved, setIsSubAdminsResolved] = useState<boolean>(() => {
     const boot = getSsrBootstrap();
-    if (boot?.subAdminsResolved === true && Array.isArray(boot?.subAdmins)) return true;
+    if (
+      boot?.subAdminsResolved === true &&
+      Array.isArray(boot?.subAdmins) &&
+      (boot.liveFetched === true || boot.subAdmins.length > 0)
+    ) {
+      return true;
+    }
     if (BUILTIN_SUB_ADMIN_INSTRUCTORS.length > 0 || isFirestoreQuotaCooldownActive()) return true;
     try {
       const pubSaved = localStorage.getItem('clipzone_public_sub_admins_cache');
@@ -1114,6 +1121,14 @@ export default function App() {
   const [formLearnText, setFormLearnText] = useState(''); // newline-separated
   const [formVideos, setFormVideos] = useState<{ title: string; duration: string; videoUrl: string; chapterTitle?: string }[]>([]);
   const [formPdfs, setFormPdfs] = useState<CoursePdf[]>([]);
+  // Mandatory Course Sub-Admin (= Course Instructor) assignment/creation state in Course Form Modal
+  const [courseSubAdminMode, setCourseSubAdminMode] = useState<'existing' | 'new'>('new');
+  const [courseSelectedSubAdminCode, setCourseSelectedSubAdminCode] = useState('');
+  const [courseNewSubAdminName, setCourseNewSubAdminName] = useState('');
+  const [courseNewSubAdminCode, setCourseNewSubAdminCode] = useState('');
+  const [courseNewSubAdminAvatar, setCourseNewSubAdminAvatar] = useState('');
+  const [isUploadingCourseSubAvatar, setIsUploadingCourseSubAvatar] = useState(false);
+  const courseSubAvatarInputRef = useRef<HTMLInputElement>(null);
   const [selectedPdfForView, setSelectedPdfForView] = useState<{
     title: string;
     pdfUrl: string;
@@ -1260,24 +1275,30 @@ export default function App() {
       return null;
     };
 
-    const applyPublicSubAdminsUpdate = (rawSubs: any[]) => {
+    const applyPublicSubAdminsUpdate = (rawSubs: any[], resolved = true) => {
       const publicSubs = toPublicSubAdmins([...BUILTIN_SUB_ADMIN_INSTRUCTORS, ...rawSubs]);
-      try {
-        localStorage.setItem('clipzone_public_sub_admins_cache', JSON.stringify(publicSubs));
-      } catch {}
-      setActiveSubAdmins((prev) => {
-        const prevById = new Map(prev.map((p) => [p.id, p]));
-        const merged = publicSubs.map((sub) => {
-          const existing = prevById.get(sub.id);
-          return {
-            ...sub,
-            code: existing?.code || sub.code || '',
-            createdAt: existing?.createdAt || sub.createdAt || 0,
-          } as SubAdminAccount;
+      if (resolved || publicSubs.length > 0) {
+        try {
+          localStorage.setItem('clipzone_public_sub_admins_cache', JSON.stringify(publicSubs));
+        } catch {}
+      }
+      if (publicSubs.length > 0 || resolved) {
+        setActiveSubAdmins((prev) => {
+          const prevById = new Map(prev.map((p) => [p.id, p]));
+          const merged = publicSubs.map((sub) => {
+            const existing = prevById.get(sub.id);
+            return {
+              ...sub,
+              code: existing?.code || sub.code || '',
+              createdAt: existing?.createdAt || sub.createdAt || 0,
+            } as SubAdminAccount;
+          });
+          return JSON.stringify(prev) === JSON.stringify(merged) ? prev : merged;
         });
-        return JSON.stringify(prev) === JSON.stringify(merged) ? prev : merged;
-      });
-      setIsSubAdminsResolved(true);
+      }
+      if (resolved) {
+        setIsSubAdminsResolved(true);
+      }
     };
 
     const applyServerCatalogFallback = (snap: Awaited<ReturnType<typeof fetchServerPublicCatalog>>, deletedIdsList: string[]): boolean => {
@@ -1306,7 +1327,10 @@ export default function App() {
         setLiveSessions((prev) => (JSON.stringify(prev) === JSON.stringify(snap.liveSessions) ? prev : (snap.liveSessions as LiveSession[])));
       }
       if (Array.isArray(snap.subAdmins)) {
-        applyPublicSubAdminsUpdate(snap.subAdmins);
+        const hasResolvedSubs = Boolean(
+          snap.subAdminsResolved || snap.liveFetched || snap.subAdmins.length > 0
+        );
+        applyPublicSubAdminsUpdate(snap.subAdmins, hasResolvedSubs);
       }
       if (Array.isArray(snap.courses)) {
         const hiddenIds = Array.isArray(snap.hiddenCourseIds) ? snap.hiddenCourseIds : [];
@@ -1386,7 +1410,7 @@ export default function App() {
           }
         });
 
-        const core = await consumeEarlyCoreBootstrap(2200);
+        const core = await consumeEarlyCoreBootstrap(5000);
 
         if (core.config) {
           if (Array.isArray(core.config.deletedCourseIds)) {
@@ -1399,7 +1423,10 @@ export default function App() {
         }
 
         if (Array.isArray(core.subAdmins)) {
-          applyPublicSubAdminsUpdate(core.subAdmins);
+          const coreSubsResolved = Boolean(
+            core.subAdminsResolved || core.liveFetched || core.subAdmins.length > 0
+          );
+          applyPublicSubAdminsUpdate(core.subAdmins, coreSubsResolved);
         }
 
         if (Array.isArray(core.courses)) {
@@ -1534,7 +1561,12 @@ export default function App() {
         }
       }
       setCoursesLoadError(null);
-      setIsSubAdminsResolved(true);
+      if (
+        isFirestoreQuotaCooldownActive() ||
+        (srvSnap && (srvSnap.subAdminsResolved || srvSnap.liveFetched || (Array.isArray(srvSnap.subAdmins) && srvSnap.subAdmins.length > 0)))
+      ) {
+        setIsSubAdminsResolved(true);
+      }
       setIsCoursesLoading(false);
     }
   }, [processCourseSnapshotDocs, sanitizeCourseRecord, isAdminActivated, currentUser?.email, showToast]);
@@ -3910,12 +3942,83 @@ export default function App() {
     }
   };
 
+  // Helper: sync course.instructorName & course.instructorSlug onto courses whenever Sub-Admin instructors change
+  const syncCourseInstructorsForSubAdminUpdate = useCallback(
+    (
+      nextSubAdmins: SubAdminAccount[],
+      baseCourses: Course[],
+      affectedCourseIds?: string[]
+    ) => {
+      const activeSubs = nextSubAdmins.filter((s) => s.status === 'active' && s.name?.trim());
+      const now = Date.now();
+      let changed = false;
+      const changedCourses: Course[] = [];
+
+      const nextCourses = baseCourses.map((course) => {
+        const shouldCheck = !affectedCourseIds || affectedCourseIds.includes(course.id);
+        if (!shouldCheck) return course;
+        const owner = activeSubs.find((s) => subAdminHasCourse(s, course.id, course.title, baseCourses));
+        if (owner) {
+          const cleanOwnerName = owner.name.trim();
+          const cleanOwnerSlug = slugifyText(cleanOwnerName);
+          if (course.instructorName !== cleanOwnerName || course.instructorSlug !== cleanOwnerSlug) {
+            changed = true;
+            const updated: Course = {
+              ...course,
+              instructorName: cleanOwnerName,
+              instructorSlug: cleanOwnerSlug,
+              updatedAt: now,
+            };
+            changedCourses.push(updated);
+            return updated;
+          }
+        } else if (affectedCourseIds && affectedCourseIds.includes(course.id) && course.instructorName) {
+          changed = true;
+          const updated: Course = {
+            ...course,
+            instructorName: undefined,
+            instructorSlug: undefined,
+            updatedAt: now,
+          };
+          changedCourses.push(updated);
+          return updated;
+        }
+        return course;
+      });
+
+      if (!changed) return;
+      setCourses(nextCourses);
+      try {
+        localStorage.setItem('clipzone_dynamic_courses', JSON.stringify(nextCourses));
+        localStorage.setItem('clipzone_courses_initialized', 'true');
+      } catch {}
+      clearCachedRestBootstrap();
+      void syncLocalCatalogToServer({ courses: nextCourses, coursesSeeded: true });
+
+      if (!isFirestoreQuotaCooldownActive()) {
+        changedCourses.forEach((c) => {
+          setDoc(
+            doc(db, 'courses', c.id),
+            cleanUndefined({
+              instructorName: c.instructorName ?? null,
+              instructorSlug: c.instructorSlug ?? null,
+              updatedAt: now,
+            }),
+            { merge: true }
+          ).catch(() => {});
+        });
+      }
+    },
+    [syncLocalCatalogToServer]
+  );
+
   // MAIN ADMIN ONLY: SUB-ADMIN CRUD HANDLERS
   const handleCreateSubAdmin = async (
     name: string,
     courseIdsInput: string | string[],
     customCode?: string,
-    avatarUrl?: string
+    avatarUrl?: string,
+    extraCourses: Course[] = []
   ): Promise<SubAdminAccount | null> => {
     if (!isMainAdmin) {
       showToast('Only Main Admin can create Sub-Admin codes.', 'error');
@@ -3926,8 +4029,12 @@ export default function App() {
     const requestedIds = Array.from(
       new Set((Array.isArray(courseIdsInput) ? courseIdsInput : [courseIdsInput]).map((id) => String(id || '').trim()).filter(Boolean))
     );
+    const mergedCoursesPool = [
+      ...extraCourses,
+      ...courses.filter((c) => !extraCourses.some((ec) => ec.id === c.id)),
+    ];
     const targetCourses = requestedIds
-      .map((id) => courses.find((c) => c.id === id))
+      .map((id) => mergedCoursesPool.find((c) => c.id === id))
       .filter((c): c is Course => Boolean(c));
 
     if (!cleanName || targetCourses.length === 0) {
@@ -3993,6 +4100,7 @@ export default function App() {
     // Optimistically save to state, localStorage, and website server first so it works even on Firebase quota exhaustion
     const updatedList = [newSubAdmin, ...subAdminList.filter(s => s.code !== finalCode)];
     syncSubAdminStateAndCaches(updatedList, true);
+    syncCourseInstructorsForSubAdminUpdate(updatedList, mergedCoursesPool, assignedCourseIds);
 
     if (!isFirestoreQuotaCooldownActive()) {
       try {
@@ -4140,6 +4248,7 @@ export default function App() {
       s.code === subAdmin.code ? { ...s, status: nextStatus, updatedAt: now } : s
     );
     syncSubAdminStateAndCaches(updatedList, true);
+    syncCourseInstructorsForSubAdminUpdate(updatedList, courses, getSubAdminCourseIds(subAdmin));
 
     if (!isFirestoreQuotaCooldownActive()) {
       try {
@@ -4174,7 +4283,11 @@ export default function App() {
     );
   };
 
-  const handleUpdateSubAdminCourse = async (subAdmin: SubAdminAccount, newCourseIdsInput: string | string[]) => {
+  const handleUpdateSubAdminCourse = async (
+    subAdmin: SubAdminAccount,
+    newCourseIdsInput: string | string[],
+    extraCourses: Course[] = []
+  ) => {
     if (!isMainAdmin) {
       showToast('Only Main Admin can change assigned courses.', 'error');
       return;
@@ -4182,13 +4295,18 @@ export default function App() {
     const requestedIds = Array.from(
       new Set((Array.isArray(newCourseIdsInput) ? newCourseIdsInput : [newCourseIdsInput]).map((id) => String(id || '').trim()).filter(Boolean))
     );
+    const mergedCoursesPool = [
+      ...extraCourses,
+      ...courses.filter((c) => !extraCourses.some((ec) => ec.id === c.id)),
+    ];
     const targetCourses = requestedIds
-      .map((id) => courses.find((c) => c.id === id))
+      .map((id) => mergedCoursesPool.find((c) => c.id === id))
       .filter((c): c is Course => Boolean(c));
     if (targetCourses.length === 0) {
       showToast('Please select at least one valid course.', 'error');
       return;
     }
+    const prevCourseIds = getSubAdminCourseIds(subAdmin);
     const primaryCourse = targetCourses[0];
     const nextCourseIds = targetCourses.map((c) => c.id);
     const nextCourseTitles = targetCourses.map((c) => c.title);
@@ -4207,6 +4325,8 @@ export default function App() {
         : s
     );
     syncSubAdminStateAndCaches(updatedList, true);
+    const affectedIds = Array.from(new Set([...prevCourseIds, ...nextCourseIds]));
+    syncCourseInstructorsForSubAdminUpdate(updatedList, mergedCoursesPool, affectedIds);
 
     if (!isFirestoreQuotaCooldownActive()) {
       try {
@@ -4249,8 +4369,13 @@ export default function App() {
       showToast('Only Main Admin can delete a Sub-Admin.', 'error');
       return;
     }
+    const deletedSub = subAdminList.find(s => s.code === code);
+    const affectedIds = deletedSub ? getSubAdminCourseIds(deletedSub) : undefined;
     const updatedList = subAdminList.filter(s => s.code !== code);
     syncSubAdminStateAndCaches(updatedList, true);
+    if (affectedIds && affectedIds.length > 0) {
+      syncCourseInstructorsForSubAdminUpdate(updatedList, courses, affectedIds);
+    }
 
     if (!isFirestoreQuotaCooldownActive()) {
       try {
@@ -6187,6 +6312,16 @@ export default function App() {
     setFormLearnText(course.learn.join('\n'));
     setFormVideos(course.videos || []);
     setFormPdfs(course.pdfs && Array.isArray(course.pdfs) ? [...course.pdfs] : []);
+
+    const activeSubs = subAdminList.filter((s) => s.status === 'active');
+    const currentOwner = activeSubs.find((s) => subAdminHasCourse(s, course.id, course.title, courses));
+    setCourseSubAdminMode(currentOwner || activeSubs.length > 0 ? 'existing' : 'new');
+    setCourseSelectedSubAdminCode(currentOwner?.code || '');
+    setCourseNewSubAdminName('');
+    setCourseNewSubAdminCode('');
+    setCourseNewSubAdminAvatar('');
+    setIsUploadingCourseSubAvatar(false);
+
     setShowCourseFormModal(true);
   };
 
@@ -6213,7 +6348,33 @@ export default function App() {
     setFormLearnText('');
     setFormVideos([]);
     setFormPdfs([]);
+
+    const activeSubs = subAdminList.filter((s) => s.status === 'active');
+    setCourseSubAdminMode(activeSubs.length > 0 ? 'existing' : 'new');
+    setCourseSelectedSubAdminCode('');
+    setCourseNewSubAdminName('');
+    setCourseNewSubAdminCode('');
+    setCourseNewSubAdminAvatar('');
+    setIsUploadingCourseSubAvatar(false);
+
     setShowCourseFormModal(true);
+  };
+
+  // Direct Course Sub-Admin (= Instructor) Avatar Upload Handler
+  const handleCourseSubAvatarFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setIsUploadingCourseSubAvatar(true);
+    try {
+      const compressed = await compressImageFile(file, 400, 0.85);
+      setCourseNewSubAdminAvatar(compressed.url);
+      showToast('Instructor photo loaded!', 'success');
+    } catch (err: any) {
+      showToast(err?.message || 'Failed to process instructor photo.', 'error');
+    } finally {
+      setIsUploadingCourseSubAvatar(false);
+      e.target.value = '';
+    }
   };
 
   // Direct Course Thumbnail Upload Handler (compresses to fit safely inside Firestore)
@@ -6283,6 +6444,69 @@ export default function App() {
       return;
     }
 
+    // Mandatory Sub-Admin (= Course Instructor) validation when Main Admin creates a course
+    let assignedExistingSubAdmin: SubAdminAccount | null = null;
+    let newSubNameClean = '';
+    let newSubCodePrepared = '';
+    const wantsNewSubAdmin =
+      isMainAdmin &&
+      courseSubAdminMode === 'new' &&
+      (!editingCourse || courseNewSubAdminName.trim().length > 0);
+    const wantsExistingSubAdmin =
+      isMainAdmin &&
+      courseSubAdminMode === 'existing' &&
+      (!editingCourse || Boolean(courseSelectedSubAdminCode));
+
+    if (!editingCourse && isMainAdmin && !wantsNewSubAdmin && !wantsExistingSubAdmin) {
+      showToast('Sub-Admin is required as Course Instructor. Please select or create a Sub-Admin.', 'error');
+      return;
+    }
+
+    if (wantsExistingSubAdmin) {
+      const matched = subAdminList.find(
+        (s) => s.code === courseSelectedSubAdminCode && s.status === 'active'
+      );
+      if (!matched) {
+        showToast('Please select an active Sub-Admin to be the Course Instructor.', 'error');
+        return;
+      }
+      assignedExistingSubAdmin = matched;
+    } else if (wantsNewSubAdmin) {
+      newSubNameClean = courseNewSubAdminName.trim();
+      if (!newSubNameClean) {
+        showToast('Please enter the Sub-Admin / Course Instructor name.', 'error');
+        return;
+      }
+      newSubCodePrepared = courseNewSubAdminCode
+        .trim()
+        .toUpperCase()
+        .replace(/[^A-Z0-9-]/g, '');
+      if (!newSubCodePrepared) {
+        const rand = Math.random().toString(36).substring(2, 8).toUpperCase();
+        newSubCodePrepared = `SUB-${rand}`;
+      }
+      if (await verifyAdminSecret(newSubCodePrepared)) {
+        showToast('Sub-Admin code conflicts with the Main Admin code. Please use another code.', 'error');
+        return;
+      }
+      if (subAdminList.some((s) => s.code === newSubCodePrepared)) {
+        showToast(`Sub-Admin code "${newSubCodePrepared}" is already in use. Please choose another code.`, 'error');
+        return;
+      }
+      if (!isFirestoreQuotaCooldownActive()) {
+        try {
+          const [existingSubSnap, existingKeySnap] = await Promise.all([
+            getDoc(doc(db, 'sub_admins', newSubCodePrepared)).catch(() => null),
+            getDoc(doc(db, 'activation_keys', newSubCodePrepared)).catch(() => null),
+          ]);
+          if (existingSubSnap?.exists() || existingKeySnap?.exists()) {
+            showToast(`Code "${newSubCodePrepared}" already exists. Please use a different code.`, 'error');
+            return;
+          }
+        } catch {}
+      }
+    }
+
     // Ensure finalId is never empty, and handle non-latin characters elegantly
     let finalId = editingCourse ? editingCourse.id : formId.trim();
     if (!finalId) {
@@ -6301,6 +6525,15 @@ export default function App() {
 
     const currentOrder = editingCourse && typeof editingCourse.order === 'number' ? editingCourse.order : courses.length;
 
+    const resolvedInstructorName = assignedExistingSubAdmin
+      ? assignedExistingSubAdmin.name.trim()
+      : newSubNameClean
+      ? newSubNameClean
+      : editingCourse?.instructorName;
+    const resolvedInstructorSlug = resolvedInstructorName
+      ? slugifyText(resolvedInstructorName)
+      : editingCourse?.instructorSlug;
+
     const updatedCourse: Course = {
       ...(editingCourse || {}),
       id: finalId,
@@ -6317,10 +6550,13 @@ export default function App() {
       includeLive: isMainAdmin ? formIncludeLive : Boolean(editingCourse?.includeLive),
       includeCertificate: isMainAdmin ? formIncludeCertificate : (editingCourse?.includeCertificate ?? true),
       isHidden: isMainAdmin ? formIsHidden : Boolean(editingCourse?.isHidden),
+      instructorName: resolvedInstructorName,
+      instructorSlug: resolvedInstructorSlug,
       language: 'English',
       order: currentOrder,
       videos: formVideos,
-      pdfs: formPdfs
+      pdfs: formPdfs,
+      updatedAt: Date.now(),
     };
 
     const cleanedCourse = cleanUndefined(updatedCourse);
@@ -6337,43 +6573,74 @@ export default function App() {
     clearCachedRestBootstrap();
     void syncLocalCatalogToServer({ courses: updatedCoursesList, coursesSeeded: true });
 
-    if (isFirestoreQuotaCooldownActive()) {
-      showToast(
-        editingCourse ? 'Course updated on website server!' : 'New course saved on website server!',
-        'success'
-      );
-      setShowCourseFormModal(false);
-      setEditingCourse(null);
-      return;
+    let firestoreSavedOk = isFirestoreQuotaCooldownActive();
+    if (!isFirestoreQuotaCooldownActive()) {
+      try {
+        await setDoc(doc(db, 'courses', finalId), cleanedCourse);
+        firestoreSavedOk = true;
+        try {
+          await setDoc(doc(db, 'system', 'config'), { courses_seeded: true }, { merge: true });
+        } catch (e) {
+          console.warn('Config set error:', e);
+        }
+      } catch (err) {
+        if (isFirestoreQuotaError(err)) {
+          markFirestoreQuotaExceeded();
+          firestoreSavedOk = true;
+        } else {
+          console.error('Failed to save course:', err);
+          const errorMessage = err instanceof Error ? err.message : String(err);
+          showToast(`Error saving course to Firestore: ${errorMessage}`, 'error');
+          handleFirestoreError(err, editingCourse ? OperationType.UPDATE : OperationType.CREATE, `courses/${finalId}`);
+          return;
+        }
+      }
     }
 
-    try {
-      await setDoc(doc(db, 'courses', finalId), cleanedCourse);
-
-      try {
-        await setDoc(doc(db, 'system', 'config'), { courses_seeded: true }, { merge: true });
-      } catch (e) {
-        console.warn('Config set error:', e);
+    // Bind Sub-Admin (= Course Instructor) right after course is saved
+    let createdOrAssignedSubLabel = '';
+    if (isMainAdmin && wantsNewSubAdmin && newSubNameClean) {
+      const createdSub = await handleCreateSubAdmin(
+        newSubNameClean,
+        [finalId],
+        newSubCodePrepared,
+        courseNewSubAdminAvatar,
+        [updatedCourse]
+      );
+      if (createdSub) {
+        createdOrAssignedSubLabel = `${createdSub.name} (Code: ${createdSub.code})`;
+        try {
+          await navigator.clipboard.writeText(createdSub.code);
+        } catch {}
       }
+    } else if (isMainAdmin && assignedExistingSubAdmin) {
+      const existingIds = getSubAdminCourseIds(assignedExistingSubAdmin);
+      if (!existingIds.includes(finalId)) {
+        await handleUpdateSubAdminCourse(
+          assignedExistingSubAdmin,
+          [...existingIds, finalId],
+          [updatedCourse]
+        );
+      }
+      createdOrAssignedSubLabel = assignedExistingSubAdmin.name;
+    }
 
-      showToast(editingCourse ? 'Course updated successfully!' : 'New course added successfully!', 'success');
+    if (firestoreSavedOk) {
+      if (createdOrAssignedSubLabel && !editingCourse) {
+        showToast(
+          `Course "${updatedCourse.title}" published! Sub-Admin Instructor: ${createdOrAssignedSubLabel}`,
+          'success'
+        );
+      } else {
+        showToast(
+          editingCourse
+            ? 'Course & instructor updated successfully!'
+            : 'New course added successfully!',
+          'success'
+        );
+      }
       setShowCourseFormModal(false);
       setEditingCourse(null);
-    } catch (err) {
-      if (isFirestoreQuotaError(err)) {
-        markFirestoreQuotaExceeded();
-        showToast(
-          editingCourse ? 'Course updated on website server (Firebase quota active).' : 'Course added on website server (Firebase quota active).',
-          'info'
-        );
-        setShowCourseFormModal(false);
-        setEditingCourse(null);
-        return;
-      }
-      console.error('Failed to save course:', err);
-      const errorMessage = err instanceof Error ? err.message : String(err);
-      showToast(`Error saving course to Firestore: ${errorMessage}`, 'error');
-      handleFirestoreError(err, editingCourse ? OperationType.UPDATE : OperationType.CREATE, `courses/${finalId}`);
     }
   };
 
@@ -10488,6 +10755,179 @@ export default function App() {
                     className="w-full bg-zinc-900 border border-zinc-800 focus:border-blue-500 rounded-xl px-4 py-2.5 text-xs font-semibold text-white transition outline-hidden placeholder-zinc-600"
                   />
                 </div>
+
+                {/* MANDATORY SUB-ADMIN = COURSE INSTRUCTOR (MAIN ADMIN CONTROL) */}
+                {isMainAdmin && (() => {
+                  const activeSubOptions = subAdminList.filter((s) => s.status === 'active');
+                  const pickedExistingSub = activeSubOptions.find((s) => s.code === courseSelectedSubAdminCode) || null;
+                  return (
+                    <div className="bg-zinc-900/95 p-4 rounded-2xl border border-purple-500/40 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <ShieldCheck className="w-4 h-4 text-purple-400 shrink-0" />
+                          <span className="text-[10px] font-black uppercase tracking-wider text-purple-300">
+                            Course Sub-Admin &amp; Instructor {!editingCourse ? '*' : ''}
+                          </span>
+                        </div>
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-purple-500/15 text-purple-200 border border-purple-500/30">
+                          Sub-Admin = Course Instructor
+                        </span>
+                      </div>
+
+                      <p className="text-[11px] text-zinc-400 leading-snug">
+                        {editingCourse
+                          ? 'Assigned Sub-Admin manages this course and appears publicly as its Course Instructor.'
+                          : 'A Sub-Admin is required when creating a course and will automatically be set as this course’s Instructor.'}
+                      </p>
+
+                      <div className="grid grid-cols-2 gap-1.5 bg-black p-1 rounded-xl border border-zinc-800">
+                        <button
+                          type="button"
+                          disabled={activeSubOptions.length === 0}
+                          onClick={() => setCourseSubAdminMode('existing')}
+                          className={`px-3 py-2 rounded-lg text-[11px] font-black transition cursor-pointer flex items-center justify-center gap-1.5 ${
+                            courseSubAdminMode === 'existing'
+                              ? 'bg-purple-600 text-white shadow-xs'
+                              : 'text-zinc-400 hover:text-white disabled:opacity-40 disabled:cursor-not-allowed'
+                          }`}
+                        >
+                          <User className="w-3.5 h-3.5" />
+                          <span>Existing ({activeSubOptions.length})</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setCourseSubAdminMode('new')}
+                          className={`px-3 py-2 rounded-lg text-[11px] font-black transition cursor-pointer flex items-center justify-center gap-1.5 ${
+                            courseSubAdminMode === 'new'
+                              ? 'bg-purple-600 text-white shadow-xs'
+                              : 'text-zinc-400 hover:text-white'
+                          }`}
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>New Sub-Admin</span>
+                        </button>
+                      </div>
+
+                      {courseSubAdminMode === 'existing' ? (
+                        <div className="space-y-2">
+                          <label className="block text-[10px] font-black uppercase text-purple-300">
+                            Select Active Sub-Admin (Course Instructor) {!editingCourse ? '*' : ''}
+                          </label>
+                          <select
+                            required={!editingCourse}
+                            value={courseSelectedSubAdminCode}
+                            onChange={(e) => setCourseSelectedSubAdminCode(e.target.value)}
+                            className="w-full bg-zinc-950 border border-zinc-800 focus:border-purple-500 rounded-xl px-3.5 py-2.5 text-xs font-semibold text-white outline-hidden"
+                          >
+                            <option value="">-- Choose Sub-Admin / Instructor --</option>
+                            {activeSubOptions.map((sa) => {
+                              const count = getSubAdminCourseIds(sa).length;
+                              return (
+                                <option key={sa.code} value={sa.code}>
+                                  {sa.name} ({sa.code}) — {count} {count === 1 ? 'course' : 'courses'}
+                                </option>
+                              );
+                            })}
+                          </select>
+                          {pickedExistingSub && (
+                            <div className="flex items-center gap-2.5 bg-zinc-950 border border-purple-500/30 rounded-xl p-2.5">
+                              <img
+                                src={pickedExistingSub.avatarUrl || '/institute-logo.png'}
+                                alt={pickedExistingSub.name}
+                                className="w-8 h-8 rounded-full object-cover border border-zinc-700 bg-black shrink-0"
+                              />
+                              <div className="min-w-0">
+                                <p className="text-xs font-bold text-white truncate">
+                                  Instructor: {pickedExistingSub.name}
+                                </p>
+                                <p className="text-[10px] text-purple-300 font-mono">
+                                  Sub-Admin Code: {pickedExistingSub.code}
+                                </p>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="space-y-3 bg-zinc-950/90 border border-zinc-800 rounded-xl p-3">
+                          <div>
+                            <label className="block text-[10px] font-black uppercase text-purple-300 mb-1">
+                              Sub-Admin / Course Instructor Name {!editingCourse ? '*' : '(Fill to create new)'}
+                            </label>
+                            <input
+                              type="text"
+                              required={!editingCourse}
+                              value={courseNewSubAdminName}
+                              onChange={(e) => setCourseNewSubAdminName(e.target.value)}
+                              placeholder="e.g. Upahar Rijal Sir"
+                              className="w-full bg-zinc-900 border border-zinc-800 focus:border-purple-500 rounded-xl px-3.5 py-2 text-xs font-semibold text-white outline-hidden placeholder-zinc-600"
+                            />
+                          </div>
+
+                          <div>
+                            <label className="block text-[10px] font-black uppercase text-zinc-400 mb-1">
+                              Sub-Admin Secret Login Code (Optional — Auto-generated if empty)
+                            </label>
+                            <input
+                              type="text"
+                              value={courseNewSubAdminCode}
+                              onChange={(e) =>
+                                setCourseNewSubAdminCode(
+                                  e.target.value.toUpperCase().replace(/[^A-Z0-9-]/g, '')
+                                )
+                              }
+                              placeholder="e.g. SUB-RIJAL12 (Leave empty for auto SUB-XXXXXX)"
+                              className="w-full bg-zinc-900 border border-zinc-800 focus:border-purple-500 rounded-xl px-3.5 py-2 text-xs font-mono text-purple-200 outline-hidden placeholder-zinc-600"
+                            />
+                          </div>
+
+                          <div>
+                            <label className="block text-[10px] font-black uppercase text-zinc-400 mb-1.5">
+                              Instructor Photo / Avatar (Optional)
+                            </label>
+                            <input
+                              ref={courseSubAvatarInputRef}
+                              type="file"
+                              accept="image/png,image/jpeg,image/jpg,image/webp"
+                              onChange={handleCourseSubAvatarFileChange}
+                              className="hidden"
+                            />
+                            <div className="flex items-center gap-3">
+                              <img
+                                src={courseNewSubAdminAvatar || '/institute-logo.png'}
+                                alt="Instructor preview"
+                                className="w-10 h-10 rounded-full object-cover border border-zinc-700 bg-black shrink-0"
+                              />
+                              <button
+                                type="button"
+                                disabled={isUploadingCourseSubAvatar}
+                                onClick={() => courseSubAvatarInputRef.current?.click()}
+                                className="flex-1 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 border border-zinc-700 rounded-xl px-3 py-2 text-[11px] font-bold transition flex items-center justify-center gap-1.5 cursor-pointer"
+                              >
+                                <Camera className="w-3.5 h-3.5 text-purple-400" />
+                                <span>
+                                  {isUploadingCourseSubAvatar
+                                    ? 'Processing...'
+                                    : courseNewSubAdminAvatar
+                                    ? 'Change Photo'
+                                    : 'Upload Instructor Photo'}
+                                </span>
+                              </button>
+                              {courseNewSubAdminAvatar && (
+                                <button
+                                  type="button"
+                                  onClick={() => setCourseNewSubAdminAvatar('')}
+                                  className="px-2.5 py-2 rounded-xl bg-rose-950/60 hover:bg-rose-900/80 text-rose-300 border border-rose-800/70 text-[11px] font-bold cursor-pointer"
+                                >
+                                  Remove
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 {/* Course Price & Main-Admin-Only Free Option */}
                 <div className="bg-zinc-900/90 p-3.5 rounded-xl border border-zinc-800 space-y-3">

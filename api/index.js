@@ -2887,8 +2887,17 @@ import fs3 from "node:fs";
 import path3 from "node:path";
 var DEFAULT_PUBLIC_ORIGIN = "https://hamrolms.vercel.app";
 var SUPPORTED_LOCALES = ["en"];
-var FIREBASE_PROJECT_ID = typeof process !== "undefined" && process.env?.FIREBASE_PROJECT_ID?.trim() || "gen-lang-client-0360487518";
-var RAW_DB_ID = typeof process !== "undefined" ? process.env?.FIREBASE_DATABASE_ID?.trim() : "";
+var appletConfigSafe = {};
+try {
+  const cfgPath = path3.join(process.cwd(), "firebase-applet-config.json");
+  if (fs3.existsSync(cfgPath)) {
+    appletConfigSafe = JSON.parse(fs3.readFileSync(cfgPath, "utf-8")) || {};
+  }
+} catch {
+  appletConfigSafe = {};
+}
+var FIREBASE_PROJECT_ID = typeof appletConfigSafe?.projectId === "string" && appletConfigSafe.projectId.trim() || "gen-lang-client-0360487518";
+var RAW_DB_ID = typeof appletConfigSafe?.firestoreDatabaseId === "string" && appletConfigSafe.firestoreDatabaseId.trim() || (typeof process !== "undefined" ? process.env?.FIREBASE_DATABASE_ID?.trim() : "");
 var FIREBASE_DATABASE_ID = RAW_DB_ID && !/^https?:\/\//i.test(RAW_DB_ID) && !RAW_DB_ID.includes("/") ? RAW_DB_ID : "ai-studio-aiclipzonenepal-13e41d9c-1db8-4842-a387-8c950c1f5b2a";
 var SEED_COURSES = [
   {
@@ -3081,16 +3090,57 @@ function expandServerCourseIdAliases(cid) {
 function normServerTitle(val) {
   return String(val || "").replace(/\s+/g, " ").trim().toLowerCase();
 }
-function resolveServerCourseInstructor(course, instructors) {
+function deriveServerSubAdminProfileId(code) {
+  const clean = String(code || "").trim().toUpperCase();
+  if (!clean) return "";
+  let h1 = 2166136261;
+  let h2 = 2654435769;
+  const input = `HAMROLMS_PUBLIC_SUBADMIN_PROFILE_2026:${clean}`;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 16777619);
+    h2 ^= ch + (i + 1) * 31;
+    h2 = Math.imul(h2, 2246822507);
+  }
+  const p1 = (h1 >>> 0).toString(16).padStart(8, "0");
+  const p2 = (h2 >>> 0).toString(16).padStart(8, "0");
+  return `subprof_${p1}${p2}`;
+}
+function findServerCourseInstructor(course, instructors) {
   const safeList = Array.isArray(instructors) && instructors.length > 0 ? instructors : CORE_INSTRUCTORS;
   const aliases = expandServerCourseIdAliases(course.id);
   const hasCourse = (inst) => Array.isArray(inst?.courseIds) && aliases.some((id) => inst.courseIds.includes(id));
+  const explicitSlug = course.instructorSlug ? slugifyText(course.instructorSlug) : course.instructorName && String(course.instructorName).trim() ? slugifyText(course.instructorName) : "";
+  const byAssignedMatchedSlug = explicitSlug ? safeList.find((i) => !i.isFounder && hasCourse(i) && i.slug === explicitSlug) : void 0;
+  if (byAssignedMatchedSlug) return byAssignedMatchedSlug;
   const byAssignedSubAdmin = safeList.find((i) => !i.isFounder && hasCourse(i));
   if (byAssignedSubAdmin) return byAssignedSubAdmin;
-  const byExplicitSlug = course.instructorSlug ? safeList.find((i) => i.slug === slugifyText(course.instructorSlug)) : void 0;
+  const byExplicitSlug = explicitSlug ? safeList.find((i) => i.slug === explicitSlug) : void 0;
   if (byExplicitSlug) return byExplicitSlug;
   const byCourseId = safeList.find(hasCourse);
   if (byCourseId) return byCourseId;
+  return null;
+}
+function resolveServerCourseInstructor(course, instructors) {
+  const matched = findServerCourseInstructor(course, instructors);
+  if (matched) return matched;
+  if (course.instructorName && String(course.instructorName).trim()) {
+    const cleanName = String(course.instructorName).trim();
+    return {
+      slug: slugifyText(course.instructorSlug || cleanName) || "instructor",
+      name: cleanName,
+      role: "Course Instructor",
+      headline: `Instructor for ${course.title}`,
+      bio: `${cleanName} teaches ${course.title} on Hamro LMS.`,
+      avatarUrl: "/institute-logo.png",
+      languages: ["English"],
+      courseIds: [course.id],
+      expertise: Array.isArray(course.learn) ? course.learn.slice(0, 4) : ["Online Education"],
+      isFounder: false
+    };
+  }
+  const safeList = Array.isArray(instructors) && instructors.length > 0 ? instructors : CORE_INSTRUCTORS;
   return safeList[0] || CORE_INSTRUCTORS[0];
 }
 function mergePublicInstructors(courses, subAdmins) {
@@ -3197,8 +3247,9 @@ function mergePublicInstructors(courses, subAdmins) {
   }
   for (const c of courses) {
     if (subAdminOwnedCourseIds.has(c.id)) continue;
-    if (c.instructorName && c.instructorSlug) {
-      const slug = slugifyText(c.instructorSlug);
+    if (c.instructorName && String(c.instructorName).trim()) {
+      const slug = slugifyText(c.instructorSlug || c.instructorName);
+      if (!slug || slug === "item") continue;
       const existing = bySlug.get(slug);
       if (existing) {
         if (!existing.courseIds.includes(c.id)) existing.courseIds.push(c.id);
@@ -3312,7 +3363,7 @@ function buildFallbackCatalogSnapshot() {
   if (cachedCatalogSnapshot) {
     return {
       ...cachedCatalogSnapshot,
-      subAdminsResolved: true
+      subAdminsResolved: Boolean(cachedCatalogSnapshot.subAdminsResolved)
     };
   }
   const localSnap = readLocalSnapshotSafe();
@@ -3331,11 +3382,12 @@ function buildFallbackCatalogSnapshot() {
   const rawSubs = Array.isArray(localSnap?.subAdmins) ? localSnap.subAdmins : [];
   const subAdmins = rawSubs.map(sanitizePublicSubAdminRecord).filter(Boolean);
   const instructors = mergePublicInstructors(courses, subAdmins);
+  const hasLocalSubAdmins = Boolean(localSnap && Array.isArray(localSnap.subAdmins) && localSnap.subAdmins.length > 0);
   return {
     courses,
     instructors,
     subAdmins,
-    subAdminsResolved: true,
+    subAdminsResolved: hasLocalSubAdmins,
     deletedCourseIds: deletedIds,
     hiddenCourseIds,
     coursesSeeded,
@@ -3347,7 +3399,7 @@ function buildFallbackCatalogSnapshot() {
     quotaCooldownActive: Date.now() < quotaBlockedUntil
   };
 }
-async function fetchJsonWithTimeout(url, init = {}, timeoutMs = 2800) {
+async function fetchJsonWithTimeout(url, init = {}, timeoutMs = 6500) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -3394,8 +3446,8 @@ async function fetchPublicCatalogSnapshot() {
     let subAdminsFetched = false;
     try {
       const baseUrl = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/${FIREBASE_DATABASE_ID}/documents`;
-      const [configJson, coursesJson, subProfilesJson, subAdminsJson, siteSettingsJson, paymentQrJson] = await Promise.all([
-        fetchJsonWithTimeout(`${baseUrl}/system/config`),
+      const [configJson, coursesJson, subAdminsJson, siteSettingsJson, paymentQrJson] = await Promise.all([
+        fetchJsonWithTimeout(`${baseUrl}/system/config`, {}, 4500),
         fetchJsonWithTimeout(`${baseUrl}:runQuery`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -3405,28 +3457,24 @@ async function fetchPublicCatalogSnapshot() {
               limit: 100
             }
           })
-        }),
+        }, 8e3),
         fetchJsonWithTimeout(`${baseUrl}:runQuery`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             structuredQuery: {
-              from: [{ collectionId: "sub_admin_profiles" }],
-              where: {
-                fieldFilter: {
-                  field: { fieldPath: "status" },
-                  op: "EQUAL",
-                  value: { stringValue: "active" }
-                }
-              }
-            }
-          })
-        }),
-        fetchJsonWithTimeout(`${baseUrl}:runQuery`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            structuredQuery: {
+              select: {
+                fields: [
+                  { fieldPath: "name" },
+                  { fieldPath: "courseId" },
+                  { fieldPath: "courseTitle" },
+                  { fieldPath: "courseIds" },
+                  { fieldPath: "courseTitles" },
+                  { fieldPath: "avatarUrl" },
+                  { fieldPath: "status" },
+                  { fieldPath: "publicProfileId" }
+                ]
+              },
               from: [{ collectionId: "sub_admins" }],
               where: {
                 fieldFilter: {
@@ -3437,9 +3485,9 @@ async function fetchPublicCatalogSnapshot() {
               }
             }
           })
-        }),
-        fetchJsonWithTimeout(`${baseUrl}/system/site_settings`),
-        fetchJsonWithTimeout(`${baseUrl}/system/payment_qr`)
+        }, 7e3),
+        fetchJsonWithTimeout(`${baseUrl}/system/site_settings`, {}, 4500),
+        fetchJsonWithTimeout(`${baseUrl}/system/payment_qr`, {}, 4500)
       ]);
       if (configJson?.fields) {
         const cfg = fromFirestoreDoc2(configJson);
@@ -3513,17 +3561,20 @@ async function fetchPublicCatalogSnapshot() {
       } else if (deletedIds.length > 0 || hiddenIds.length > 0) {
         courses = courses.filter((c) => !deletedIds.includes(c.id) && !hiddenIds.includes(c.id));
       }
-      const effectiveSubRows = Array.isArray(subProfilesJson) && subProfilesJson.some((r) => r?.document?.fields) ? subProfilesJson : Array.isArray(subAdminsJson) ? subAdminsJson : Array.isArray(subProfilesJson) ? subProfilesJson : null;
-      if (Array.isArray(effectiveSubRows)) {
+      if (Array.isArray(subAdminsJson)) {
         subAdminsFetched = true;
         const liveSubs = [];
-        for (const row of effectiveSubRows) {
+        for (const row of subAdminsJson) {
           if (!row?.document?.fields) continue;
           const d = fromFirestoreDoc2(row.document);
           if (d.status !== "active" || !d.name) continue;
+          const rawDocId = String(row.document.name?.split("/").pop() || "");
+          const safePublicId = String(
+            d.publicProfileId || deriveServerSubAdminProfileId(rawDocId) || slugifyText(d.name)
+          );
           liveSubs.push({
-            id: String(row.document.name?.split("/").pop() || ""),
-            name: String(d.name),
+            id: safePublicId,
+            name: String(d.name).trim(),
             courseId: String(d.courseId || ""),
             courseTitle: String(d.courseTitle || ""),
             courseIds: Array.isArray(d.courseIds) ? d.courseIds.map(String).filter(Boolean) : [],
@@ -3546,12 +3597,15 @@ async function fetchPublicCatalogSnapshot() {
       );
       courses = localSnap.courses.filter((c) => c && c.id && !deletedIds.includes(c.id) && !isCourseMarkedHidden(c) && !hiddenIds.includes(c.id)).map((c, idx) => normalizeServerCourseRecord(c, idx)).sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
     }
+    const subAdminsResolved = Boolean(
+      subAdminsFetched || Array.isArray(localSnap?.subAdmins) && localSnap.subAdmins.length > 0
+    );
     const instructors = mergePublicInstructors(courses, subAdmins);
     const snapshot = {
       courses,
       instructors,
       subAdmins,
-      subAdminsResolved: true,
+      subAdminsResolved,
       deletedCourseIds: deletedIds,
       hiddenCourseIds: hiddenIds,
       coursesSeeded,
@@ -3562,8 +3616,10 @@ async function fetchPublicCatalogSnapshot() {
       liveFetched,
       quotaCooldownActive: Date.now() < quotaBlockedUntil
     };
-    cachedCatalogSnapshot = snapshot;
-    cachedCatalogAt = Date.now();
+    if (liveFetched) {
+      cachedCatalogSnapshot = snapshot;
+      cachedCatalogAt = Date.now();
+    }
     return snapshot;
   })();
   try {
@@ -3835,7 +3891,7 @@ function sha256TimingEqual(expectedHex, actualInput) {
     return false;
   }
 }
-function deriveServerSubAdminProfileId(code) {
+function deriveServerSubAdminProfileId2(code) {
   const clean = String(code || "").trim().toUpperCase();
   if (!clean) return "";
   let h1 = 2166136261;
@@ -3857,7 +3913,7 @@ function toSanitizedPublicSubAdmin(item) {
   const courseIds = Array.isArray(item.courseIds) ? item.courseIds.map(String).filter(Boolean) : item.courseId ? [String(item.courseId)] : [];
   const courseTitles = Array.isArray(item.courseTitles) ? item.courseTitles.map(String).filter(Boolean) : item.courseTitle ? [String(item.courseTitle)] : [];
   return {
-    id: String(item.publicProfileId || item.id || deriveServerSubAdminProfileId(item.code || item.name) || ""),
+    id: String(item.publicProfileId || item.id || deriveServerSubAdminProfileId2(item.code || item.name) || ""),
     name: String(item.name).trim(),
     courseId: String(item.courseId || courseIds[0] || ""),
     courseTitle: String(item.courseTitle || courseTitles[0] || ""),
@@ -3932,7 +3988,7 @@ function mountSharedApiMiddlewareAndRoutes(app2) {
             (s) => s.code === adminCtx.subAdminCode ? { ...s, avatarUrl: cleanAvatar, updatedAt: Date.now() } : s
           );
           writePrivateSubAdminsCache(privateSubs);
-          const selfProfileId = deriveServerSubAdminProfileId(adminCtx.subAdminCode);
+          const selfProfileId = deriveServerSubAdminProfileId2(adminCtx.subAdminCode);
           const existingSubs = Array.isArray(existing.subAdmins) ? [...existing.subAdmins] : [];
           patch2.subAdmins = existingSubs.map(
             (s) => s && (s.id === selfProfileId || s.name === adminCtx.name) ? { ...s, avatarUrl: cleanAvatar } : s
@@ -3973,7 +4029,7 @@ function mountSharedApiMiddlewareAndRoutes(app2) {
           avatarUrl: r.avatarUrl ? String(r.avatarUrl) : void 0,
           status: r.status === "disabled" ? "disabled" : "active",
           activeDeviceId: r.activeDeviceId ? String(r.activeDeviceId) : void 0,
-          publicProfileId: r.publicProfileId ? String(r.publicProfileId) : deriveServerSubAdminProfileId(String(r.code)),
+          publicProfileId: r.publicProfileId ? String(r.publicProfileId) : deriveServerSubAdminProfileId2(String(r.code)),
           updatedAt: typeof r.updatedAt === "number" ? r.updatedAt : Date.now()
         }));
         writePrivateSubAdminsCache(privateRecords);
@@ -4044,7 +4100,7 @@ function mountSharedApiMiddlewareAndRoutes(app2) {
         courses: catalog.courses || [],
         instructors: catalog.instructors || [],
         subAdmins: publicSubAdmins,
-        subAdminsResolved: true,
+        subAdminsResolved: Boolean(catalog.subAdminsResolved),
         siteSettings: catalog.siteSettings || localSnap?.siteSettings || null,
         paymentQr: catalog.paymentQr || localSnap?.paymentQr || null,
         faqs: Array.isArray(catalog.faqs) ? catalog.faqs : Array.isArray(localSnap?.faqs) ? localSnap.faqs : null,
@@ -4261,7 +4317,7 @@ function mountSharedApiMiddlewareAndRoutes(app2) {
       if (subData.status === "disabled") {
         return res.status(403).json({ error: "This Sub-Admin account is disabled.", code: "SUBADMIN_DISABLED" });
       }
-      const profileId = String(subData.publicProfileId || deriveServerSubAdminProfileId(code));
+      const profileId = String(subData.publicProfileId || deriveServerSubAdminProfileId2(code));
       const now = Date.now();
       const patch = {
         activeDeviceId: deviceId,

@@ -56,6 +56,7 @@ export interface CoreCatalogSnapshot {
   courses: any[] | null;
   config: Record<string, any> | null;
   subAdmins: any[] | null;
+  subAdminsResolved?: boolean;
   hiddenCourseIds?: string[];
   liveFetched?: boolean;
   coursesSeeded?: boolean;
@@ -180,7 +181,7 @@ export function clearCachedRestBootstrap(): void {
   } catch {}
 }
 
-export async function fetchServerPublicCatalog(timeoutMs = 2500): Promise<PublicBootstrapSnapshot | null> {
+export async function fetchServerPublicCatalog(timeoutMs = 5000): Promise<PublicBootstrapSnapshot | null> {
   if (typeof fetch === 'undefined' || typeof window === 'undefined') return null;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -199,6 +200,7 @@ export async function fetchServerPublicCatalog(timeoutMs = 2500): Promise<Public
         courses_seeded: Boolean(json.coursesSeeded),
       },
       subAdmins: Array.isArray(json.subAdmins) ? json.subAdmins : null,
+      subAdminsResolved: Boolean(json.subAdminsResolved),
       hiddenCourseIds: Array.isArray(json.hiddenCourseIds) ? json.hiddenCourseIds.map(String) : [],
       liveFetched: Boolean(json.liveFetched),
       coursesSeeded: Boolean(json.coursesSeeded),
@@ -284,68 +286,91 @@ async function fetchRestCollectionSafe(
   }
 }
 
+function deriveClientSubAdminProfileId(code: string): string {
+  const clean = String(code || '').trim().toUpperCase();
+  if (!clean) return '';
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  const input = `HAMROLMS_PUBLIC_SUBADMIN_PROFILE_2026:${clean}`;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= ch + (i + 1) * 31;
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  const p1 = (h1 >>> 0).toString(16).padStart(8, '0');
+  const p2 = (h2 >>> 0).toString(16).padStart(8, '0');
+  return `subprof_${p1}${p2}`;
+}
+
 async function fetchRestActiveSubAdminsSafe(
   baseUrl: string,
   signal: AbortSignal
 ): Promise<any[] | null> {
-  const queryActive = async (collectionId: string): Promise<any[] | null> => {
-    try {
-      const res = await fetch(`${baseUrl}:runQuery`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal,
-        cache: 'no-store',
-        body: JSON.stringify({
-          structuredQuery: {
-            from: [{ collectionId }],
-            where: {
-              fieldFilter: {
-                field: { fieldPath: 'status' },
-                op: 'EQUAL',
-                value: { stringValue: 'active' },
-              },
+  try {
+    const res = await fetch(`${baseUrl}:runQuery`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal,
+      cache: 'no-store',
+      body: JSON.stringify({
+        structuredQuery: {
+          select: {
+            fields: [
+              { fieldPath: 'name' },
+              { fieldPath: 'courseId' },
+              { fieldPath: 'courseTitle' },
+              { fieldPath: 'courseIds' },
+              { fieldPath: 'courseTitles' },
+              { fieldPath: 'avatarUrl' },
+              { fieldPath: 'status' },
+              { fieldPath: 'publicProfileId' },
+            ],
+          },
+          from: [{ collectionId: 'sub_admins' }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath: 'status' },
+              op: 'EQUAL',
+              value: { stringValue: 'active' },
             },
           },
-        }),
-      });
-      if (res.status === 429) {
-        markFirestoreQuotaExceeded();
-        return null;
-      }
-      if (!res.ok) return null;
-      const rows = await res.json();
-      if (!Array.isArray(rows)) return null;
-      const subs: any[] = [];
-      for (const row of rows) {
-        if (!row?.document?.fields) continue;
-        const d = decodeFirestoreDocItem(row.document);
-        if (d.status !== 'active' || !d.name) continue;
-        // Public-safe fields only (never expose secret `code` or `activeDeviceId` from public bootstrap)
-        subs.push({
-          id: d.id,
-          publicProfileId: d.publicProfileId ? String(d.publicProfileId) : d.id,
-          name: String(d.name),
-          courseId: String(d.courseId || ''),
-          courseTitle: String(d.courseTitle || ''),
-          courseIds: Array.isArray(d.courseIds) ? d.courseIds.map(String).filter(Boolean) : [],
-          courseTitles: Array.isArray(d.courseTitles) ? d.courseTitles.map(String).filter(Boolean) : [],
-          avatarUrl: d.avatarUrl ? String(d.avatarUrl) : undefined,
-          activeUid: d.activeUid ? String(d.activeUid) : undefined,
-          status: 'active',
-        });
-      }
-      return subs;
-    } catch {
+        },
+      }),
+    });
+    if (res.status === 429) {
+      markFirestoreQuotaExceeded();
       return null;
     }
-  };
-
-  const profiles = await queryActive('sub_admin_profiles');
-  if (profiles && profiles.length > 0) return profiles;
-  if (isFirestoreQuotaCooldownActive()) return profiles;
-  const fallback = await queryActive('sub_admins');
-  if (fallback !== null) return fallback;
-  return profiles;
+    if (!res.ok) return null;
+    const rows = await res.json();
+    if (!Array.isArray(rows)) return null;
+    const subs: any[] = [];
+    for (const row of rows) {
+      if (!row?.document?.fields) continue;
+      const d = decodeFirestoreDocItem(row.document);
+      if (d.status !== 'active' || !d.name) continue;
+      const safeId = String(
+        d.publicProfileId || deriveClientSubAdminProfileId(d.id) || String(d.name).trim()
+      );
+      // Public-safe fields only (never expose secret `code` or `activeDeviceId` from public bootstrap)
+      subs.push({
+        id: safeId,
+        publicProfileId: safeId,
+        name: String(d.name).trim(),
+        courseId: String(d.courseId || ''),
+        courseTitle: String(d.courseTitle || ''),
+        courseIds: Array.isArray(d.courseIds) ? d.courseIds.map(String).filter(Boolean) : [],
+        courseTitles: Array.isArray(d.courseTitles) ? d.courseTitles.map(String).filter(Boolean) : [],
+        avatarUrl: d.avatarUrl ? String(d.avatarUrl) : undefined,
+        status: 'active',
+      });
+    }
+    return subs;
+  } catch {
+    return null;
+  }
 }
 
 export async function fetchCoursesViaRest(timeoutMs = 3500): Promise<any[] | null> {
@@ -365,9 +390,9 @@ export async function fetchCoursesViaRest(timeoutMs = 3500): Promise<any[] | nul
   }
 }
 
-export async function fetchCoreCatalogViaRest(timeoutMs = 2200): Promise<CoreCatalogSnapshot> {
+export async function fetchCoreCatalogViaRest(timeoutMs = 5000): Promise<CoreCatalogSnapshot> {
   const boot = getSsrBootstrapClient();
-  if (boot && boot.liveFetched === true) {
+  if (boot && boot.liveFetched === true && boot.subAdminsResolved === true) {
     return {
       courses: Array.isArray(boot.courses) ? boot.courses : null,
       config: {
@@ -375,6 +400,7 @@ export async function fetchCoreCatalogViaRest(timeoutMs = 2200): Promise<CoreCat
         courses_seeded: Boolean(boot.coursesSeeded),
       },
       subAdmins: Array.isArray(boot.subAdmins) ? boot.subAdmins : null,
+      subAdminsResolved: true,
       hiddenCourseIds: Array.isArray(boot.hiddenCourseIds) ? boot.hiddenCourseIds.map(String) : [],
       liveFetched: true,
       coursesSeeded: Boolean(boot.coursesSeeded),
@@ -382,11 +408,12 @@ export async function fetchCoreCatalogViaRest(timeoutMs = 2200): Promise<CoreCat
   }
 
   const cached = readCachedRestBootstrap();
-  if (cached && cached.courses) {
+  if (cached && cached.courses && Array.isArray(cached.subAdmins) && cached.subAdmins.length > 0) {
     return {
       courses: cached.courses,
       config: cached.config,
       subAdmins: cached.subAdmins,
+      subAdminsResolved: true,
       hiddenCourseIds: cached.hiddenCourseIds || [],
       liveFetched: Boolean(cached.liveFetched),
       coursesSeeded: Boolean(cached.coursesSeeded || cached.config?.courses_seeded),
@@ -399,6 +426,7 @@ export async function fetchCoreCatalogViaRest(timeoutMs = 2200): Promise<CoreCat
       courses: srv?.courses ?? (Array.isArray(boot?.courses) ? boot.courses : null),
       config: srv?.config ?? null,
       subAdmins: srv?.subAdmins ?? (Array.isArray(boot?.subAdmins) ? boot.subAdmins : null),
+      subAdminsResolved: Boolean(srv?.subAdminsResolved || (boot?.subAdminsResolved && boot?.liveFetched)),
       hiddenCourseIds: srv?.hiddenCourseIds ?? (Array.isArray(boot?.hiddenCourseIds) ? boot.hiddenCourseIds.map(String) : []),
       liveFetched: Boolean(srv?.liveFetched),
       coursesSeeded: Boolean(srv?.coursesSeeded || srv?.config?.courses_seeded || boot?.coursesSeeded),
@@ -422,8 +450,12 @@ export async function fetchCoreCatalogViaRest(timeoutMs = 2200): Promise<CoreCat
             .map((c: any) => String(c.id))
         : [];
       const coursesSeeded = Boolean(config?.courses_seeded === true || (Array.isArray(courses) && courses.length > 0));
-      writeCachedRestBootstrap({ courses, config, subAdmins, hiddenCourseIds, liveFetched: true, coursesSeeded });
-      return { courses, config, subAdmins, hiddenCourseIds, liveFetched: true, coursesSeeded };
+      const bothLive = courses !== null && subAdmins !== null;
+      const subAdminsResolved = subAdmins !== null;
+      if (bothLive) {
+        writeCachedRestBootstrap({ courses, config, subAdmins, subAdminsResolved, hiddenCourseIds, liveFetched: true, coursesSeeded });
+      }
+      return { courses, config, subAdmins, subAdminsResolved, hiddenCourseIds, liveFetched: bothLive, coursesSeeded };
     }
 
     const srv = await fetchServerPublicCatalog(timeoutMs);
@@ -431,6 +463,7 @@ export async function fetchCoreCatalogViaRest(timeoutMs = 2200): Promise<CoreCat
       courses: srv?.courses ?? courses,
       config: srv?.config ?? config,
       subAdmins: srv?.subAdmins ?? subAdmins,
+      subAdminsResolved: Boolean(srv?.subAdminsResolved),
       hiddenCourseIds: srv?.hiddenCourseIds ?? (Array.isArray(boot?.hiddenCourseIds) ? boot.hiddenCourseIds.map(String) : []),
       liveFetched: Boolean(srv?.liveFetched),
       coursesSeeded: Boolean(srv?.coursesSeeded || srv?.config?.courses_seeded || config?.courses_seeded),

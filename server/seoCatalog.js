@@ -8,12 +8,23 @@ export const DEFAULT_PUBLIC_ORIGIN = 'https://hamrolms.vercel.app';
 export const SUPPORTED_LOCALES = ['en'];
 const KNOWN_LOCALE_PREFIXES = ['ne', 'hi'];
 
+let appletConfigSafe = {};
+try {
+  const cfgPath = path.join(process.cwd(), 'firebase-applet-config.json');
+  if (fs.existsSync(cfgPath)) {
+    appletConfigSafe = JSON.parse(fs.readFileSync(cfgPath, 'utf-8')) || {};
+  }
+} catch {
+  appletConfigSafe = {};
+}
+
 const FIREBASE_PROJECT_ID =
-  (typeof process !== 'undefined' && process.env?.FIREBASE_PROJECT_ID?.trim()) ||
+  (typeof appletConfigSafe?.projectId === 'string' && appletConfigSafe.projectId.trim()) ||
   'gen-lang-client-0360487518';
 
 const RAW_DB_ID =
-  typeof process !== 'undefined' ? process.env?.FIREBASE_DATABASE_ID?.trim() : '';
+  (typeof appletConfigSafe?.firestoreDatabaseId === 'string' && appletConfigSafe.firestoreDatabaseId.trim()) ||
+  (typeof process !== 'undefined' ? process.env?.FIREBASE_DATABASE_ID?.trim() : '');
 const FIREBASE_DATABASE_ID =
   RAW_DB_ID && !/^https?:\/\//i.test(RAW_DB_ID) && !RAW_DB_ID.includes('/')
     ? RAW_DB_ID
@@ -403,23 +414,74 @@ function normServerTitle(val) {
   return String(val || '').replace(/\s+/g, ' ').trim().toLowerCase();
 }
 
-function resolveServerCourseInstructor(course, instructors) {
+function deriveServerSubAdminProfileId(code) {
+  const clean = String(code || '').trim().toUpperCase();
+  if (!clean) return '';
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  const input = `HAMROLMS_PUBLIC_SUBADMIN_PROFILE_2026:${clean}`;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= ch + (i + 1) * 31;
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  const p1 = (h1 >>> 0).toString(16).padStart(8, '0');
+  const p2 = (h2 >>> 0).toString(16).padStart(8, '0');
+  return `subprof_${p1}${p2}`;
+}
+
+function findServerCourseInstructor(course, instructors) {
   const safeList = Array.isArray(instructors) && instructors.length > 0 ? instructors : CORE_INSTRUCTORS;
   const aliases = expandServerCourseIdAliases(course.id);
   const hasCourse = (inst) =>
     Array.isArray(inst?.courseIds) && aliases.some((id) => inst.courseIds.includes(id));
 
+  const explicitSlug = course.instructorSlug
+    ? slugifyText(course.instructorSlug)
+    : course.instructorName && String(course.instructorName).trim()
+    ? slugifyText(course.instructorName)
+    : '';
+
+  const byAssignedMatchedSlug = explicitSlug
+    ? safeList.find((i) => !i.isFounder && hasCourse(i) && i.slug === explicitSlug)
+    : undefined;
+  if (byAssignedMatchedSlug) return byAssignedMatchedSlug;
+
   const byAssignedSubAdmin = safeList.find((i) => !i.isFounder && hasCourse(i));
   if (byAssignedSubAdmin) return byAssignedSubAdmin;
 
-  const byExplicitSlug = course.instructorSlug
-    ? safeList.find((i) => i.slug === slugifyText(course.instructorSlug))
+  const byExplicitSlug = explicitSlug
+    ? safeList.find((i) => i.slug === explicitSlug)
     : undefined;
   if (byExplicitSlug) return byExplicitSlug;
 
   const byCourseId = safeList.find(hasCourse);
   if (byCourseId) return byCourseId;
 
+  return null;
+}
+
+function resolveServerCourseInstructor(course, instructors) {
+  const matched = findServerCourseInstructor(course, instructors);
+  if (matched) return matched;
+  if (course.instructorName && String(course.instructorName).trim()) {
+    const cleanName = String(course.instructorName).trim();
+    return {
+      slug: slugifyText(course.instructorSlug || cleanName) || 'instructor',
+      name: cleanName,
+      role: 'Course Instructor',
+      headline: `Instructor for ${course.title}`,
+      bio: `${cleanName} teaches ${course.title} on Hamro LMS.`,
+      avatarUrl: '/institute-logo.png',
+      languages: ['English'],
+      courseIds: [course.id],
+      expertise: Array.isArray(course.learn) ? course.learn.slice(0, 4) : ['Online Education'],
+      isFounder: false,
+    };
+  }
+  const safeList = Array.isArray(instructors) && instructors.length > 0 ? instructors : CORE_INSTRUCTORS;
   return safeList[0] || CORE_INSTRUCTORS[0];
 }
 
@@ -562,8 +624,9 @@ function mergePublicInstructors(courses, subAdmins) {
 
   for (const c of courses) {
     if (subAdminOwnedCourseIds.has(c.id)) continue;
-    if (c.instructorName && c.instructorSlug) {
-      const slug = slugifyText(c.instructorSlug);
+    if (c.instructorName && String(c.instructorName).trim()) {
+      const slug = slugifyText(c.instructorSlug || c.instructorName);
+      if (!slug || slug === 'item') continue;
       const existing = bySlug.get(slug);
       if (existing) {
         if (!existing.courseIds.includes(c.id)) existing.courseIds.push(c.id);
@@ -692,7 +755,7 @@ function buildFallbackCatalogSnapshot() {
   if (cachedCatalogSnapshot) {
     return {
       ...cachedCatalogSnapshot,
-      subAdminsResolved: true,
+      subAdminsResolved: Boolean(cachedCatalogSnapshot.subAdminsResolved),
     };
   }
   const localSnap = readLocalSnapshotSafe();
@@ -718,12 +781,13 @@ function buildFallbackCatalogSnapshot() {
   const rawSubs = Array.isArray(localSnap?.subAdmins) ? localSnap.subAdmins : [];
   const subAdmins = rawSubs.map(sanitizePublicSubAdminRecord).filter(Boolean);
   const instructors = mergePublicInstructors(courses, subAdmins);
+  const hasLocalSubAdmins = Boolean(localSnap && Array.isArray(localSnap.subAdmins) && localSnap.subAdmins.length > 0);
 
   return {
     courses,
     instructors,
     subAdmins,
-    subAdminsResolved: true,
+    subAdminsResolved: hasLocalSubAdmins,
     deletedCourseIds: deletedIds,
     hiddenCourseIds,
     coursesSeeded,
@@ -736,7 +800,7 @@ function buildFallbackCatalogSnapshot() {
   };
 }
 
-async function fetchJsonWithTimeout(url, init = {}, timeoutMs = 2800) {
+async function fetchJsonWithTimeout(url, init = {}, timeoutMs = 6500) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -791,8 +855,8 @@ export async function fetchPublicCatalogSnapshot() {
 
     try {
       const baseUrl = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/${FIREBASE_DATABASE_ID}/documents`;
-      const [configJson, coursesJson, subProfilesJson, subAdminsJson, siteSettingsJson, paymentQrJson] = await Promise.all([
-        fetchJsonWithTimeout(`${baseUrl}/system/config`),
+      const [configJson, coursesJson, subAdminsJson, siteSettingsJson, paymentQrJson] = await Promise.all([
+        fetchJsonWithTimeout(`${baseUrl}/system/config`, {}, 4500),
         fetchJsonWithTimeout(`${baseUrl}:runQuery`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -802,28 +866,24 @@ export async function fetchPublicCatalogSnapshot() {
               limit: 100,
             },
           }),
-        }),
+        }, 8000),
         fetchJsonWithTimeout(`${baseUrl}:runQuery`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             structuredQuery: {
-              from: [{ collectionId: 'sub_admin_profiles' }],
-              where: {
-                fieldFilter: {
-                  field: { fieldPath: 'status' },
-                  op: 'EQUAL',
-                  value: { stringValue: 'active' },
-                },
+              select: {
+                fields: [
+                  { fieldPath: 'name' },
+                  { fieldPath: 'courseId' },
+                  { fieldPath: 'courseTitle' },
+                  { fieldPath: 'courseIds' },
+                  { fieldPath: 'courseTitles' },
+                  { fieldPath: 'avatarUrl' },
+                  { fieldPath: 'status' },
+                  { fieldPath: 'publicProfileId' },
+                ],
               },
-            },
-          }),
-        }),
-        fetchJsonWithTimeout(`${baseUrl}:runQuery`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            structuredQuery: {
               from: [{ collectionId: 'sub_admins' }],
               where: {
                 fieldFilter: {
@@ -834,9 +894,9 @@ export async function fetchPublicCatalogSnapshot() {
               },
             },
           }),
-        }),
-        fetchJsonWithTimeout(`${baseUrl}/system/site_settings`),
-        fetchJsonWithTimeout(`${baseUrl}/system/payment_qr`),
+        }, 7000),
+        fetchJsonWithTimeout(`${baseUrl}/system/site_settings`, {}, 4500),
+        fetchJsonWithTimeout(`${baseUrl}/system/payment_qr`, {}, 4500),
       ]);
 
       if (configJson?.fields) {
@@ -943,25 +1003,20 @@ export async function fetchPublicCatalogSnapshot() {
         courses = courses.filter((c) => !deletedIds.includes(c.id) && !hiddenIds.includes(c.id));
       }
 
-      const effectiveSubRows =
-        Array.isArray(subProfilesJson) && subProfilesJson.some((r) => r?.document?.fields)
-          ? subProfilesJson
-          : Array.isArray(subAdminsJson)
-          ? subAdminsJson
-          : Array.isArray(subProfilesJson)
-          ? subProfilesJson
-          : null;
-
-      if (Array.isArray(effectiveSubRows)) {
+      if (Array.isArray(subAdminsJson)) {
         subAdminsFetched = true;
         const liveSubs = [];
-        for (const row of effectiveSubRows) {
+        for (const row of subAdminsJson) {
           if (!row?.document?.fields) continue;
           const d = fromFirestoreDoc(row.document);
           if (d.status !== 'active' || !d.name) continue;
+          const rawDocId = String(row.document.name?.split('/').pop() || '');
+          const safePublicId = String(
+            d.publicProfileId || deriveServerSubAdminProfileId(rawDocId) || slugifyText(d.name)
+          );
           liveSubs.push({
-            id: String(row.document.name?.split('/').pop() || ''),
-            name: String(d.name),
+            id: safePublicId,
+            name: String(d.name).trim(),
             courseId: String(d.courseId || ''),
             courseTitle: String(d.courseTitle || ''),
             courseIds: Array.isArray(d.courseIds) ? d.courseIds.map(String).filter(Boolean) : [],
@@ -990,12 +1045,15 @@ export async function fetchPublicCatalogSnapshot() {
         .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
     }
 
+    const subAdminsResolved = Boolean(
+      subAdminsFetched || (Array.isArray(localSnap?.subAdmins) && localSnap.subAdmins.length > 0)
+    );
     const instructors = mergePublicInstructors(courses, subAdmins);
     const snapshot = {
       courses,
       instructors,
       subAdmins,
-      subAdminsResolved: true,
+      subAdminsResolved,
       deletedCourseIds: deletedIds,
       hiddenCourseIds: hiddenIds,
       coursesSeeded,
@@ -1007,8 +1065,10 @@ export async function fetchPublicCatalogSnapshot() {
       quotaCooldownActive: Date.now() < quotaBlockedUntil,
     };
 
-    cachedCatalogSnapshot = snapshot;
-    cachedCatalogAt = Date.now();
+    if (liveFetched) {
+      cachedCatalogSnapshot = snapshot;
+      cachedCatalogAt = Date.now();
+    }
     return snapshot;
   })();
 
@@ -1752,8 +1812,10 @@ export async function injectRouteSeoMeta(html, pathname, origin = DEFAULT_PUBLIC
       const isFreeCourse = c.isFree === true || c.amount === 0 || /^free$/i.test(String(c.price || '').trim());
       const priceText = isFreeCourse ? 'FREE' : c.price || 'Enroll';
       const cImg = resolveAbsImg(c.image, origin);
-      const resolvedCourseInst = resolveServerCourseInstructor(c, instructors);
-      const instName = resolvedCourseInst?.name || c.instructorName;
+      const matchedCourseInst = findServerCourseInstructor(c, instructors);
+      const resolvedCourseInst =
+        matchedCourseInst || (subAdminsResolved ? resolveServerCourseInstructor(c, instructors) : null);
+      const instName = resolvedCourseInst?.name || c.instructorName || '';
       const instAvatar = resolvedCourseInst?.avatarUrl || '/institute-logo-512.webp';
       const learnItems = Array.isArray(c.learn) ? c.learn : [];
       const learnListHtml = learnItems.length

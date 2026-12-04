@@ -106,7 +106,7 @@ test('Security: /api/live-encrypt, /api/live-join-token, /api/admin/login enforc
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { buildPublicInstructors, findCourseInstructor } from '../src/data/instructors.ts';
+import { buildPublicInstructors, findCourseInstructor, resolveCourseInstructor } from '../src/data/instructors.ts';
 
 test('Performance & UX: injectRouteSeoMeta embeds __HAMROLMS_BOOTSTRAP__ with subAdminsResolved', async () => {
   const html = '<!DOCTYPE html><html><head><title>App</title></head><body><div id="root"></div></body></html>';
@@ -400,6 +400,36 @@ test('Homepage SSR: renders Header -> Logo -> Hero -> Courses in order without u
   // 3. Unstyled SEO link walls & Key Facts dump must never appear in visible #root HTML
   assert.equal(out.includes('Key Facts About HamroLms'), false);
   assert.equal(out.includes('Verified Instructors &amp; Mentors'), false);
+});
+
+test('Instructors: explicit course.instructorName resolves without falling back to Founder and Sub-Admin never leaks code in public catalog', async () => {
+  const courseWithExplicitInstructor = {
+    id: 'neb-class-12-nepali',
+    title: 'NEB Class 12 Nepali full course',
+    price: 'Rs. 499',
+    amount: 499,
+    instructorName: 'Upahar Rijal sir',
+  } as any;
+
+  const built = buildPublicInstructors([courseWithExplicitInstructor], []);
+  const resolved = resolveCourseInstructor(courseWithExplicitInstructor, built);
+  assert.equal(resolved.name, 'Upahar Rijal sir');
+  assert.equal(resolved.isFounder, false);
+
+  const prevSecret = process.env.ADMIN_SECRET_CODE;
+  process.env.ADMIN_SECRET_CODE = 'TEST-ADMIN-SECRET-999';
+  const srv = await startCoreServer();
+  try {
+    const res = await fetch(`${srv.baseUrl}/api/public-catalog`);
+    assert.equal(res.status, 200);
+    const json = (await res.json()) as any;
+    const raw = JSON.stringify(json.subAdmins || []);
+    assert.equal(/\bSUB-[A-Z0-9]+\b/i.test(raw), false, 'Public catalog must never expose secret SUB-* IDs');
+  } finally {
+    if (prevSecret === undefined) delete process.env.ADMIN_SECRET_CODE;
+    else process.env.ADMIN_SECRET_CODE = prevSecret;
+    await srv.close();
+  }
 });
 
 

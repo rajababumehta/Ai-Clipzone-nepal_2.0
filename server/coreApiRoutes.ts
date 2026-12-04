@@ -326,7 +326,7 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
         courses: catalog.courses || [],
         instructors: catalog.instructors || [],
         subAdmins: publicSubAdmins,
-        subAdminsResolved: true,
+        subAdminsResolved: Boolean(catalog.subAdminsResolved),
         siteSettings: catalog.siteSettings || localSnap?.siteSettings || null,
         paymentQr: catalog.paymentQr || localSnap?.paymentQr || null,
         faqs: Array.isArray(catalog.faqs)

@@ -197,11 +197,12 @@ export function buildPublicInstructors(
     });
   });
 
-  // Ensure any remaining course without a Sub-Admin declaring an explicit instructorSlug/instructorName appears cleanly
+  // Ensure any remaining course without a Sub-Admin declaring an explicit instructorName/instructorSlug appears cleanly
   courses.forEach((c) => {
     if (subAdminOwnedCourseIds.has(c.id)) return;
-    if (c.instructorName && c.instructorSlug) {
-      const slug = slugifyText(c.instructorSlug);
+    if (c.instructorName && c.instructorName.trim()) {
+      const slug = slugifyText(c.instructorSlug || c.instructorName);
+      if (!slug || slug === 'item') return;
       const existing = bySlug.get(slug);
       if (existing) {
         if (!existing.courseIds.includes(c.id)) existing.courseIds.push(c.id);
@@ -233,12 +234,23 @@ export function findCourseInstructor(
   const hasCourse = (inst: PublicInstructorProfile) =>
     Array.isArray(inst.courseIds) && aliases.some((id) => inst.courseIds.includes(id));
 
+  const explicitSlug = course.instructorSlug
+    ? slugifyText(course.instructorSlug)
+    : course.instructorName?.trim()
+    ? slugifyText(course.instructorName)
+    : '';
+
   // Sub-Admins assigned to this course ALWAYS take priority as the Course Instructor
+  const byAssignedMatchedSlug = explicitSlug
+    ? instructors.find((i) => !i.isFounder && hasCourse(i) && i.slug === explicitSlug)
+    : undefined;
+  if (byAssignedMatchedSlug) return byAssignedMatchedSlug;
+
   const byAssignedSubAdmin = instructors.find((i) => !i.isFounder && hasCourse(i));
   if (byAssignedSubAdmin) return byAssignedSubAdmin;
 
-  const byExplicitSlug = course.instructorSlug
-    ? instructors.find((i) => i.slug === slugifyText(course.instructorSlug!))
+  const byExplicitSlug = explicitSlug
+    ? instructors.find((i) => i.slug === explicitSlug)
     : undefined;
   if (byExplicitSlug) return byExplicitSlug;
 
@@ -252,5 +264,22 @@ export function resolveCourseInstructor(
   course: Course,
   instructors: PublicInstructorProfile[]
 ): PublicInstructorProfile {
-  return findCourseInstructor(course, instructors) || instructors[0] || CORE_INSTRUCTORS[0];
+  const matched = findCourseInstructor(course, instructors);
+  if (matched) return matched;
+  if (course.instructorName && course.instructorName.trim()) {
+    const cleanName = course.instructorName.trim();
+    return {
+      slug: slugifyText(course.instructorSlug || cleanName) || 'instructor',
+      name: cleanName,
+      role: 'Course Instructor',
+      headline: `Instructor for ${course.title}`,
+      bio: `${cleanName} teaches ${course.title} on Hamro LMS Nepal.`,
+      expertise: course.learn?.slice(0, 4) || ['Digital Skills'],
+      avatarUrl: '/institute-logo.png',
+      languages: course.language ? [course.language] : ['English'],
+      courseIds: [course.id],
+      isFounder: false,
+    };
+  }
+  return instructors[0] || CORE_INSTRUCTORS[0];
 }
