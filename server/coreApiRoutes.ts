@@ -215,6 +215,15 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
       const patch: Record<string, any> = {};
       if (Array.isArray(body.courses)) {
         patch.courses = body.courses;
+        patch.hiddenCourseIds = body.courses
+          .filter((c: any) => c && c.id && (c.isHidden === true || String(c.isHidden || '').toLowerCase() === 'true'))
+          .map((c: any) => String(c.id));
+        if (typeof body.coursesSeeded !== 'boolean') {
+          patch.coursesSeeded = true;
+        }
+      }
+      if (Array.isArray(body.hiddenCourseIds)) {
+        patch.hiddenCourseIds = Array.from(new Set(body.hiddenCourseIds.map(String).filter(Boolean)));
       }
       if (Array.isArray(body.subAdmins)) {
         patch.subAdmins = body.subAdmins.map(toSanitizedPublicSubAdmin).filter(Boolean);
@@ -331,6 +340,7 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
           ? localSnap.liveSessions
           : null,
         deletedCourseIds: catalog.deletedCourseIds || [],
+        hiddenCourseIds: catalog.hiddenCourseIds || [],
         coursesSeeded: Boolean(catalog.coursesSeeded),
         liveFetched: Boolean(catalog.liveFetched),
         quotaCooldownActive: Boolean(catalog.quotaCooldownActive),

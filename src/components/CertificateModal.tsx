@@ -3,7 +3,6 @@ import { motion, AnimatePresence } from 'motion/react';
 import { X, CheckCircle, Share2, ShieldCheck, Award, Download, Loader2 } from 'lucide-react';
 import { toPng } from 'html-to-image';
 import html2canvas from 'html2canvas';
-import { CERTIFICATE_EMBEDDED_FONTS_CSS } from '../certificateFonts';
 import { Course } from '../types';
 
 interface CertificateModalProps {
@@ -238,10 +237,34 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
   const containerRef = useRef<HTMLDivElement>(null);
   const [scale, setScale] = useState(1);
 
+  const [embeddedFontsCss, setEmbeddedFontsCss] = useState<string>('');
   const [embeddedLogo, setEmbeddedLogo] = useState<string>(() => {
     if (logoUrl && logoUrl.startsWith('data:image/')) return logoUrl;
     return logoUrl?.trim() || '';
   });
+
+  useEffect(() => {
+    let active = true;
+    const certFontLinkId = 'hamrolms-certificate-google-fonts';
+    if (typeof document !== 'undefined' && !document.getElementById(certFontLinkId)) {
+      const link = document.createElement('link');
+      link.id = certFontLinkId;
+      link.rel = 'stylesheet';
+      link.href =
+        'https://fonts.googleapis.com/css2?family=Cinzel:wght@500;700;800;900&family=Great+Vibes&family=Playfair+Display:ital,wght@0,600;0,800;1,700&display=swap';
+      document.head.appendChild(link);
+    }
+    import('../certificateFonts')
+      .then((mod) => {
+        if (active && mod?.CERTIFICATE_EMBEDDED_FONTS_CSS) {
+          setEmbeddedFontsCss(mod.CERTIFICATE_EMBEDDED_FONTS_CSS);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const [processedDirectorSig, setProcessedDirectorSig] = useState<ProcessedSignature>(() => ({
     src: directorSignatureUrl?.trim() || '',
@@ -470,12 +493,15 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
         console.warn('html2canvas export failed, trying toPng fallback:', canvasErr);
         const placeholderPixel =
           'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+        const resolvedFontsCss =
+          embeddedFontsCss ||
+          (await import('../certificateFonts').then((m) => m.CERTIFICATE_EMBEDDED_FONTS_CSS).catch(() => ''));
 
         dataUrl = await toPng(node, {
           quality: 1.0,
           pixelRatio: 2.5,
           cacheBust: false,
-          fontEmbedCSS: CERTIFICATE_EMBEDDED_FONTS_CSS,
+          fontEmbedCSS: resolvedFontsCss,
           skipFonts: false,
           width: 1000,
           height: 707,
@@ -743,7 +769,7 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
             >
               {/* Embedded Font Definitions for Image Capture */}
               <style>{`
-                ${CERTIFICATE_EMBEDDED_FONTS_CSS}
+                ${embeddedFontsCss}
                 .cert-font-script { font-family: 'Great Vibes', cursive !important; font-weight: 400 !important; }
                 .cert-font-cinzel { font-family: 'Cinzel', Georgia, serif !important; }
                 .cert-font-playfair { font-family: 'Playfair Display', Georgia, serif !important; }

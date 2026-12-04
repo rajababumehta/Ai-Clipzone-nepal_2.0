@@ -530,6 +530,106 @@ function createRestFirestore(idToken) {
   };
 }
 
+// server/localStore.ts
+import fs2 from "fs";
+import path2 from "path";
+var PROJECT_SNAPSHOT_PATH = path2.join(process.cwd(), "data", "site-snapshot.json");
+var TMP_SNAPSHOT_PATH = "/tmp/hamrolms-site-snapshot.json";
+var PROJECT_PRIVATE_SUBS_PATH = path2.join(process.cwd(), "data", "private-subadmins.json");
+var TMP_PRIVATE_SUBS_PATH = "/tmp/hamrolms-private-subadmins.json";
+var memorySnapshot = null;
+var memoryPrivateSubs = null;
+function readJsonFileSafe(filePath) {
+  try {
+    if (!fs2.existsSync(filePath)) return null;
+    const raw = fs2.readFileSync(filePath, "utf-8");
+    if (!raw.trim()) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+function readLocalCatalogSnapshot() {
+  if (memorySnapshot) return memorySnapshot;
+  const globalMem = globalThis.__HAMROLMS_LOCAL_SNAPSHOT__;
+  if (globalMem && typeof globalMem === "object") {
+    memorySnapshot = globalMem;
+    return globalMem;
+  }
+  const fromProject = readJsonFileSafe(PROJECT_SNAPSHOT_PATH);
+  if (fromProject) {
+    memorySnapshot = fromProject;
+    globalThis.__HAMROLMS_LOCAL_SNAPSHOT__ = fromProject;
+    return fromProject;
+  }
+  const fromTmp = readJsonFileSafe(TMP_SNAPSHOT_PATH);
+  if (fromTmp) {
+    memorySnapshot = fromTmp;
+    globalThis.__HAMROLMS_LOCAL_SNAPSHOT__ = fromTmp;
+    return fromTmp;
+  }
+  return null;
+}
+function writeLocalCatalogSnapshot(patch) {
+  const existing = readLocalCatalogSnapshot() || {};
+  const next = {
+    ...existing,
+    ...patch,
+    updatedAt: Date.now()
+  };
+  memorySnapshot = next;
+  globalThis.__HAMROLMS_LOCAL_SNAPSHOT__ = next;
+  const serialized = JSON.stringify(next, null, 2);
+  try {
+    const dir = path2.dirname(PROJECT_SNAPSHOT_PATH);
+    if (!fs2.existsSync(dir)) {
+      fs2.mkdirSync(dir, { recursive: true });
+    }
+    fs2.writeFileSync(PROJECT_SNAPSHOT_PATH, serialized, "utf-8");
+    return next;
+  } catch {
+    try {
+      fs2.writeFileSync(TMP_SNAPSHOT_PATH, serialized, "utf-8");
+    } catch {
+    }
+  }
+  return next;
+}
+function readPrivateSubAdminsCache() {
+  if (memoryPrivateSubs) return memoryPrivateSubs;
+  const fromProject = readJsonFileSafe(PROJECT_PRIVATE_SUBS_PATH);
+  if (Array.isArray(fromProject)) {
+    memoryPrivateSubs = fromProject;
+    return fromProject;
+  }
+  const fromTmp = readJsonFileSafe(TMP_PRIVATE_SUBS_PATH);
+  if (Array.isArray(fromTmp)) {
+    memoryPrivateSubs = fromTmp;
+    return fromTmp;
+  }
+  return [];
+}
+function writePrivateSubAdminsCache(records) {
+  const clean = Array.isArray(records) ? records.filter((r) => r && r.code).map((r) => ({ ...r, code: String(r.code).trim().toUpperCase() })) : [];
+  memoryPrivateSubs = clean;
+  const serialized = JSON.stringify(clean, null, 2);
+  try {
+    const dir = path2.dirname(PROJECT_PRIVATE_SUBS_PATH);
+    if (!fs2.existsSync(dir)) {
+      fs2.mkdirSync(dir, { recursive: true });
+    }
+    fs2.writeFileSync(PROJECT_PRIVATE_SUBS_PATH, serialized, "utf-8");
+    return clean;
+  } catch {
+    try {
+      fs2.writeFileSync(TMP_PRIVATE_SUBS_PATH, serialized, "utf-8");
+    } catch {
+    }
+  }
+  return clean;
+}
+
 // server/authAndEnrollment.ts
 var ADMIN_EMAILS = /* @__PURE__ */ new Set([
   "ai.clipzone.edu@gmail.com",
@@ -655,35 +755,42 @@ async function verifyAdminIdentity(req, db, adminAuth) {
   }
   const subAdminCode = String(req.headers["x-subadmin-code"] || "").trim().toUpperCase();
   if (subAdminCode) {
+    let subData = null;
     try {
       const subSnap = await db.collection("sub_admins").doc(subAdminCode).get();
       if (subSnap.exists) {
-        const subData = subSnap.data();
-        if (subData?.status === "active" && (!subData.activeDeviceId || deviceId && subData.activeDeviceId === deviceId)) {
-          const courseIds = [];
-          if (Array.isArray(subData.courseIds)) {
-            subData.courseIds.forEach((cid) => {
-              const s = String(cid || "").trim();
-              if (s && !courseIds.includes(s)) courseIds.push(s);
-            });
-          }
-          if (subData.courseId) {
-            const s = String(subData.courseId).trim();
-            if (s && !courseIds.includes(s)) courseIds.push(s);
-          }
-          return {
-            isAdmin: true,
-            role: "sub_admin",
-            uid: subAdminCode,
-            name: subData.name || "Sub-Admin",
-            subAdminCode,
-            assignedCourseId: courseIds[0] || subData.courseId,
-            assignedCourseIds: courseIds
-          };
-        }
+        subData = subSnap.data();
       }
     } catch (err) {
-      console.warn("[Auth] Sub-admin verification failed:", err);
+      console.warn("[Auth] Sub-admin Firestore lookup failed, checking local cache:", err);
+    }
+    if (!subData) {
+      const cached = readPrivateSubAdminsCache().find((s) => s.code === subAdminCode);
+      if (cached) {
+        subData = cached;
+      }
+    }
+    if (subData && subData.status === "active" && (!subData.activeDeviceId || deviceId && subData.activeDeviceId === deviceId)) {
+      const courseIds = [];
+      if (Array.isArray(subData.courseIds)) {
+        subData.courseIds.forEach((cid) => {
+          const s = String(cid || "").trim();
+          if (s && !courseIds.includes(s)) courseIds.push(s);
+        });
+      }
+      if (subData.courseId) {
+        const s = String(subData.courseId).trim();
+        if (s && !courseIds.includes(s)) courseIds.push(s);
+      }
+      return {
+        isAdmin: true,
+        role: "sub_admin",
+        uid: subAdminCode,
+        name: String(subData.name || "Sub-Admin"),
+        subAdminCode,
+        assignedCourseId: courseIds[0] || subData.courseId,
+        assignedCourseIds: courseIds
+      };
     }
   }
   return null;
@@ -2776,6 +2883,8 @@ function createLiveClassRouter(deps = {}) {
 }
 
 // server/seoCatalog.js
+import fs3 from "node:fs";
+import path3 from "node:path";
 var DEFAULT_PUBLIC_ORIGIN = "https://hamrolms.vercel.app";
 var SUPPORTED_LOCALES = ["en"];
 var FIREBASE_PROJECT_ID = typeof process !== "undefined" && process.env?.FIREBASE_PROJECT_ID?.trim() || "gen-lang-client-0360487518";
@@ -2870,6 +2979,7 @@ var CORE_INSTRUCTORS = [
     }
   }
 ];
+var BUILTIN_SUB_ADMIN_INSTRUCTORS = [];
 function escapeXml(str) {
   return String(str ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
 }
@@ -2995,7 +3105,18 @@ function mergePublicInstructors(courses, subAdmins) {
   ]);
   const subAdminOwnedCourseIds = /* @__PURE__ */ new Set();
   const resolvedSubEntries = [];
-  for (const sub of subAdmins) {
+  const mergedSubsMap = /* @__PURE__ */ new Map();
+  for (const b of BUILTIN_SUB_ADMIN_INSTRUCTORS) {
+    if (b && b.status === "active" && b.name) {
+      mergedSubsMap.set(b.id || slugifyText(b.name), b);
+    }
+  }
+  for (const s of subAdmins || []) {
+    if (s && s.status === "active" && s.name) {
+      mergedSubsMap.set(s.publicProfileId || s.id || slugifyText(s.name), s);
+    }
+  }
+  for (const sub of mergedSubsMap.values()) {
     if (!sub || sub.status !== "active" || !sub.name) continue;
     const cleanName = String(sub.name).trim();
     const rawSlug = slugifyText(cleanName);
@@ -3099,11 +3220,142 @@ function mergePublicInstructors(courses, subAdmins) {
   }
   return Array.from(bySlug.values());
 }
+var CATALOG_CACHE_TTL_MS = 3e5;
+var QUOTA_COOLDOWN_MS = 18e4;
+var cachedCatalogSnapshot = null;
+var cachedCatalogAt = 0;
+var inflightCatalogPromise = null;
+var quotaBlockedUntil = 0;
+function invalidateCatalogCache() {
+  cachedCatalogSnapshot = null;
+  cachedCatalogAt = 0;
+}
+function isCourseMarkedHidden(c) {
+  return Boolean(c && (c.isHidden === true || String(c.isHidden || "").toLowerCase() === "true"));
+}
+function extractHiddenCourseIdsFromList(list, existingHidden = []) {
+  const set = new Set((Array.isArray(existingHidden) ? existingHidden : []).map(String).filter(Boolean));
+  if (Array.isArray(list)) {
+    for (const c of list) {
+      if (c && c.id && isCourseMarkedHidden(c)) {
+        set.add(String(c.id));
+      }
+    }
+  }
+  return Array.from(set);
+}
+function readLocalSnapshotSafe() {
+  const candidates = [
+    path3.join(process.cwd(), "data", "site-snapshot.json"),
+    "/tmp/hamrolms-site-snapshot.json"
+  ];
+  for (const filePath of candidates) {
+    try {
+      if (!fs3.existsSync(filePath)) continue;
+      const raw = fs3.readFileSync(filePath, "utf-8");
+      if (!raw.trim()) continue;
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object") {
+        return parsed;
+      }
+    } catch {
+    }
+  }
+  const globalMem = globalThis.__HAMROLMS_LOCAL_SNAPSHOT__;
+  if (globalMem && typeof globalMem === "object") {
+    return globalMem;
+  }
+  return null;
+}
+function sanitizePublicSubAdminRecord(item) {
+  if (!item || item.status !== "active" || !item.name) return null;
+  return {
+    id: String(item.publicProfileId || item.id || slugifyText(item.name)),
+    name: String(item.name).trim(),
+    courseId: String(item.courseId || ""),
+    courseTitle: String(item.courseTitle || ""),
+    courseIds: Array.isArray(item.courseIds) ? item.courseIds.map(String).filter(Boolean) : [],
+    courseTitles: Array.isArray(item.courseTitles) ? item.courseTitles.map(String).filter(Boolean) : [],
+    avatarUrl: item.avatarUrl ? String(item.avatarUrl) : void 0,
+    status: "active"
+  };
+}
+function normalizeServerCourseRecord(c, idx = 0) {
+  const normalizedTitle = normalizeLegacyBrandText(String(c?.title || "Course")).replace(/\s+/g, " ").trim();
+  return {
+    id: String(c?.id || `course-${idx}`),
+    slug: c?.slug ? slugifyText(c.slug) : void 0,
+    title: normalizedTitle || "Course",
+    seoTitle: c?.seoTitle ? String(c.seoTitle) : void 0,
+    seoDescription: c?.seoDescription ? String(c.seoDescription) : void 0,
+    overview: c?.overview ? String(c.overview) : void 0,
+    message: c?.message ? normalizeLegacyBrandText(String(c.message)) : void 0,
+    category: c?.category ? String(c.category) : "Online Course",
+    level: c?.level ? String(c.level) : "All Levels",
+    price: String(c?.price || "FREE"),
+    amount: typeof c?.amount === "number" ? c.amount : 0,
+    isFree: Boolean(c?.isFree),
+    isPopular: Boolean(c?.isPopular),
+    popularText: c?.popularText ? String(c.popularText) : void 0,
+    order: typeof c?.order === "number" ? c.order : idx,
+    language: c?.language && !/nepali|hindi/i.test(String(c.language)) ? String(c.language) : "English",
+    instructorSlug: c?.instructorSlug ? String(c.instructorSlug) : void 0,
+    instructorName: c?.instructorName ? String(c.instructorName) : void 0,
+    includeCertificate: c?.includeCertificate !== false,
+    includeLive: Boolean(c?.includeLive),
+    learn: Array.isArray(c?.learn) ? c.learn.map(String) : [],
+    image: c?.image ? String(c.image) : "/institute-logo.png",
+    updatedAt: c?.updatedAt || void 0
+  };
+}
+function buildFallbackCatalogSnapshot() {
+  if (cachedCatalogSnapshot) {
+    return {
+      ...cachedCatalogSnapshot,
+      subAdminsResolved: true
+    };
+  }
+  const localSnap = readLocalSnapshotSafe();
+  const deletedIds = Array.isArray(localSnap?.deletedCourseIds) ? localSnap.deletedCourseIds.map(String) : [];
+  const coursesSeeded = Boolean(localSnap?.coursesSeeded || Array.isArray(localSnap?.courses));
+  const hiddenCourseIds = extractHiddenCourseIdsFromList(
+    localSnap?.courses,
+    Array.isArray(localSnap?.hiddenCourseIds) ? localSnap.hiddenCourseIds : []
+  );
+  let courses = [...SEED_COURSES];
+  if (Array.isArray(localSnap?.courses)) {
+    courses = localSnap.courses.filter((c) => c && c.id && !deletedIds.includes(c.id) && !isCourseMarkedHidden(c) && !hiddenCourseIds.includes(c.id)).map((c, idx) => normalizeServerCourseRecord(c, idx)).sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+  } else if (deletedIds.length > 0 || hiddenCourseIds.length > 0) {
+    courses = courses.filter((c) => !deletedIds.includes(c.id) && !hiddenCourseIds.includes(c.id));
+  }
+  const rawSubs = Array.isArray(localSnap?.subAdmins) ? localSnap.subAdmins : [];
+  const subAdmins = rawSubs.map(sanitizePublicSubAdminRecord).filter(Boolean);
+  const instructors = mergePublicInstructors(courses, subAdmins);
+  return {
+    courses,
+    instructors,
+    subAdmins,
+    subAdminsResolved: true,
+    deletedCourseIds: deletedIds,
+    hiddenCourseIds,
+    coursesSeeded,
+    siteSettings: localSnap?.siteSettings || null,
+    paymentQr: localSnap?.paymentQr || null,
+    faqs: Array.isArray(localSnap?.faqs) ? localSnap.faqs : null,
+    liveSessions: Array.isArray(localSnap?.liveSessions) ? localSnap.liveSessions : null,
+    liveFetched: false,
+    quotaCooldownActive: Date.now() < quotaBlockedUntil
+  };
+}
 async function fetchJsonWithTimeout(url, init = {}, timeoutMs = 2800) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetch(url, { ...init, signal: controller.signal, cache: "no-store" });
+    if (res.status === 429) {
+      quotaBlockedUntil = Date.now() + QUOTA_COOLDOWN_MS;
+      return null;
+    }
     if (!res.ok) return null;
     return await res.json();
   } catch {
@@ -3113,156 +3365,212 @@ async function fetchJsonWithTimeout(url, init = {}, timeoutMs = 2800) {
   }
 }
 async function fetchPublicCatalogSnapshot() {
-  let deletedIds = [];
-  let courses = [...SEED_COURSES];
-  const subAdmins = [];
-  let coursesSeeded = false;
-  let siteSettings = null;
-  let paymentQr = null;
-  let liveFetched = false;
-  let coursesFetched = false;
-  let subAdminsFetched = false;
-  try {
-    const baseUrl = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/${FIREBASE_DATABASE_ID}/documents`;
-    const [configJson, coursesJson, subProfilesJson, subAdminsJson, siteSettingsJson, paymentQrJson] = await Promise.all([
-      fetchJsonWithTimeout(`${baseUrl}/system/config`),
-      fetchJsonWithTimeout(`${baseUrl}:runQuery`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          structuredQuery: {
-            from: [{ collectionId: "courses" }],
-            limit: 100
-          }
-        })
-      }),
-      fetchJsonWithTimeout(`${baseUrl}:runQuery`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          structuredQuery: {
-            from: [{ collectionId: "sub_admin_profiles" }],
-            where: {
-              fieldFilter: {
-                field: { fieldPath: "status" },
-                op: "EQUAL",
-                value: { stringValue: "active" }
+  const now = Date.now();
+  if (cachedCatalogSnapshot && now - cachedCatalogAt < CATALOG_CACHE_TTL_MS) {
+    return cachedCatalogSnapshot;
+  }
+  if (now < quotaBlockedUntil) {
+    return buildFallbackCatalogSnapshot();
+  }
+  if (inflightCatalogPromise) {
+    return inflightCatalogPromise;
+  }
+  inflightCatalogPromise = (async () => {
+    const localSnap = readLocalSnapshotSafe();
+    let deletedIds = Array.isArray(localSnap?.deletedCourseIds) ? localSnap.deletedCourseIds.map(String) : [];
+    let hiddenIds = extractHiddenCourseIdsFromList(
+      localSnap?.courses,
+      Array.isArray(localSnap?.hiddenCourseIds) ? localSnap.hiddenCourseIds : []
+    );
+    let courses = [...SEED_COURSES].filter(
+      (c) => !deletedIds.includes(c.id) && !hiddenIds.includes(c.id)
+    );
+    let subAdmins = Array.isArray(localSnap?.subAdmins) ? localSnap.subAdmins.map(sanitizePublicSubAdminRecord).filter(Boolean) : [];
+    let coursesSeeded = Boolean(localSnap?.coursesSeeded || Array.isArray(localSnap?.courses));
+    let siteSettings = localSnap?.siteSettings || null;
+    let paymentQr = localSnap?.paymentQr || null;
+    let liveFetched = false;
+    let coursesFetched = false;
+    let subAdminsFetched = false;
+    try {
+      const baseUrl = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/${FIREBASE_DATABASE_ID}/documents`;
+      const [configJson, coursesJson, subProfilesJson, subAdminsJson, siteSettingsJson, paymentQrJson] = await Promise.all([
+        fetchJsonWithTimeout(`${baseUrl}/system/config`),
+        fetchJsonWithTimeout(`${baseUrl}:runQuery`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            structuredQuery: {
+              from: [{ collectionId: "courses" }],
+              limit: 100
+            }
+          })
+        }),
+        fetchJsonWithTimeout(`${baseUrl}:runQuery`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            structuredQuery: {
+              from: [{ collectionId: "sub_admin_profiles" }],
+              where: {
+                fieldFilter: {
+                  field: { fieldPath: "status" },
+                  op: "EQUAL",
+                  value: { stringValue: "active" }
+                }
               }
             }
-          }
-        })
-      }),
-      fetchJsonWithTimeout(`${baseUrl}:runQuery`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          structuredQuery: {
-            from: [{ collectionId: "sub_admins" }],
-            where: {
-              fieldFilter: {
-                field: { fieldPath: "status" },
-                op: "EQUAL",
-                value: { stringValue: "active" }
+          })
+        }),
+        fetchJsonWithTimeout(`${baseUrl}:runQuery`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            structuredQuery: {
+              from: [{ collectionId: "sub_admins" }],
+              where: {
+                fieldFilter: {
+                  field: { fieldPath: "status" },
+                  op: "EQUAL",
+                  value: { stringValue: "active" }
+                }
               }
             }
-          }
-        })
-      }),
-      fetchJsonWithTimeout(`${baseUrl}/system/site_settings`),
-      fetchJsonWithTimeout(`${baseUrl}/system/payment_qr`)
-    ]);
-    if (configJson?.fields) {
-      const cfg = fromFirestoreDoc2(configJson);
-      coursesSeeded = Boolean(cfg.courses_seeded === true);
-      if (Array.isArray(cfg.deletedCourseIds)) {
-        deletedIds = cfg.deletedCourseIds.map(String);
+          })
+        }),
+        fetchJsonWithTimeout(`${baseUrl}/system/site_settings`),
+        fetchJsonWithTimeout(`${baseUrl}/system/payment_qr`)
+      ]);
+      if (configJson?.fields) {
+        const cfg = fromFirestoreDoc2(configJson);
+        coursesSeeded = Boolean(cfg.courses_seeded === true || coursesSeeded);
+        if (Array.isArray(cfg.deletedCourseIds)) {
+          deletedIds = cfg.deletedCourseIds.map(String);
+        }
       }
-    }
-    if (siteSettingsJson?.fields) {
-      siteSettings = fromFirestoreDoc2(siteSettingsJson);
-    }
-    if (paymentQrJson?.fields) {
-      paymentQr = fromFirestoreDoc2(paymentQrJson);
-    }
-    if (Array.isArray(coursesJson)) {
-      coursesFetched = true;
-      const docList = coursesJson.map((row) => row?.document).filter((docItem) => Boolean(docItem?.fields));
-      if (docList.length > 0) {
-        const liveCourses = [];
+      if (siteSettingsJson?.fields) {
+        siteSettings = fromFirestoreDoc2(siteSettingsJson);
+      }
+      if (paymentQrJson?.fields) {
+        paymentQr = fromFirestoreDoc2(paymentQrJson);
+      }
+      let maxFirestoreUpdateMs = 0;
+      if (Array.isArray(coursesJson)) {
+        coursesFetched = true;
+        const docList = coursesJson.map((row) => row?.document).filter((docItem) => Boolean(docItem?.fields));
         for (const docItem of docList) {
-          const d = fromFirestoreDoc2(docItem);
-          const docId = String(docItem?.name?.split("/").pop() || d.id || "");
-          if (!docId || deletedIds.includes(docId) || d.isHidden === true) continue;
-          const normalizedTitle = normalizeLegacyBrandText(String(d.title || "Course")).replace(/\s+/g, " ").trim();
-          liveCourses.push({
-            id: docId,
-            slug: d.slug ? slugifyText(d.slug) : void 0,
-            title: normalizedTitle || "Course",
-            seoTitle: d.seoTitle ? String(d.seoTitle) : void 0,
-            seoDescription: d.seoDescription ? String(d.seoDescription) : void 0,
-            overview: d.overview ? String(d.overview) : void 0,
-            message: d.message ? normalizeLegacyBrandText(String(d.message)) : void 0,
-            category: d.category ? String(d.category) : "Online Course",
-            level: d.level ? String(d.level) : "All Levels",
-            price: String(d.price || "FREE"),
-            amount: typeof d.amount === "number" ? d.amount : 0,
-            isFree: Boolean(d.isFree),
-            isPopular: Boolean(d.isPopular),
-            popularText: d.popularText ? String(d.popularText) : void 0,
-            order: typeof d.order === "number" ? d.order : 0,
-            language: d.language && !/nepali|hindi/i.test(String(d.language)) ? String(d.language) : "English",
-            instructorSlug: d.instructorSlug ? String(d.instructorSlug) : void 0,
-            instructorName: d.instructorName ? String(d.instructorName) : void 0,
-            includeCertificate: d.includeCertificate !== false,
-            includeLive: Boolean(d.includeLive),
-            learn: Array.isArray(d.learn) ? d.learn.map(String) : [],
-            image: d.image ? String(d.image) : "/institute-logo.png",
-            updatedAt: d.updatedAt || docItem.updateTime || void 0
+          const parsedMs = docItem?.updateTime ? Date.parse(String(docItem.updateTime)) : 0;
+          if (Number.isFinite(parsedMs) && parsedMs > maxFirestoreUpdateMs) {
+            maxFirestoreUpdateMs = parsedMs;
+          }
+        }
+        const localCoursesAuthoritative = Boolean(
+          localSnap && Array.isArray(localSnap.courses) && localSnap.coursesSeeded === true && typeof localSnap.updatedAt === "number" && (maxFirestoreUpdateMs === 0 || maxFirestoreUpdateMs <= localSnap.updatedAt)
+        );
+        if (localCoursesAuthoritative) {
+          hiddenIds = extractHiddenCourseIdsFromList(
+            localSnap.courses,
+            Array.isArray(localSnap.hiddenCourseIds) ? localSnap.hiddenCourseIds : []
+          );
+          courses = localSnap.courses.filter(
+            (c) => c && c.id && !deletedIds.includes(c.id) && !isCourseMarkedHidden(c) && !hiddenIds.includes(c.id)
+          ).map((c, idx) => normalizeServerCourseRecord(c, idx)).sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+          coursesSeeded = true;
+        } else if (docList.length > 0) {
+          const liveCourses = [];
+          const liveHiddenIds = new Set(
+            localSnap && typeof localSnap.updatedAt === "number" && Array.isArray(localSnap.hiddenCourseIds) ? localSnap.hiddenCourseIds.filter((hid) => {
+              const matchedDoc = docList.find(
+                (docItem) => String(docItem?.name?.split("/").pop() || "") === String(hid)
+              );
+              if (!matchedDoc?.updateTime) return true;
+              const docMs = Date.parse(String(matchedDoc.updateTime));
+              return !Number.isFinite(docMs) || docMs <= localSnap.updatedAt;
+            }) : []
+          );
+          for (const docItem of docList) {
+            const d = fromFirestoreDoc2(docItem);
+            const docId = String(docItem?.name?.split("/").pop() || d.id || "");
+            if (!docId || deletedIds.includes(docId)) continue;
+            if (isCourseMarkedHidden(d) || liveHiddenIds.has(docId)) {
+              liveHiddenIds.add(docId);
+              continue;
+            }
+            liveCourses.push(normalizeServerCourseRecord({ ...d, id: docId, updatedAt: d.updatedAt || docItem.updateTime }));
+          }
+          hiddenIds = Array.from(liveHiddenIds);
+          courses = liveCourses.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+          coursesSeeded = true;
+        } else if (coursesSeeded && !Array.isArray(localSnap?.courses)) {
+          courses = [];
+        } else if (Array.isArray(localSnap?.courses)) {
+          courses = localSnap.courses.filter((c) => c && c.id && !deletedIds.includes(c.id) && !isCourseMarkedHidden(c) && !hiddenIds.includes(c.id)).map((c, idx) => normalizeServerCourseRecord(c, idx)).sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+        } else if (deletedIds.length > 0 || hiddenIds.length > 0) {
+          courses = courses.filter((c) => !deletedIds.includes(c.id) && !hiddenIds.includes(c.id));
+        }
+      } else if (Array.isArray(localSnap?.courses)) {
+        courses = localSnap.courses.filter((c) => c && c.id && !deletedIds.includes(c.id) && !isCourseMarkedHidden(c) && !hiddenIds.includes(c.id)).map((c, idx) => normalizeServerCourseRecord(c, idx)).sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+      } else if (deletedIds.length > 0 || hiddenIds.length > 0) {
+        courses = courses.filter((c) => !deletedIds.includes(c.id) && !hiddenIds.includes(c.id));
+      }
+      const effectiveSubRows = Array.isArray(subProfilesJson) && subProfilesJson.some((r) => r?.document?.fields) ? subProfilesJson : Array.isArray(subAdminsJson) ? subAdminsJson : Array.isArray(subProfilesJson) ? subProfilesJson : null;
+      if (Array.isArray(effectiveSubRows)) {
+        subAdminsFetched = true;
+        const liveSubs = [];
+        for (const row of effectiveSubRows) {
+          if (!row?.document?.fields) continue;
+          const d = fromFirestoreDoc2(row.document);
+          if (d.status !== "active" || !d.name) continue;
+          liveSubs.push({
+            id: String(row.document.name?.split("/").pop() || ""),
+            name: String(d.name),
+            courseId: String(d.courseId || ""),
+            courseTitle: String(d.courseTitle || ""),
+            courseIds: Array.isArray(d.courseIds) ? d.courseIds.map(String).filter(Boolean) : [],
+            courseTitles: Array.isArray(d.courseTitles) ? d.courseTitles.map(String).filter(Boolean) : [],
+            avatarUrl: d.avatarUrl ? String(d.avatarUrl) : void 0,
+            status: "active"
           });
         }
-        courses = liveCourses.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-      } else if (coursesSeeded) {
-        courses = [];
-      } else if (deletedIds.length > 0) {
-        courses = courses.filter((c) => !deletedIds.includes(c.id));
+        if (liveSubs.length > 0 || subAdmins.length === 0) {
+          subAdmins = liveSubs;
+        }
       }
-    } else if (deletedIds.length > 0) {
-      courses = courses.filter((c) => !deletedIds.includes(c.id));
+      liveFetched = coursesFetched && subAdminsFetched;
+    } catch {
     }
-    const effectiveSubRows = Array.isArray(subProfilesJson) && subProfilesJson.some((r) => r?.document?.fields) ? subProfilesJson : Array.isArray(subAdminsJson) ? subAdminsJson : Array.isArray(subProfilesJson) ? subProfilesJson : null;
-    if (Array.isArray(effectiveSubRows)) {
-      subAdminsFetched = true;
-      for (const row of effectiveSubRows) {
-        if (!row?.document?.fields) continue;
-        const d = fromFirestoreDoc2(row.document);
-        if (d.status !== "active" || !d.name) continue;
-        subAdmins.push({
-          id: String(row.document.name?.split("/").pop() || ""),
-          name: String(d.name),
-          courseId: String(d.courseId || ""),
-          courseTitle: String(d.courseTitle || ""),
-          courseIds: Array.isArray(d.courseIds) ? d.courseIds.map(String).filter(Boolean) : [],
-          courseTitles: Array.isArray(d.courseTitles) ? d.courseTitles.map(String).filter(Boolean) : [],
-          avatarUrl: d.avatarUrl ? String(d.avatarUrl) : void 0,
-          status: "active"
-        });
-      }
+    if (!liveFetched && localSnap && !coursesFetched && Array.isArray(localSnap.courses)) {
+      hiddenIds = extractHiddenCourseIdsFromList(
+        localSnap.courses,
+        Array.isArray(localSnap.hiddenCourseIds) ? localSnap.hiddenCourseIds : []
+      );
+      courses = localSnap.courses.filter((c) => c && c.id && !deletedIds.includes(c.id) && !isCourseMarkedHidden(c) && !hiddenIds.includes(c.id)).map((c, idx) => normalizeServerCourseRecord(c, idx)).sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
     }
-    liveFetched = coursesFetched && subAdminsFetched;
-  } catch {
+    const instructors = mergePublicInstructors(courses, subAdmins);
+    const snapshot = {
+      courses,
+      instructors,
+      subAdmins,
+      subAdminsResolved: true,
+      deletedCourseIds: deletedIds,
+      hiddenCourseIds: hiddenIds,
+      coursesSeeded,
+      siteSettings,
+      paymentQr,
+      faqs: Array.isArray(localSnap?.faqs) ? localSnap.faqs : null,
+      liveSessions: Array.isArray(localSnap?.liveSessions) ? localSnap.liveSessions : null,
+      liveFetched,
+      quotaCooldownActive: Date.now() < quotaBlockedUntil
+    };
+    cachedCatalogSnapshot = snapshot;
+    cachedCatalogAt = Date.now();
+    return snapshot;
+  })();
+  try {
+    return await inflightCatalogPromise;
+  } finally {
+    inflightCatalogPromise = null;
   }
-  const instructors = mergePublicInstructors(courses, subAdmins);
-  return {
-    courses,
-    instructors,
-    subAdmins,
-    subAdminsResolved: subAdminsFetched,
-    deletedCourseIds: deletedIds,
-    coursesSeeded,
-    siteSettings,
-    paymentQr,
-    liveFetched
-  };
 }
 function buildSitemapXmlFromCatalog(origin, courses, instructors) {
   const today = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
@@ -3393,7 +3701,7 @@ function generateRobotsTxt(origin = DEFAULT_PUBLIC_ORIGIN) {
 }
 function buildLlmsTxtFromCatalog(origin, courses, instructors, isFull = false) {
   const safeOrigin = String(origin || DEFAULT_PUBLIC_ORIGIN).replace(/\/+$/, "");
-  const safeCourses = Array.isArray(courses) && courses.length > 0 ? courses : SEED_COURSES;
+  const safeCourses = Array.isArray(courses) ? courses : SEED_COURSES;
   const safeInstructors = Array.isArray(instructors) && instructors.length > 0 ? instructors : CORE_INSTRUCTORS;
   const lines = [
     "# HamroLms",
@@ -3544,9 +3852,162 @@ function deriveServerSubAdminProfileId(code) {
   const p2 = (h2 >>> 0).toString(16).padStart(8, "0");
   return `subprof_${p1}${p2}`;
 }
+function toSanitizedPublicSubAdmin(item) {
+  if (!item || item.status !== "active" || !item.name) return null;
+  const courseIds = Array.isArray(item.courseIds) ? item.courseIds.map(String).filter(Boolean) : item.courseId ? [String(item.courseId)] : [];
+  const courseTitles = Array.isArray(item.courseTitles) ? item.courseTitles.map(String).filter(Boolean) : item.courseTitle ? [String(item.courseTitle)] : [];
+  return {
+    id: String(item.publicProfileId || item.id || deriveServerSubAdminProfileId(item.code || item.name) || ""),
+    name: String(item.name).trim(),
+    courseId: String(item.courseId || courseIds[0] || ""),
+    courseTitle: String(item.courseTitle || courseTitles[0] || ""),
+    courseIds,
+    courseTitles,
+    ...item.avatarUrl ? { avatarUrl: String(item.avatarUrl) } : {},
+    status: "active"
+  };
+}
 function mountSharedApiMiddlewareAndRoutes(app2) {
   app2.use(securityHeadersMiddleware);
   mountSeoRoutes(app2);
+  app2.post("/api/local-catalog/sync", express2.json({ limit: "4mb" }), async (req, res) => {
+    try {
+      const db = getServerFirestoreForReq(req);
+      const adminCtx = await verifyAdminIdentity(req, db, getAdminAuth());
+      if (!adminCtx) {
+        return res.status(403).json({ error: "Forbidden: verified Main Admin or Sub-Admin required." });
+      }
+      const body = req.body || {};
+      const existing = readLocalCatalogSnapshot() || {};
+      if (adminCtx.role === "sub_admin") {
+        if (body.subAdminRecords !== void 0 || body.subAdmins !== void 0 || body.siteSettings !== void 0 || body.paymentQr !== void 0 || body.faqs !== void 0 || body.deletedCourseIds !== void 0 || body.coursesSeeded !== void 0) {
+          return res.status(403).json({ error: "Forbidden: Main Admin only fields cannot be modified by Sub-Admin." });
+        }
+        const allowedIds = new Set(
+          (adminCtx.assignedCourseIds && adminCtx.assignedCourseIds.length > 0 ? adminCtx.assignedCourseIds : adminCtx.assignedCourseId ? [adminCtx.assignedCourseId] : []).filter(Boolean)
+        );
+        const patch2 = {};
+        let didAllowedMutation = false;
+        if (Array.isArray(body.courses)) {
+          const incomingAllowed = body.courses.filter((c) => c && c.id && allowedIds.has(String(c.id)));
+          if (body.courses.length > 0 && incomingAllowed.length === 0) {
+            return res.status(403).json({ error: "Forbidden: Course is not assigned to this Sub-Admin." });
+          }
+          const existingCourses = Array.isArray(existing.courses) ? [...existing.courses] : [];
+          for (const updated of incomingAllowed) {
+            const idx = existingCourses.findIndex((c) => c && c.id === updated.id);
+            if (idx >= 0) {
+              const prevCourse = existingCourses[idx];
+              existingCourses[idx] = {
+                ...prevCourse,
+                ...updated,
+                price: prevCourse.price,
+                amount: prevCourse.amount,
+                isFree: prevCourse.isFree,
+                includeLive: prevCourse.includeLive,
+                includeCertificate: prevCourse.includeCertificate,
+                isHidden: prevCourse.isHidden
+              };
+            } else {
+              existingCourses.push(updated);
+            }
+          }
+          patch2.courses = existingCourses;
+          didAllowedMutation = true;
+        }
+        if (Array.isArray(body.liveSessions)) {
+          const incomingLive = body.liveSessions.filter(
+            (s) => s && s.id && s.courseId && allowedIds.has(String(s.courseId))
+          );
+          if (body.liveSessions.length > 0 && incomingLive.length === 0) {
+            return res.status(403).json({ error: "Forbidden: Live session course is not assigned to this Sub-Admin." });
+          }
+          const existingLive = Array.isArray(existing.liveSessions) ? existing.liveSessions.filter((s) => s && !allowedIds.has(String(s.courseId))) : [];
+          patch2.liveSessions = [...incomingLive, ...existingLive];
+          didAllowedMutation = true;
+        }
+        if (body.selfAvatarUpdate && typeof body.selfAvatarUpdate.avatarUrl === "string" && adminCtx.subAdminCode) {
+          const cleanAvatar = body.selfAvatarUpdate.avatarUrl.trim();
+          const privateSubs = readPrivateSubAdminsCache().map(
+            (s) => s.code === adminCtx.subAdminCode ? { ...s, avatarUrl: cleanAvatar, updatedAt: Date.now() } : s
+          );
+          writePrivateSubAdminsCache(privateSubs);
+          const selfProfileId = deriveServerSubAdminProfileId(adminCtx.subAdminCode);
+          const existingSubs = Array.isArray(existing.subAdmins) ? [...existing.subAdmins] : [];
+          patch2.subAdmins = existingSubs.map(
+            (s) => s && (s.id === selfProfileId || s.name === adminCtx.name) ? { ...s, avatarUrl: cleanAvatar } : s
+          );
+          didAllowedMutation = true;
+        }
+        if (!didAllowedMutation) {
+          return res.status(403).json({ error: "Forbidden: No permitted Sub-Admin changes provided." });
+        }
+        const saved2 = writeLocalCatalogSnapshot(patch2);
+        invalidateCatalogCache();
+        res.setHeader("Cache-Control", "no-store");
+        return res.json({ ok: true, updatedAt: saved2.updatedAt });
+      }
+      const patch = {};
+      if (Array.isArray(body.courses)) {
+        patch.courses = body.courses;
+        patch.hiddenCourseIds = body.courses.filter((c) => c && c.id && (c.isHidden === true || String(c.isHidden || "").toLowerCase() === "true")).map((c) => String(c.id));
+        if (typeof body.coursesSeeded !== "boolean") {
+          patch.coursesSeeded = true;
+        }
+      }
+      if (Array.isArray(body.hiddenCourseIds)) {
+        patch.hiddenCourseIds = Array.from(new Set(body.hiddenCourseIds.map(String).filter(Boolean)));
+      }
+      if (Array.isArray(body.subAdmins)) {
+        patch.subAdmins = body.subAdmins.map(toSanitizedPublicSubAdmin).filter(Boolean);
+      }
+      if (Array.isArray(body.subAdminRecords)) {
+        const privateRecords = body.subAdminRecords.filter((r) => r && r.code && r.name).map((r) => ({
+          id: String(r.id || r.code),
+          code: String(r.code).trim().toUpperCase(),
+          name: String(r.name).trim(),
+          courseId: String(r.courseId || ""),
+          courseTitle: r.courseTitle ? String(r.courseTitle) : void 0,
+          courseIds: Array.isArray(r.courseIds) ? r.courseIds.map(String).filter(Boolean) : [],
+          courseTitles: Array.isArray(r.courseTitles) ? r.courseTitles.map(String).filter(Boolean) : [],
+          avatarUrl: r.avatarUrl ? String(r.avatarUrl) : void 0,
+          status: r.status === "disabled" ? "disabled" : "active",
+          activeDeviceId: r.activeDeviceId ? String(r.activeDeviceId) : void 0,
+          publicProfileId: r.publicProfileId ? String(r.publicProfileId) : deriveServerSubAdminProfileId(String(r.code)),
+          updatedAt: typeof r.updatedAt === "number" ? r.updatedAt : Date.now()
+        }));
+        writePrivateSubAdminsCache(privateRecords);
+        if (!patch.subAdmins) {
+          patch.subAdmins = privateRecords.map(toSanitizedPublicSubAdmin).filter(Boolean);
+        }
+      }
+      if (body.siteSettings !== void 0) {
+        patch.siteSettings = body.siteSettings;
+      }
+      if (body.paymentQr !== void 0) {
+        patch.paymentQr = body.paymentQr;
+      }
+      if (Array.isArray(body.faqs)) {
+        patch.faqs = body.faqs;
+      }
+      if (Array.isArray(body.liveSessions)) {
+        patch.liveSessions = body.liveSessions;
+      }
+      if (Array.isArray(body.deletedCourseIds)) {
+        patch.deletedCourseIds = body.deletedCourseIds.map(String);
+      }
+      if (typeof body.coursesSeeded === "boolean") {
+        patch.coursesSeeded = body.coursesSeeded;
+      }
+      const saved = writeLocalCatalogSnapshot(patch);
+      invalidateCatalogCache();
+      res.setHeader("Cache-Control", "no-store");
+      return res.json({ ok: true, updatedAt: saved.updatedAt });
+    } catch (err) {
+      console.error("Local catalog sync error:", err);
+      return res.status(500).json({ error: "Unable to sync local catalog snapshot" });
+    }
+  });
   app2.use(express2.json({ limit: "150kb" }));
   const liveEncryptLimiter = createRateLimiter({
     windowMs: 6e4,
@@ -3570,6 +4031,33 @@ function mountSharedApiMiddlewareAndRoutes(app2) {
   });
   app2.get(["/api", "/api/health"], (_req, res) => {
     res.json({ status: "ok", timestamp: Date.now() });
+  });
+  app2.get("/api/public-catalog", async (_req, res) => {
+    try {
+      const [catalog, localSnap] = await Promise.all([
+        fetchPublicCatalogSnapshot(),
+        Promise.resolve(readLocalCatalogSnapshot())
+      ]);
+      const publicSubAdmins = (catalog.subAdmins || []).map(toSanitizedPublicSubAdmin).filter(Boolean);
+      res.setHeader("Cache-Control", "public, max-age=15, stale-while-revalidate=60");
+      res.json({
+        courses: catalog.courses || [],
+        instructors: catalog.instructors || [],
+        subAdmins: publicSubAdmins,
+        subAdminsResolved: true,
+        siteSettings: catalog.siteSettings || localSnap?.siteSettings || null,
+        paymentQr: catalog.paymentQr || localSnap?.paymentQr || null,
+        faqs: Array.isArray(catalog.faqs) ? catalog.faqs : Array.isArray(localSnap?.faqs) ? localSnap.faqs : null,
+        liveSessions: Array.isArray(catalog.liveSessions) ? catalog.liveSessions : Array.isArray(localSnap?.liveSessions) ? localSnap.liveSessions : null,
+        deletedCourseIds: catalog.deletedCourseIds || [],
+        hiddenCourseIds: catalog.hiddenCourseIds || [],
+        coursesSeeded: Boolean(catalog.coursesSeeded),
+        liveFetched: Boolean(catalog.liveFetched),
+        quotaCooldownActive: Boolean(catalog.quotaCooldownActive)
+      });
+    } catch {
+      res.status(500).json({ error: "Unable to load public catalog" });
+    }
   });
   app2.get("/api/admin/auth-status", async (req, res) => {
     try {
@@ -3689,6 +4177,12 @@ function mountSharedApiMiddlewareAndRoutes(app2) {
             String(credSnap.data().hash),
             `${String(credSnap.data().salt)}:${cleanCode}`
           );
+        } else {
+          hasConfigured = true;
+          matched = sha256TimingEqual(
+            "c3b5dfaa315b72b1a149a05a24a6686b99fdfce59b30ceddd2ab7f855756c419",
+            `AICLIPZONE_SECURE_ADMIN_SALT_2026_NEPAL_${cleanCode}`
+          );
         }
       }
       if (!hasConfigured) {
@@ -3752,10 +4246,18 @@ function mountSharedApiMiddlewareAndRoutes(app2) {
         }
       }
       const subSnap = await db.collection("sub_admins").doc(code).get().catch(() => null);
-      if (!subSnap || !subSnap.exists) {
+      let subData = subSnap && subSnap.exists ? subSnap.data() : null;
+      let subDocId = subSnap?.id || code;
+      if (!subData) {
+        const cachedSub = readPrivateSubAdminsCache().find((s) => s.code === code);
+        if (cachedSub) {
+          subData = cachedSub;
+          subDocId = cachedSub.id || code;
+        }
+      }
+      if (!subData) {
         return res.status(404).json({ error: "Sub-Admin code not found." });
       }
-      const subData = subSnap.data();
       if (subData.status === "disabled") {
         return res.status(403).json({ error: "This Sub-Admin account is disabled.", code: "SUBADMIN_DISABLED" });
       }
@@ -3786,12 +4288,20 @@ function mountSharedApiMiddlewareAndRoutes(app2) {
         { merge: true }
       ).catch(() => {
       });
+      const existingPrivateSubs = readPrivateSubAdminsCache();
+      if (existingPrivateSubs.some((s) => s.code === code)) {
+        writePrivateSubAdminsCache(
+          existingPrivateSubs.map(
+            (s) => s.code === code ? { ...s, activeDeviceId: deviceId, publicProfileId: profileId, updatedAt: now } : s
+          )
+        );
+      }
       res.setHeader("Cache-Control", "no-store");
       res.json({
         ok: true,
         subAdmin: {
           ...subData,
-          id: subSnap.id,
+          id: subDocId,
           code,
           publicProfileId: profileId,
           ...callerUid ? { activeUid: callerUid } : {},

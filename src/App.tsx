@@ -1,6 +1,5 @@
-import React, { useState, useEffect, useRef, useCallback, useMemo, FormEvent } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo, FormEvent, lazy, Suspense } from 'react';
 import { motion, AnimatePresence, type Variants } from 'motion/react';
-import QRCode from 'qrcode';
 import { 
   Sparkles, 
   Video, 
@@ -78,6 +77,7 @@ import { onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndP
 import {
   db,
   auth,
+  clearCachedRestBootstrap,
   consumeEarlyCoreBootstrap,
   consumeEarlySecondaryBootstrap,
   fetchServerPublicCatalog,
@@ -85,29 +85,80 @@ import {
   isFirestoreQuotaError,
   markFirestoreQuotaExceeded,
 } from './firebase';
-import { CertificateModal } from './components/CertificateModal';
-import { ImageAdjustModal } from './components/ImageAdjustModal';
-import { AdminDashboardModal } from './components/AdminDashboardModal';
-import { AskChatModal } from './components/AskChatModal';
 import { VerifiedBadge } from './components/VerifiedBadge';
-import { PdfViewerModal } from './components/PdfViewerModal';
-import { NotificationPromptModal } from './components/NotificationPromptModal';
-import { NotificationCenterModal } from './components/NotificationCenterModal';
-import { LiveSessionsPanel, SaveLiveSessionInput } from './components/LiveSessionsPanel';
-import { CourseEnrollPage } from './components/CourseEnrollPage';
-import { CourseDetailView } from './components/CourseDetailView';
-import { InstructorsView } from './components/InstructorsView';
-import { AboutUsView, LearnApplyGrowView, PrivacyPolicyView, TermsOfUseView, NotFoundView, ProfileDetailsFaqSection } from './components/PublicPagesView';
+import type { SaveLiveSessionInput } from './components/LiveSessionsPanel';
 import { BUILTIN_SUB_ADMIN_INSTRUCTORS, buildPublicInstructors, findCourseInstructor, resolveCourseInstructor } from './data/instructors';
 import { getLocaleDict } from './utils/i18n';
 import { AppView, parsePathnameToRoute, buildLocalizedPath, getCourseSlug, findCourseBySlug, slugifyText } from './utils/seoRouting';
 import { generateDynamicPageMetadata, injectDynamicPageMetadata } from './utils/seoMeta';
-import { showNativeNotification, isNotificationSupported } from './utils/notifications';
+import { showNativeNotification } from './utils/notifications';
 import { getDirectPdfViewerUrl, getDirectPdfDownloadUrl } from './pdfUtils';
 import { compressImageFile, estimateJsonByteSize } from './utils/chatMedia';
 import { usePWAInstall } from './hooks/usePWAInstall';
-import { PwaDownloadAdModal } from './components/PwaDownloadAdModal';
 import { deriveSubAdminProfileId, getSubAdminCourseIds, getSubAdminCourseTitles, subAdminHasCourse } from './utils/subAdminCourses';
+
+const CertificateModal = lazy(() =>
+  import('./components/CertificateModal').then((m) => ({ default: m.CertificateModal }))
+);
+const ImageAdjustModal = lazy(() =>
+  import('./components/ImageAdjustModal').then((m) => ({ default: m.ImageAdjustModal }))
+);
+const AdminDashboardModal = lazy(() =>
+  import('./components/AdminDashboardModal').then((m) => ({ default: m.AdminDashboardModal }))
+);
+const AskChatModal = lazy(() =>
+  import('./components/AskChatModal').then((m) => ({ default: m.AskChatModal }))
+);
+const PdfViewerModal = lazy(() =>
+  import('./components/PdfViewerModal').then((m) => ({ default: m.PdfViewerModal }))
+);
+const NotificationPromptModal = lazy(() =>
+  import('./components/NotificationPromptModal').then((m) => ({ default: m.NotificationPromptModal }))
+);
+const NotificationCenterModal = lazy(() =>
+  import('./components/NotificationCenterModal').then((m) => ({ default: m.NotificationCenterModal }))
+);
+const LiveSessionsPanel = lazy(() =>
+  import('./components/LiveSessionsPanel').then((m) => ({ default: m.LiveSessionsPanel }))
+);
+const CourseEnrollPage = lazy(() =>
+  import('./components/CourseEnrollPage').then((m) => ({ default: m.CourseEnrollPage }))
+);
+const CourseDetailView = lazy(() =>
+  import('./components/CourseDetailView').then((m) => ({ default: m.CourseDetailView }))
+);
+const InstructorsView = lazy(() =>
+  import('./components/InstructorsView').then((m) => ({ default: m.InstructorsView }))
+);
+const AboutUsView = lazy(() =>
+  import('./components/PublicPagesView').then((m) => ({ default: m.AboutUsView }))
+);
+const LearnApplyGrowView = lazy(() =>
+  import('./components/PublicPagesView').then((m) => ({ default: m.LearnApplyGrowView }))
+);
+const PrivacyPolicyView = lazy(() =>
+  import('./components/PublicPagesView').then((m) => ({ default: m.PrivacyPolicyView }))
+);
+const TermsOfUseView = lazy(() =>
+  import('./components/PublicPagesView').then((m) => ({ default: m.TermsOfUseView }))
+);
+const NotFoundView = lazy(() =>
+  import('./components/PublicPagesView').then((m) => ({ default: m.NotFoundView }))
+);
+const ProfileDetailsFaqSection = lazy(() =>
+  import('./components/PublicPagesView').then((m) => ({ default: m.ProfileDetailsFaqSection }))
+);
+const PwaDownloadAdModal = lazy(() =>
+  import('./components/PwaDownloadAdModal').then((m) => ({ default: m.PwaDownloadAdModal }))
+);
+
+const resolveOptimizedLogoUrl = (rawUrl?: string): string => {
+  const trimmed = rawUrl?.trim() || '';
+  if (!trimmed || trimmed === '/logo.png' || trimmed.endsWith('/logo.png')) {
+    return '/logo.webp';
+  }
+  return trimmed;
+};
 
 const courseGridContainerVariants: Variants = {
   hidden: { opacity: 0 },
@@ -188,6 +239,7 @@ interface SsrBootstrapPayload {
   subAdminsResolved?: boolean;
   liveFetched?: boolean;
   deletedCourseIds?: string[];
+  hiddenCourseIds?: string[];
   coursesSeeded?: boolean;
   siteSettings?: Partial<SiteSettingsConfig> | null;
   paymentQr?: Partial<PaymentQrConfig> | null;
@@ -242,6 +294,13 @@ function normalizeSiteSettingsRecord(data: Partial<SiteSettingsConfig>): SiteSet
   };
 }
 
+function isCourseHiddenFlag(c: any, hiddenIdsSet?: Set<string>): boolean {
+  if (!c) return false;
+  if (c.isHidden === true || String(c.isHidden || '').toLowerCase() === 'true') return true;
+  if (hiddenIdsSet && c.id && hiddenIdsSet.has(String(c.id))) return true;
+  return false;
+}
+
 function sanitizeCourseItem(c: Course, index: number): Course {
   let img = c.image;
   if (!img || img.includes('2236.png') || img.includes('AVvXsEiI6q11UwbnIp')) {
@@ -254,6 +313,8 @@ function sanitizeCourseItem(c: Course, index: number): Course {
   if (id === 'al-master-class-course-by-al-clipzone') {
     id = 'Ai master class course by Ai clipzone';
   }
+
+  const hiddenNorm = isCourseHiddenFlag(c);
 
   return {
     ...c,
@@ -274,6 +335,7 @@ function sanitizeCourseItem(c: Course, index: number): Course {
     videos: Array.isArray(c.videos) ? c.videos : [],
     pdfs: Array.isArray(c.pdfs) ? c.pdfs : [],
     order: typeof c.order === 'number' ? c.order : index,
+    ...(hiddenNorm ? { isHidden: true } : c.isHidden === false ? { isHidden: false } : {}),
   };
 }
 
@@ -296,6 +358,11 @@ function getInitialDeletedIds(): string[] {
 
 function getInitialCoursesSnapshot(): { courses: Course[]; hasCatalog: boolean } {
   const deletedIds = getInitialDeletedIds();
+  const boot = getSsrBootstrap();
+  const bootHiddenSet = new Set<string>(
+    Array.isArray(boot?.hiddenCourseIds) ? boot.hiddenCourseIds.map(String) : []
+  );
+
   const cachedById = new Map<string, Course>();
   let cachedCourses: Course[] = [];
   let hasCachedCatalog = false;
@@ -303,20 +370,25 @@ function getInitialCoursesSnapshot(): { courses: Course[]; hasCatalog: boolean }
   try {
     const isInitialized = localStorage.getItem('clipzone_courses_initialized') === 'true';
     const cached = localStorage.getItem('clipzone_dynamic_courses');
-    if (isInitialized && cached) {
+    if (cached) {
       const parsed = JSON.parse(cached);
       if (Array.isArray(parsed)) {
-        hasCachedCatalog = true;
-        cachedCourses = parsed
-          .filter((c: any) => c && c.id && !deletedIds.includes(c.id))
-          .map((c: any, index: number) => sanitizeCourseItem(c as Course, index))
-          .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-        cachedCourses.forEach((c) => cachedById.set(c.id, c));
+        const hasExplicitLocalHidden = parsed.some((c: any) => isCourseHiddenFlag(c));
+        if (isInitialized || hasExplicitLocalHidden) {
+          hasCachedCatalog = true;
+          cachedCourses = parsed
+            .filter((c: any) => c && c.id && !deletedIds.includes(c.id))
+            .map((c: any, index: number) => {
+              const sanitized = sanitizeCourseItem(c as Course, index);
+              return bootHiddenSet.has(sanitized.id) ? { ...sanitized, isHidden: true } : sanitized;
+            })
+            .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+          cachedCourses.forEach((c) => cachedById.set(c.id, c));
+        }
       }
     }
   } catch {}
 
-  const boot = getSsrBootstrap();
   if (boot && Array.isArray(boot.courses)) {
     const hydrated = boot.courses
       .filter((c: any) => c && c.id && !deletedIds.includes(c.id))
@@ -325,31 +397,42 @@ function getInitialCoursesSnapshot(): { courses: Course[]; hasCatalog: boolean }
         const existing = cachedById.get(sanitized.id);
         return {
           ...sanitized,
+          ...(isCourseHiddenFlag(sanitized, bootHiddenSet) ? { isHidden: true } : {}),
           videos: sanitized.videos.length > 0 ? sanitized.videos : (existing?.videos || []),
           pdfs: (sanitized.pdfs && sanitized.pdfs.length > 0) ? sanitized.pdfs : (existing?.pdfs || []),
         };
-      })
-      .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+      });
 
-    if (boot.liveFetched === true && (hydrated.length > 0 || boot.coursesSeeded === true)) {
-      return { courses: hydrated, hasCatalog: true };
+    if (boot.liveFetched === true && (hydrated.length > 0 || boot.coursesSeeded === true || bootHiddenSet.size > 0)) {
+      const hydratedIds = new Set(hydrated.map((c) => c.id));
+      const preservedHidden = cachedCourses
+        .filter((c) => !hydratedIds.has(c.id) && (bootHiddenSet.has(c.id) || isCourseHiddenFlag(c)))
+        .map((c) => ({ ...c, isHidden: true }));
+      const merged = [...hydrated, ...preservedHidden].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+      return { courses: merged, hasCatalog: true };
     }
-    if (cachedCourses.length > 0) {
+    if (hasCachedCatalog) {
       return { courses: cachedCourses, hasCatalog: true };
     }
-    if (hydrated.length > 0 || boot.coursesSeeded === true) {
-      return { courses: hydrated, hasCatalog: true };
+    if (hydrated.length > 0 || boot.coursesSeeded === true || bootHiddenSet.size > 0) {
+      return {
+        courses: hydrated.sort((a, b) => (a.order ?? 0) - (b.order ?? 0)),
+        hasCatalog: true,
+      };
     }
   }
 
-  if (hasCachedCatalog && cachedCourses.length > 0) {
+  if (hasCachedCatalog) {
     return { courses: cachedCourses, hasCatalog: true };
   }
 
   // Final built-in website code fallback so courses never appear empty even on cold loads during quota outages
   const builtInCourses = COURSES
     .filter((c) => c && c.id && !deletedIds.includes(c.id))
-    .map((c, index) => sanitizeCourseItem(c, index))
+    .map((c, index) => {
+      const sanitized = sanitizeCourseItem(c, index);
+      return bootHiddenSet.has(sanitized.id) ? { ...sanitized, isHidden: true } : sanitized;
+    })
     .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
 
   return {
@@ -925,7 +1008,6 @@ export default function App() {
   const {
     isRunningInAppMode,
     isAppInstalled,
-    isInstallCheckComplete,
     isIOS,
     canPromptNativeInstall,
     promptNativeInstall,
@@ -1094,13 +1176,16 @@ export default function App() {
       const devId = localStorage.getItem('clipzone_device_id') || '';
       if (devId) headers['x-device-id'] = devId;
 
-      await fetch('/api/local-catalog/sync', {
+      const res = await fetch('/api/local-catalog/sync', {
         method: 'POST',
         headers,
         body: JSON.stringify(patch),
-      }).catch(() => {});
+      });
+      if (res.status === 403 && !subCode && adminSessId && !adminSessId.startsWith('adm_tok_')) {
+        showToast('Admin session expired — please log in again with your Admin Code or Google to sync globally.', 'info');
+      }
     } catch {}
-  }, [subAdminSession?.code]);
+  }, [subAdminSession?.code, showToast]);
 
   // Explicit server-first fetch so courses, settings, payment QR, sub-admins & deleted list sync cleanly with quota safety
   const lastCoursesServerFetchRef = useRef<number>(0);
@@ -1111,19 +1196,68 @@ export default function App() {
     setCoursesLoadError(null);
     lastCoursesServerFetchRef.current = Date.now();
 
-    const readLocalCachedCourses = (deletedIdsList: string[]): Course[] => {
+    const readLocalCachedCourses = (deletedIdsList: string[]): { courses: Course[]; hasCache: boolean } => {
       try {
+        const isInitialized = localStorage.getItem('clipzone_courses_initialized') === 'true';
         const cached = localStorage.getItem('clipzone_dynamic_courses');
-        if (!cached) return [];
+        if (!cached) return { courses: [], hasCache: false };
         const parsed = JSON.parse(cached);
-        if (!Array.isArray(parsed)) return [];
-        return parsed
-          .filter((c: any) => c && c.id && !deletedIdsList.includes(c.id))
-          .map((c: any, idx: number) => sanitizeCourseRecord(c as Course, idx))
-          .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+        if (!Array.isArray(parsed)) return { courses: [], hasCache: false };
+        const hasExplicitHidden = parsed.some((c: any) => isCourseHiddenFlag(c));
+        if (!isInitialized && !hasExplicitHidden) return { courses: [], hasCache: false };
+        return {
+          hasCache: true,
+          courses: parsed
+            .filter((c: any) => c && c.id && !deletedIdsList.includes(c.id))
+            .map((c: any, idx: number) => sanitizeCourseRecord(c as Course, idx))
+            .sort((a, b) => (a.order ?? 0) - (b.order ?? 0)),
+        };
       } catch {
-        return [];
+        return { courses: [], hasCache: false };
       }
+    };
+
+    const mergeIncomingCatalogCourses = (
+      incomingCourses: any[],
+      deletedIdsList: string[],
+      hiddenIdsList: string[],
+      isAuthoritative: boolean,
+      isFilteredPublicFeed: boolean
+    ): Course[] | null => {
+      const hiddenSet = new Set(hiddenIdsList.map(String).filter(Boolean));
+      const localCached = readLocalCachedCourses(deletedIdsList);
+
+      // Never let an un-seeded default fallback overwrite a previously initialized local catalog (e.g. hidden courses)
+      if (!isAuthoritative && localCached.hasCache) {
+        const preserved = localCached.courses.map((c) =>
+          hiddenSet.has(c.id) ? { ...c, isHidden: true } : c
+        );
+        return preserved;
+      }
+
+      const normalizedIncoming = incomingCourses
+        .filter((c: any) => c && c.id && !deletedIdsList.includes(c.id))
+        .map((c: any, idx: number) => {
+          const sanitized = sanitizeCourseRecord(c as Course, idx);
+          return isCourseHiddenFlag(sanitized, hiddenSet) ? { ...sanitized, isHidden: true } : sanitized;
+        });
+
+      const incomingIds = new Set(normalizedIncoming.map((c) => c.id));
+      const preservedHidden = isFilteredPublicFeed
+        ? localCached.courses
+            .filter(
+              (c) =>
+                !incomingIds.has(c.id) &&
+                (hiddenSet.has(c.id) || (isCourseHiddenFlag(c) && !isAuthoritative))
+            )
+            .map((c) => ({ ...c, isHidden: true }))
+        : [];
+
+      const merged = [...normalizedIncoming, ...preservedHidden].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+      if (merged.length > 0 || isAuthoritative || hiddenSet.size > 0) {
+        return merged;
+      }
+      return null;
     };
 
     const applyPublicSubAdminsUpdate = (rawSubs: any[]) => {
@@ -1174,16 +1308,15 @@ export default function App() {
       if (Array.isArray(snap.subAdmins)) {
         applyPublicSubAdminsUpdate(snap.subAdmins);
       }
-      if (Array.isArray(snap.courses) && (snap.courses.length > 0 || snap.config?.courses_seeded)) {
-        const normalized = snap.courses
-          .filter((c: any) => c && c.id && !deletedIdsList.includes(c.id))
-          .map((c: any, idx: number) => sanitizeCourseRecord(c as Course, idx))
-          .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-        if (normalized.length > 0 || snap.config?.courses_seeded) {
-          setCourses((prev) => (JSON.stringify(prev) === JSON.stringify(normalized) ? prev : normalized));
+      if (Array.isArray(snap.courses)) {
+        const hiddenIds = Array.isArray(snap.hiddenCourseIds) ? snap.hiddenCourseIds : [];
+        const isAuthoritative = Boolean(snap.liveFetched || snap.coursesSeeded || snap.config?.courses_seeded);
+        const merged = mergeIncomingCatalogCourses(snap.courses, deletedIdsList, hiddenIds, isAuthoritative, true);
+        if (merged !== null) {
+          setCourses((prev) => (JSON.stringify(prev) === JSON.stringify(merged) ? prev : merged));
           setCoursesLoadError(null);
           try {
-            localStorage.setItem('clipzone_dynamic_courses', JSON.stringify(normalized));
+            localStorage.setItem('clipzone_dynamic_courses', JSON.stringify(merged));
             localStorage.setItem('clipzone_courses_initialized', 'true');
           } catch {}
           return true;
@@ -1207,8 +1340,8 @@ export default function App() {
         const applied = applyServerCatalogFallback(srvSnap, deletedIds);
         if (!applied) {
           const cachedFallback = readLocalCachedCourses(deletedIds);
-          if (cachedFallback.length > 0) {
-            setCourses(cachedFallback);
+          if (cachedFallback.hasCache) {
+            setCourses(cachedFallback.courses);
           } else {
             const builtIn = COURSES
               .filter((c) => !deletedIds.includes(c.id))
@@ -1270,16 +1403,15 @@ export default function App() {
         }
 
         if (Array.isArray(core.courses)) {
-          const activeRest = core.courses
-            .filter((c) => c && c.id && !deletedIds.includes(c.id))
-            .map((c, idx) => sanitizeCourseRecord(c as Course, idx))
-            .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-          if (activeRest.length > 0 || core.config?.courses_seeded === true) {
-            setCourses((prev) => (JSON.stringify(prev) === JSON.stringify(activeRest) ? prev : activeRest));
+          const hiddenIds = Array.isArray(core.hiddenCourseIds) ? core.hiddenCourseIds : [];
+          const isAuthoritative = Boolean(core.liveFetched || core.coursesSeeded || core.config?.courses_seeded === true);
+          const merged = mergeIncomingCatalogCourses(core.courses, deletedIds, hiddenIds, isAuthoritative, true);
+          if (merged !== null) {
+            setCourses((prev) => (JSON.stringify(prev) === JSON.stringify(merged) ? prev : merged));
             setCoursesLoadError(null);
             setIsCoursesLoading(false);
             try {
-              localStorage.setItem('clipzone_dynamic_courses', JSON.stringify(activeRest));
+              localStorage.setItem('clipzone_dynamic_courses', JSON.stringify(merged));
               localStorage.setItem('clipzone_courses_initialized', 'true');
             } catch {}
             return;
@@ -1329,7 +1461,7 @@ export default function App() {
       // If Firestore collection returned empty, verify offline/seed state cleanly
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
         const cachedFallback = readLocalCachedCourses(deletedIds);
-        if (cachedFallback.length > 0) setCourses(cachedFallback);
+        if (cachedFallback.hasCache) setCourses(cachedFallback.courses);
         setIsCoursesLoading(false);
         return;
       }
@@ -1372,8 +1504,8 @@ export default function App() {
         } catch {}
       } else {
         const cachedFallback = readLocalCachedCourses(deletedIds);
-        if (cachedFallback.length > 0) {
-          setCourses(cachedFallback);
+        if (cachedFallback.hasCache) {
+          setCourses(cachedFallback.courses);
         }
       }
       setIsCoursesLoading(false);
@@ -1392,8 +1524,8 @@ export default function App() {
       const srvSnap = await fetchServerPublicCatalog(2500).catch(() => null);
       if (!applyServerCatalogFallback(srvSnap, deletedIds)) {
         const cachedFallback = readLocalCachedCourses(deletedIds);
-        if (cachedFallback.length > 0) {
-          setCourses(cachedFallback);
+        if (cachedFallback.hasCache) {
+          setCourses(cachedFallback.courses);
         } else {
           setCourses(prev => {
             if (prev && prev.length > 0) return prev;
@@ -1405,7 +1537,7 @@ export default function App() {
       setIsSubAdminsResolved(true);
       setIsCoursesLoading(false);
     }
-  }, [processCourseSnapshotDocs, sanitizeCourseRecord, isAdminActivated, currentUser?.email]);
+  }, [processCourseSnapshotDocs, sanitizeCourseRecord, isAdminActivated, currentUser?.email, showToast]);
 
   // Initial server fetch + realtime synchronization of courses from Firestore
   useEffect(() => {
@@ -1484,87 +1616,84 @@ export default function App() {
     };
   }, [refreshCoursesFromServer, processCourseSnapshotDocs]);
 
-  // PWA First-time open notification prompt - STRICTLY ONLY in PWA / Installed App mode (Never on website!)
-  useEffect(() => {
-    // Only prompt when running in PWA / Installed App mode
-    if (!isRunningInAppMode && !checkIsAppMode()) {
-      return;
-    }
-
-    try {
-      const hasPrompted = localStorage.getItem('clipzone_notif_prompted');
-      if (!hasPrompted && isNotificationSupported()) {
-        if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
-          // Graceful 1.8s delay after mount so app shell and logo animate in first
-          const timer = setTimeout(() => {
-            setShowNotifPromptModal(true);
-          }, 1800);
-          return () => clearTimeout(timer);
-        }
-      }
-    } catch (e) {}
-  }, [isRunningInAppMode]);
-
-  // Realtime listener for broadcast & targeted notifications (paginated/limited to 50 newest)
+  // Realtime listener for broadcast & targeted notifications (deferred slightly so homepage paints immediately)
   useEffect(() => {
     if (isFirestoreQuotaCooldownActive()) return;
-    const notifQuery = query(collection(db, 'notifications'), orderBy('createdAt', 'desc'), limit(50));
-    const unsubscribe = onSnapshot(notifQuery, (snapshot) => {
-      if (snapshot.metadata?.fromCache && (typeof navigator === 'undefined' || navigator.onLine)) {
-        return;
-      }
-      try {
-        const list: PushNotificationItem[] = [];
-        snapshot.forEach((d) => {
-          const data = d.data() as PushNotificationItem;
-          list.push({
-            ...data,
-            id: d.id
+    let unsubscribe: (() => void) | undefined;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      if (cancelled || isFirestoreQuotaCooldownActive()) return;
+      const notifQuery = query(collection(db, 'notifications'), orderBy('createdAt', 'desc'), limit(50));
+      unsubscribe = onSnapshot(notifQuery, (snapshot) => {
+        if (snapshot.metadata?.fromCache && (typeof navigator === 'undefined' || navigator.onLine)) {
+          return;
+        }
+        try {
+          const list: PushNotificationItem[] = [];
+          snapshot.forEach((d) => {
+            const data = d.data() as PushNotificationItem;
+            list.push({
+              ...data,
+              id: d.id
+            });
           });
-        });
-        list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-        setRawNotifications(list);
-      } catch (e) {
-        console.warn('Notifications parse error:', e);
-      }
-    }, (err) => {
-      if (isFirestoreQuotaError(err)) markFirestoreQuotaExceeded();
-      console.warn('Notifications listener error:', err);
-    });
+          list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+          setRawNotifications(list);
+        } catch (e) {
+          console.warn('Notifications parse error:', e);
+        }
+      }, (err) => {
+        if (isFirestoreQuotaError(err)) markFirestoreQuotaExceeded();
+        console.warn('Notifications listener error:', err);
+      });
+    }, 1200);
 
-    return () => unsubscribe();
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      if (unsubscribe) unsubscribe();
+    };
   }, []);
 
-  // Realtime listener for live_sessions collection
+  // Realtime listener for live_sessions collection (deferred slightly; initial cache/SSR already hydrated)
   useEffect(() => {
     if (isFirestoreQuotaCooldownActive()) return;
-    const liveQuery = query(collection(db, 'live_sessions'), orderBy('createdAt', 'desc'));
-    const unsubscribe = onSnapshot(liveQuery, (snapshot) => {
-      if (snapshot.metadata?.fromCache && (typeof navigator === 'undefined' || navigator.onLine)) {
-        return;
-      }
-      try {
-        const list: LiveSession[] = [];
-        snapshot.forEach((d) => {
-          const data = d.data() as LiveSession;
-          list.push({
-            ...data,
-            id: d.id
-          });
-        });
-        setLiveSessions(list);
+    let unsubscribe: (() => void) | undefined;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      if (cancelled || isFirestoreQuotaCooldownActive()) return;
+      const liveQuery = query(collection(db, 'live_sessions'), orderBy('createdAt', 'desc'));
+      unsubscribe = onSnapshot(liveQuery, (snapshot) => {
+        if (snapshot.metadata?.fromCache && (typeof navigator === 'undefined' || navigator.onLine)) {
+          return;
+        }
         try {
-          localStorage.setItem('clipzone_live_sessions_cache', JSON.stringify(list));
-        } catch {}
-      } catch (e) {
-        console.warn('Live sessions parse error:', e);
-      }
-    }, (err) => {
-      if (isFirestoreQuotaError(err)) markFirestoreQuotaExceeded();
-      console.warn('Live sessions listener error:', err);
-    });
+          const list: LiveSession[] = [];
+          snapshot.forEach((d) => {
+            const data = d.data() as LiveSession;
+            list.push({
+              ...data,
+              id: d.id
+            });
+          });
+          setLiveSessions(list);
+          try {
+            localStorage.setItem('clipzone_live_sessions_cache', JSON.stringify(list));
+          } catch {}
+        } catch (e) {
+          console.warn('Live sessions parse error:', e);
+        }
+      }, (err) => {
+        if (isFirestoreQuotaError(err)) markFirestoreQuotaExceeded();
+        console.warn('Live sessions listener error:', err);
+      });
+    }, 1400);
 
-    return () => unsubscribe();
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      if (unsubscribe) unsubscribe();
+    };
   }, []);
 
   // Push Notification Handlers (Main Admin Only)
@@ -2241,7 +2370,7 @@ export default function App() {
       checkActiveDeviceSessions();
     };
 
-    runThrottledDeviceCheck();
+    const startupTimer = window.setTimeout(runThrottledDeviceCheck, 1500);
     const handleFocus = () => {
       if (document.visibilityState === 'visible') {
         runThrottledDeviceCheck();
@@ -2265,6 +2394,7 @@ export default function App() {
     window.addEventListener('offline', handleOffline);
 
     return () => {
+      window.clearTimeout(startupTimer);
       window.removeEventListener('visibilitychange', handleFocus);
       window.removeEventListener('focus', handleFocus);
       window.removeEventListener('online', handleOnline);
@@ -4242,18 +4372,26 @@ export default function App() {
     setCourses(updatedList);
     try {
       localStorage.setItem('clipzone_dynamic_courses', JSON.stringify(updatedList));
+      localStorage.setItem('clipzone_courses_initialized', 'true');
     } catch (storageErr) {
       console.warn('Could not cache dynamic courses to localStorage:', storageErr);
     }
+    clearCachedRestBootstrap();
 
     if (selectedCourse && selectedCourse.id === safeCourse.id) {
-      setSelectedCourse(safeCourse);
+      if (isCourseHiddenFlag(safeCourse)) {
+        setSelectedCourse(null);
+      } else {
+        setSelectedCourse(safeCourse);
+      }
     }
     if (enrollCourse && enrollCourse.id === safeCourse.id) {
       setEnrollCourse(safeCourse);
     }
 
-    void syncLocalCatalogToServer({ courses: updatedList });
+    void syncLocalCatalogToServer(
+      isMainAdmin ? { courses: updatedList, coursesSeeded: true } : { courses: updatedList }
+    );
     if (isFirestoreQuotaCooldownActive()) return;
 
     try {
@@ -4409,6 +4547,7 @@ export default function App() {
     } catch (storageErr) {
       console.warn('Could not cache reordered courses to localStorage:', storageErr);
     }
+    clearCachedRestBootstrap();
 
     void syncLocalCatalogToServer({ courses: normalized, coursesSeeded: true });
 
@@ -5041,7 +5180,7 @@ export default function App() {
   }, []);
 
   const publicCatalogCourses = useMemo(() => {
-    return (courses || []).filter((c) => c.isHidden !== true);
+    return (courses || []).filter((c) => !isCourseHiddenFlag(c));
   }, [courses]);
 
   const effectiveSubAdminsForInstructors = useMemo(() => {
@@ -5289,7 +5428,7 @@ export default function App() {
 
   // Filtered courses for Home page based on Top Navigation search query (never exposes hidden courses)
   const filteredHomeCourses = useMemo(() => {
-    const visibleCourses = courses.filter((c) => c.isHidden !== true);
+    const visibleCourses = courses.filter((c) => !isCourseHiddenFlag(c));
     if (!courseSearchQuery.trim()) return visibleCourses;
     const q = courseSearchQuery.toLowerCase().trim();
     return visibleCourses.filter(c => 
@@ -5950,10 +6089,8 @@ export default function App() {
 
   // PWA Download Advertisement & Install Modal states
   const [showPwaAdModal, setShowPwaAdModal] = useState<boolean>(false);
-  const [pwaAdDismissedThisVisit, setPwaAdDismissedThisVisit] = useState<boolean>(false);
   const [showPwaInstallModal, setShowPwaInstallModal] = useState<boolean>(false);
   const [isInstallingPwa, setIsInstallingPwa] = useState<boolean>(false);
-  const pageOpenedAtRef = useRef<number>(Date.now());
   const prevAppInstalledRef = useRef<boolean>(isAppInstalled);
 
   // Check query params for deep-link / PWA shortcuts (e.g. ?tab=course or ?tab=classroom)
@@ -5981,41 +6118,6 @@ export default function App() {
     prevAppInstalledRef.current = isAppInstalled;
   }, [isAppInstalled, isRunningInAppMode, siteSettings.instituteName]);
 
-  // Show PWA Download Advertisement 3 seconds after opening website ONLY when app is NOT installed
-  // Shows once per page load until website refresh; hides in App mode & when installed; re-appears after refresh if deleted
-  useEffect(() => {
-    if (
-      isRunningInAppMode ||
-      checkIsAppMode() ||
-      isAppInstalled ||
-      !isInstallCheckComplete ||
-      pwaAdDismissedThisVisit ||
-      showPwaInstallModal
-    ) {
-      if (isRunningInAppMode || checkIsAppMode() || isAppInstalled) {
-        setShowPwaAdModal(false);
-      }
-      return;
-    }
-
-    const elapsedMs = Date.now() - pageOpenedAtRef.current;
-    const delayMs = Math.max(500, 3000 - elapsedMs);
-    const timer = window.setTimeout(() => {
-      if (!checkIsAppMode() && !isAppInstalled) {
-        setPwaAdDismissedThisVisit(true);
-        setShowPwaAdModal(true);
-      }
-    }, delayMs);
-
-    return () => window.clearTimeout(timer);
-  }, [
-    isRunningInAppMode,
-    isAppInstalled,
-    isInstallCheckComplete,
-    pwaAdDismissedThisVisit,
-    showPwaInstallModal,
-  ]);
-
   const handleDownloadFromAd = async () => {
     setShowPwaAdModal(false);
     if (isRunningInAppMode || checkIsAppMode() || isAppInstalled) {
@@ -6032,7 +6134,6 @@ export default function App() {
         return;
       }
       if (outcome === 'dismissed') {
-        setPwaAdDismissedThisVisit(true);
         return;
       }
     }
@@ -6042,7 +6143,6 @@ export default function App() {
 
   const handleDismissPwaAd = () => {
     setShowPwaAdModal(false);
-    setPwaAdDismissedThisVisit(true);
   };
 
   const handleConfirmInstallModal = async () => {
@@ -6057,12 +6157,10 @@ export default function App() {
       }
       if (outcome === 'dismissed') {
         setShowPwaInstallModal(false);
-        setPwaAdDismissedThisVisit(true);
         return;
       }
     }
     setShowPwaInstallModal(false);
-    setPwaAdDismissedThisVisit(true);
   };
 
   // Trigger Edit Course Form
@@ -6236,6 +6334,7 @@ export default function App() {
       localStorage.setItem('clipzone_dynamic_courses', JSON.stringify(updatedCoursesList));
       localStorage.setItem('clipzone_courses_initialized', 'true');
     } catch {}
+    clearCachedRestBootstrap();
     void syncLocalCatalogToServer({ courses: updatedCoursesList, coursesSeeded: true });
 
     if (isFirestoreQuotaCooldownActive()) {
@@ -6305,6 +6404,7 @@ export default function App() {
       localStorage.setItem('clipzone_dynamic_courses', JSON.stringify(updatedCoursesList));
       localStorage.setItem('clipzone_courses_initialized', 'true');
     } catch {}
+    clearCachedRestBootstrap();
     void syncLocalCatalogToServer({
       courses: updatedCoursesList,
       deletedCourseIds: localDeleted,
@@ -6450,6 +6550,7 @@ export default function App() {
       localStorage.setItem('clipzone_dynamic_courses', JSON.stringify(updatedCoursesList));
       localStorage.setItem('clipzone_courses_initialized', 'true');
     } catch {}
+    clearCachedRestBootstrap();
     void syncLocalCatalogToServer({
       courses: updatedCoursesList,
       deletedCourseIds: newBlacklist,
@@ -6606,31 +6707,44 @@ export default function App() {
   // Render QR Code inside canvas once QR modal opens (respecting per-course payment override)
   useEffect(() => {
     const effPayment = getEffectivePaymentConfig(selectedCourse);
-    if (showQrModal && selectedCourse && qrCanvasRef.current && !effPayment.qrImageUrl) {
-      // eSewa QR payload using effective payment config - clean format without remarks
-      const qrPayload = JSON.stringify({ 
-        eSewa_id: effPayment.esewaId || "9763323268", 
-        name: effPayment.accountName || "Ayush Chaurasiya" 
-      });
-      QRCode.toCanvas(
-        qrCanvasRef.current,
-        qrPayload,
-        {
-          width: 260,
-          margin: 1,
-          color: {
-            dark: '#1e1b4b', // deep indigo/navy tone
-            light: '#ffffff',
-          },
-        },
-        (error) => {
-          if (error) {
-            console.error('Failed to generate FonePay QR code', error);
-            showToast('QR Code generation failed. Please use WhatsApp instead.', 'error');
-          }
-        }
-      );
+    if (!showQrModal || !selectedCourse || !qrCanvasRef.current || effPayment.qrImageUrl) {
+      return;
     }
+    let cancelled = false;
+    const qrPayload = JSON.stringify({
+      eSewa_id: effPayment.esewaId || "9763323268",
+      name: effPayment.accountName || "Ayush Chaurasiya",
+    });
+    import('qrcode')
+      .then(({ default: QRCode }) => {
+        if (cancelled || !qrCanvasRef.current) return;
+        QRCode.toCanvas(
+          qrCanvasRef.current,
+          qrPayload,
+          {
+            width: 260,
+            margin: 1,
+            color: {
+              dark: '#1e1b4b',
+              light: '#ffffff',
+            },
+          },
+          (error) => {
+            if (error) {
+              console.error('Failed to generate FonePay QR code', error);
+              showToast('QR Code generation failed. Please use WhatsApp instead.', 'error');
+            }
+          }
+        );
+      })
+      .catch(() => {
+        if (!cancelled) {
+          showToast('QR Code generation failed. Please use WhatsApp instead.', 'error');
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [showQrModal, selectedCourse, getEffectivePaymentConfig]);
 
   // Toggle single FAQ accordion
@@ -6794,8 +6908,12 @@ export default function App() {
               {/* Institute Official Logo */}
               <div className="h-7.5 sm:h-9.5 md:h-10.5 flex items-center justify-center bg-transparent overflow-hidden group-hover:scale-105 transition-transform duration-200 shrink-0">
                 <img 
-                  src={siteSettings.instituteLogoUrl?.trim() || "/logo.png"} 
-                  alt={siteSettings.instituteName || "Logo"}
+                  src={resolveOptimizedLogoUrl(siteSettings.instituteLogoUrl)} 
+                  alt={siteSettings.instituteName || "HamroLms"}
+                  width={140}
+                  height={42}
+                  decoding="async"
+                  fetchPriority="high"
                   className="h-7.5 sm:h-9.5 md:h-10.5 w-auto max-w-[78px] sm:max-w-[135px] md:max-w-[165px] object-contain shrink-0 filter drop-shadow-md"
                   loading="eager"
                   onError={(e) => {
@@ -6986,38 +7104,42 @@ export default function App() {
 
         {/* 1. EMBEDDED ACCOUNT / LIVE / ASK / CLASSROOM / ENROLL / HOME VIEWS */}
         {currentView === 'enroll' && enrollCourse ? (
-          <CourseEnrollPage
-            course={enrollCourse}
-            paymentConfig={getEffectivePaymentConfig(enrollCourse)}
-            initialName={
-              cleanRealName(currentUser?.displayName) ||
-              cleanRealName(authName) ||
-              cleanRealName(localStorage.getItem('clipzone_student_name')) ||
-              ''
-            }
-            initialEmail={
-              currentUser?.email && !currentUser.isAnonymous ? currentUser.email : ''
-            }
-            onBack={() => {
-              setEnrollCourse(null);
-              navigateToPath('/');
-            }}
-            onFreeEnrollComplete={handleFreeEnrollComplete}
-            showToast={showToast}
-          />
-        ) : currentView === 'live' && (canSubAdminAccessLive || isMainAdmin) ? (
-          <section id="live-manager-view" className="max-w-4xl mx-auto py-4 sm:py-6 space-y-6">
-            <LiveSessionsPanel
-              mode="manager"
-              courses={courses}
-              sessions={liveSessions}
-              adminRole={isMainAdmin ? 'main_admin' : 'sub_admin'}
-              subAdminSession={isMainAdmin ? null : subAdminSession}
-              onSaveSession={handleSaveLiveSession}
-              onDeleteSession={handleDeleteLiveSession}
-              onUpdateStatus={handleUpdateLiveSessionStatus}
+          <Suspense fallback={<div className="min-h-[40vh]" />}>
+            <CourseEnrollPage
+              course={enrollCourse}
+              paymentConfig={getEffectivePaymentConfig(enrollCourse)}
+              initialName={
+                cleanRealName(currentUser?.displayName) ||
+                cleanRealName(authName) ||
+                cleanRealName(localStorage.getItem('clipzone_student_name')) ||
+                ''
+              }
+              initialEmail={
+                currentUser?.email && !currentUser.isAnonymous ? currentUser.email : ''
+              }
+              onBack={() => {
+                setEnrollCourse(null);
+                navigateToPath('/');
+              }}
+              onFreeEnrollComplete={handleFreeEnrollComplete}
               showToast={showToast}
             />
+          </Suspense>
+        ) : currentView === 'live' && (canSubAdminAccessLive || isMainAdmin) ? (
+          <section id="live-manager-view" className="max-w-4xl mx-auto py-4 sm:py-6 space-y-6">
+            <Suspense fallback={<div className="min-h-[40vh]" />}>
+              <LiveSessionsPanel
+                mode="manager"
+                courses={courses}
+                sessions={liveSessions}
+                adminRole={isMainAdmin ? 'main_admin' : 'sub_admin'}
+                subAdminSession={isMainAdmin ? null : subAdminSession}
+                onSaveSession={handleSaveLiveSession}
+                onDeleteSession={handleDeleteLiveSession}
+                onUpdateStatus={handleUpdateLiveSessionStatus}
+                showToast={showToast}
+              />
+            </Suspense>
           </section>
         ) : currentView === 'course-live' && isCourseActiveUser ? (
           (() => {
@@ -7103,14 +7225,16 @@ export default function App() {
                   </div>
 
                   {targetLiveCourse ? (
-                    <LiveSessionsPanel
-                      mode="student"
-                      course={targetLiveCourse}
-                      courses={courses}
-                      sessions={liveSessions}
-                      studentName={courseLiveStudentName}
-                      showToast={showToast}
-                    />
+                    <Suspense fallback={<div className="min-h-[30vh]" />}>
+                      <LiveSessionsPanel
+                        mode="student"
+                        course={targetLiveCourse}
+                        courses={courses}
+                        sessions={liveSessions}
+                        studentName={courseLiveStudentName}
+                        showToast={showToast}
+                      />
+                    </Suspense>
                   ) : (
                     <div className="text-center py-10 bg-zinc-950/80 rounded-2xl border border-zinc-800 p-6 space-y-3">
                       <p className="text-sm font-bold text-zinc-300">
@@ -7131,68 +7255,72 @@ export default function App() {
           })()
         ) : currentView === 'ask' && isCourseActiveUser ? (
           <section id="ask-embedded-view" className="w-full flex-1 min-h-0 flex flex-col bg-black">
-            <AskChatModal
-              embedded={true}
-              isOpen={true}
-              onClose={() => {
-                setCurrentView('home');
-                window.scrollTo({ top: 0, behavior: 'smooth' });
-              }}
-              isRunningInAppMode={true}
-              siteSettings={siteSettings}
-              currentUserId={
-                (() => {
-                  if (isMainAdmin) {
-                    return currentUser?.uid || getOrCreateDeviceId();
-                  }
-                  if (isSubAdmin && subAdminSession?.code) {
-                    return subAdminSession.code;
-                  }
-                  try {
-                    const localName = cleanRealName(localStorage.getItem('clipzone_student_name')) || cleanRealName(currentUser?.displayName) || cleanRealName(authName);
-                    const activeCodes = JSON.parse(localStorage.getItem('clipzone_active_codes') || '[]');
-                    const combinedKeys = [
-                      ...(Array.isArray(allActivationKeys) ? allActivationKeys : []),
-                      ...(Array.isArray(userActivationKeys) ? userActivationKeys : []),
-                    ];
-                    if (combinedKeys.length > 0) {
-                      const match = combinedKeys.find((k: any) => {
-                        if (activeCodes.includes(k.code || k.id) && k.claimedByUid) return true;
-                        if (localName && k.studentName && k.studentName.trim().toLowerCase() === localName.toLowerCase() && k.claimedByUid) return true;
-                        if (localName && k.claimedByName && k.claimedByName.trim().toLowerCase() === localName.toLowerCase() && k.claimedByUid) return true;
-                        return false;
-                      });
-                      if (match?.claimedByUid) {
-                        localStorage.setItem('clipzone_student_uid', match.claimedByUid);
-                        return match.claimedByUid;
-                      }
+            <Suspense fallback={<div className="flex-1 bg-black" />}>
+              <AskChatModal
+                embedded={true}
+                isOpen={true}
+                onClose={() => {
+                  setCurrentView('home');
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+                isRunningInAppMode={true}
+                siteSettings={siteSettings}
+                currentUserId={
+                  (() => {
+                    if (isMainAdmin) {
+                      return currentUser?.uid || getOrCreateDeviceId();
                     }
-                  } catch (e) {}
-                  return localStorage.getItem('clipzone_student_uid') || currentUser?.uid || getOrCreateDeviceId();
-                })()
-              }
-              initialStudentName={
-                userActivationKeys.find(k => k.studentName && k.studentName !== 'Student Learner')?.studentName ||
-                (currentUser?.displayName && currentUser.displayName !== 'Student Learner' ? currentUser.displayName : '') ||
-                (authName && authName !== 'Student Learner' ? authName : '') ||
-                (localStorage.getItem('clipzone_student_name') && localStorage.getItem('clipzone_student_name') !== 'Student Learner' ? localStorage.getItem('clipzone_student_name') : '') ||
-                ''
-              }
-              userEmail={currentUser?.email || ''}
-              activeCourseName={courses.find(c => activeCourseIds.includes(c.id))?.title || ''}
-              hasActivatedCourse={activeCourseIds.length > 0}
-              onOpenActivationModal={() => setShowCodeInputModal(true)}
-              showToast={showToast}
-              isAdmin={isUserAdminSession}
-              adminRole={isMainAdmin ? 'main_admin' : 'sub_admin'}
-              subAdminSession={isMainAdmin ? null : subAdminSession}
-              subAdmins={isMainAdmin ? subAdminList : activeSubAdmins}
-              courses={courses}
-              activeCourseIds={activeCourseIds}
-              allActivationKeys={isUserAdminSession ? allActivationKeys : userActivationKeys}
-              studentAvatar={userAvatar || localStorage.getItem('clipzone_student_avatar') || ''}
-              onChatOpenChange={setIsAskChatOpen}
-            />
+                    if (isSubAdmin && subAdminSession?.code) {
+                      return subAdminSession.code;
+                    }
+                    try {
+                      const localName = cleanRealName(localStorage.getItem('clipzone_student_name')) || cleanRealName(currentUser?.displayName) || cleanRealName(authName);
+                      const activeCodes = JSON.parse(localStorage.getItem('clipzone_active_codes') || '[]');
+                      const combinedKeys = [
+                        ...(Array.isArray(allActivationKeys) ? allActivationKeys : []),
+                        ...(Array.isArray(userActivationKeys) ? userActivationKeys : []),
+                      ];
+                      if (combinedKeys.length > 0) {
+                        const match = combinedKeys.find((k: any) => {
+                          if (activeCodes.includes(k.code || k.id) && k.claimedByUid) return true;
+                          if (localName && k.studentName && k.studentName.trim().toLowerCase() === localName.toLowerCase() && k.claimedByUid) return true;
+                          if (localName && k.claimedByName && k.claimedByName.trim().toLowerCase() === localName.toLowerCase() && k.claimedByUid) return true;
+                          return false;
+                        });
+                        if (match?.claimedByUid) {
+                          localStorage.setItem('clipzone_student_uid', match.claimedByUid);
+                          return match.claimedByUid;
+                        }
+                      }
+                    } catch (e) {}
+                    return localStorage.getItem('clipzone_student_uid') || currentUser?.uid || getOrCreateDeviceId();
+                  })()
+                }
+                initialStudentName={
+                  userActivationKeys.find(k => k.studentName && k.studentName !== 'Student Learner')?.studentName ||
+                  (currentUser?.displayName && currentUser.displayName !== 'Student Learner' ? currentUser.displayName : '') ||
+                  (authName && authName !== 'Student Learner' ? authName : '') ||
+                  (localStorage.getItem('clipzone_student_name') && localStorage.getItem('clipzone_student_name') !== 'Student Learner' ? localStorage.getItem('clipzone_student_name') : '') ||
+                  ''
+                }
+                userEmail={currentUser?.email || ''}
+                activeCourseName={courses.find(c => activeCourseIds.includes(c.id))?.title || ''}
+                hasActivatedCourse={activeCourseIds.length > 0}
+                onOpenActivationModal={() => setShowCodeInputModal(true)}
+                showToast={showToast}
+                isAdmin={isUserAdminSession}
+                adminRole={isMainAdmin ? 'main_admin' : 'sub_admin'}
+                subAdminSession={isMainAdmin ? null : subAdminSession}
+                subAdmins={isMainAdmin ? subAdminList : activeSubAdmins}
+                courses={courses.filter(
+                  (c) => isUserAdminSession || activeCourseIds.includes(c.id) || !isCourseHiddenFlag(c)
+                )}
+                activeCourseIds={activeCourseIds}
+                allActivationKeys={isUserAdminSession ? allActivationKeys : userActivationKeys}
+                studentAvatar={userAvatar || localStorage.getItem('clipzone_student_avatar') || ''}
+                onChatOpenChange={setIsAskChatOpen}
+              />
+            </Suspense>
           </section>
         ) : currentView === 'course-detail' ? (
           (() => {
@@ -7217,34 +7345,42 @@ export default function App() {
                   </div>
                 );
               }
-              return <NotFoundView locale={activeLocale} onNavigatePath={navigateToPath} />;
+              return (
+                <Suspense fallback={<div className="min-h-[40vh]" />}>
+                  <NotFoundView locale={activeLocale} onNavigatePath={navigateToPath} />
+                </Suspense>
+              );
             }
             const matchedInstructor = findCourseInstructor(targetCourse, publicInstructors);
             const instructor = matchedInstructor || (isSubAdminsResolved ? resolveCourseInstructor(targetCourse, publicInstructors) : null);
             return (
-              <CourseDetailView
-                course={targetCourse}
-                allCourses={publicCatalogCourses}
-                instructor={instructor}
-                locale={activeLocale}
-                isEnrolled={activeCourseIds.includes(targetCourse.id)}
-                isCourseFree={isCourseFree(targetCourse)}
-                onNavigatePath={navigateToPath}
-                onEnrollCourse={handleEnrollCourse}
-                onGoToClassroom={(courseId) => {
-                  setSelectedClassroomCourseId(courseId);
-                  navigateToPath('/classroom');
-                }}
-              />
+              <Suspense fallback={<div className="min-h-[40vh]" />}>
+                <CourseDetailView
+                  course={targetCourse}
+                  allCourses={publicCatalogCourses}
+                  instructor={instructor}
+                  locale={activeLocale}
+                  isEnrolled={activeCourseIds.includes(targetCourse.id)}
+                  isCourseFree={isCourseFree(targetCourse)}
+                  onNavigatePath={navigateToPath}
+                  onEnrollCourse={handleEnrollCourse}
+                  onGoToClassroom={(courseId) => {
+                    setSelectedClassroomCourseId(courseId);
+                    navigateToPath('/classroom');
+                  }}
+                />
+              </Suspense>
             );
           })()
         ) : currentView === 'instructors' ? (
-          <InstructorsView
-            instructors={publicInstructors}
-            courses={publicCatalogCourses}
-            locale={activeLocale}
-            onNavigatePath={navigateToPath}
-          />
+          <Suspense fallback={<div className="min-h-[40vh]" />}>
+            <InstructorsView
+              instructors={publicInstructors}
+              courses={publicCatalogCourses}
+              locale={activeLocale}
+              onNavigatePath={navigateToPath}
+            />
+          </Suspense>
         ) : currentView === 'instructor-detail' ? (
           (() => {
             const inst = publicInstructors.find((i) => i.slug === slugifyText(routeSlug || ''));
@@ -7257,44 +7393,60 @@ export default function App() {
                   </div>
                 );
               }
-              return <NotFoundView locale={activeLocale} onNavigatePath={navigateToPath} />;
+              return (
+                <Suspense fallback={<div className="min-h-[40vh]" />}>
+                  <NotFoundView locale={activeLocale} onNavigatePath={navigateToPath} />
+                </Suspense>
+              );
             }
             return (
-              <InstructorsView
-                instructors={publicInstructors}
-                selectedInstructor={inst}
-                courses={publicCatalogCourses}
-                locale={activeLocale}
-                onNavigatePath={navigateToPath}
-              />
+              <Suspense fallback={<div className="min-h-[40vh]" />}>
+                <InstructorsView
+                  instructors={publicInstructors}
+                  selectedInstructor={inst}
+                  courses={publicCatalogCourses}
+                  locale={activeLocale}
+                  onNavigatePath={navigateToPath}
+                />
+              </Suspense>
             );
           })()
         ) : currentView === 'about-us' ? (
-          <AboutUsView
-            locale={activeLocale}
-            supportEmail={siteSettings.supportEmail || 'support.hamrolms@gmail.com'}
-            onNavigatePath={navigateToPath}
-          />
+          <Suspense fallback={<div className="min-h-[40vh]" />}>
+            <AboutUsView
+              locale={activeLocale}
+              supportEmail={siteSettings.supportEmail || 'support.hamrolms@gmail.com'}
+              onNavigatePath={navigateToPath}
+            />
+          </Suspense>
         ) : currentView === 'learn' ? (
-          <LearnApplyGrowView
-            locale={activeLocale}
-            supportEmail={siteSettings.supportEmail || 'support.hamrolms@gmail.com'}
-            onNavigatePath={navigateToPath}
-          />
+          <Suspense fallback={<div className="min-h-[40vh]" />}>
+            <LearnApplyGrowView
+              locale={activeLocale}
+              supportEmail={siteSettings.supportEmail || 'support.hamrolms@gmail.com'}
+              onNavigatePath={navigateToPath}
+            />
+          </Suspense>
         ) : currentView === 'privacy-policy' ? (
-          <PrivacyPolicyView
-            locale={activeLocale}
-            supportEmail={siteSettings.supportEmail || 'support.hamrolms@gmail.com'}
-            onNavigatePath={navigateToPath}
-          />
+          <Suspense fallback={<div className="min-h-[40vh]" />}>
+            <PrivacyPolicyView
+              locale={activeLocale}
+              supportEmail={siteSettings.supportEmail || 'support.hamrolms@gmail.com'}
+              onNavigatePath={navigateToPath}
+            />
+          </Suspense>
         ) : currentView === 'terms' ? (
-          <TermsOfUseView
-            locale={activeLocale}
-            supportEmail={siteSettings.supportEmail || 'support.hamrolms@gmail.com'}
-            onNavigatePath={navigateToPath}
-          />
+          <Suspense fallback={<div className="min-h-[40vh]" />}>
+            <TermsOfUseView
+              locale={activeLocale}
+              supportEmail={siteSettings.supportEmail || 'support.hamrolms@gmail.com'}
+              onNavigatePath={navigateToPath}
+            />
+          </Suspense>
         ) : currentView === 'not-found' || currentView === 'delete-account' ? (
-          <NotFoundView locale={activeLocale} onNavigatePath={navigateToPath} />
+          <Suspense fallback={<div className="min-h-[40vh]" />}>
+            <NotFoundView locale={activeLocale} onNavigatePath={navigateToPath} />
+          </Suspense>
         ) : currentView === 'account' ? (
           <section id="account-full-view" className="w-full max-w-3xl mx-auto space-y-5 pb-20 pt-2">
 
@@ -7740,11 +7892,13 @@ export default function App() {
             )}
 
             {(!authLoading || hasStudentProfile) && (
-              <ProfileDetailsFaqSection
-                locale={activeLocale}
-                supportEmail={siteSettings.supportEmail || 'support.hamrolms@gmail.com'}
-                onNavigatePath={navigateToPath}
-              />
+              <Suspense fallback={null}>
+                <ProfileDetailsFaqSection
+                  locale={activeLocale}
+                  supportEmail={siteSettings.supportEmail || 'support.hamrolms@gmail.com'}
+                  onNavigatePath={navigateToPath}
+                />
+              </Suspense>
             )}
           </section>
         ) : (
@@ -8675,7 +8829,7 @@ export default function App() {
             {filteredHomeCourses.length > 0 ? (
               <motion.div
                 variants={courseGridContainerVariants}
-                initial="hidden"
+                initial={false}
                 animate="visible"
                 className={`grid gap-3.5 sm:gap-5 lg:gap-6 ${
                   filteredHomeCourses.length + (isMainAdmin ? 1 : 0) === 1
@@ -8745,6 +8899,8 @@ export default function App() {
                               <img
                                 src={courseInst.avatarUrl || '/institute-logo.png'}
                                 alt={courseInst.name}
+                                width={20}
+                                height={20}
                                 loading="lazy"
                                 decoding="async"
                                 className="w-5 h-5 rounded-full object-cover border border-zinc-700 bg-black shrink-0"
@@ -9477,6 +9633,8 @@ export default function App() {
                       <img
                         src={modalInst.avatarUrl || '/institute-logo.png'}
                         alt={modalInst.name}
+                        width={20}
+                        height={20}
                         loading="lazy"
                         decoding="async"
                         className="w-5 h-5 rounded-full object-cover border border-zinc-700 bg-black shrink-0"
@@ -9881,57 +10039,61 @@ export default function App() {
       </AnimatePresence>
 
       {/* ADMIN FULL DASHBOARD MODAL */}
-      <AdminDashboardModal
-        isOpen={showAdminDashboard}
-        onClose={() => setShowAdminDashboard(false)}
-        courses={courses}
-        adminRole={isMainAdmin ? 'main_admin' : 'sub_admin'}
-        subAdminSession={isMainAdmin ? null : subAdminSession}
-        onLogoutAdminSession={handleLogoutAdminSession}
-        subAdmins={isMainAdmin ? subAdminList : activeSubAdmins}
-        onCreateSubAdmin={handleCreateSubAdmin}
-        onToggleSubAdminStatus={handleToggleSubAdminStatus}
-        onUpdateSubAdminCourse={handleUpdateSubAdminCourse}
-        onUpdateSubAdminAvatar={handleUpdateSubAdminAvatar}
-        onDeleteSubAdmin={handleDeleteSubAdmin}
-        allActivationKeys={allActivationKeys}
-        isAdminLoadingKeys={isAdminLoadingKeys}
-        onGenerateKey={handleGenerateActivationKey}
-        onDeleteKey={handleDeleteActivationKey}
-        onDeleteAllKeys={handleDeleteAllKeys}
-        onLogoutKey={handleLogoutUserKey}
-        onExpireKey={handleExpireKey}
-        onRefreshKeys={fetchAdminKeys}
-        onOpenLogoutConfirm={() => {
-          setLogoutSecretCodeInput('');
-          setLogoutAllConfirmWord('');
-          setShowLogoutConfirmModal(true);
-        }}
-        paymentConfig={paymentConfig}
-        onSavePaymentConfig={handleSavePaymentConfig}
-        faqs={faqs}
-        onSaveFaqs={handleSaveFaqs}
-        siteSettings={siteSettings}
-        onSaveSiteSettings={handleSaveSiteSettings}
-        onCreateCourseClick={handleCreateCourseClick}
-        onEditCourseClick={handleEditCourseClick}
-        onDeleteCourseClick={handleDeleteCourse}
-        onBatchDeleteCourses={handleBatchDeleteCourses}
-        onSaveCourse={handleSaveCourseDirect}
-        onMoveCourse={handleMoveCourse}
-        onToggleCourseVisibility={handleToggleCourseVisibility}
-        onOpenDirectCourseVideos={handleOpenDirectCourseVideos}
-        notifications={notifications}
-        onSendNotification={handleSendNotification}
-        onDeleteNotification={handleDeleteNotification}
-        liveSessions={liveSessions}
-        onSaveLiveSession={handleSaveLiveSession}
-        onDeleteLiveSession={handleDeleteLiveSession}
-        onUpdateLiveSessionStatus={handleUpdateLiveSessionStatus}
-        showToast={showToast}
-        initialTab={adminInitialTab}
-        adminUnreadAskCount={isMainAdmin ? adminUnreadCount : subAdminUnreadCount}
-      />
+      {showAdminDashboard && (
+        <Suspense fallback={null}>
+          <AdminDashboardModal
+            isOpen={showAdminDashboard}
+            onClose={() => setShowAdminDashboard(false)}
+            courses={courses}
+            adminRole={isMainAdmin ? 'main_admin' : 'sub_admin'}
+            subAdminSession={isMainAdmin ? null : subAdminSession}
+            onLogoutAdminSession={handleLogoutAdminSession}
+            subAdmins={isMainAdmin ? subAdminList : activeSubAdmins}
+            onCreateSubAdmin={handleCreateSubAdmin}
+            onToggleSubAdminStatus={handleToggleSubAdminStatus}
+            onUpdateSubAdminCourse={handleUpdateSubAdminCourse}
+            onUpdateSubAdminAvatar={handleUpdateSubAdminAvatar}
+            onDeleteSubAdmin={handleDeleteSubAdmin}
+            allActivationKeys={allActivationKeys}
+            isAdminLoadingKeys={isAdminLoadingKeys}
+            onGenerateKey={handleGenerateActivationKey}
+            onDeleteKey={handleDeleteActivationKey}
+            onDeleteAllKeys={handleDeleteAllKeys}
+            onLogoutKey={handleLogoutUserKey}
+            onExpireKey={handleExpireKey}
+            onRefreshKeys={fetchAdminKeys}
+            onOpenLogoutConfirm={() => {
+              setLogoutSecretCodeInput('');
+              setLogoutAllConfirmWord('');
+              setShowLogoutConfirmModal(true);
+            }}
+            paymentConfig={paymentConfig}
+            onSavePaymentConfig={handleSavePaymentConfig}
+            faqs={faqs}
+            onSaveFaqs={handleSaveFaqs}
+            siteSettings={siteSettings}
+            onSaveSiteSettings={handleSaveSiteSettings}
+            onCreateCourseClick={handleCreateCourseClick}
+            onEditCourseClick={handleEditCourseClick}
+            onDeleteCourseClick={handleDeleteCourse}
+            onBatchDeleteCourses={handleBatchDeleteCourses}
+            onSaveCourse={handleSaveCourseDirect}
+            onMoveCourse={handleMoveCourse}
+            onToggleCourseVisibility={handleToggleCourseVisibility}
+            onOpenDirectCourseVideos={handleOpenDirectCourseVideos}
+            notifications={notifications}
+            onSendNotification={handleSendNotification}
+            onDeleteNotification={handleDeleteNotification}
+            liveSessions={liveSessions}
+            onSaveLiveSession={handleSaveLiveSession}
+            onDeleteLiveSession={handleDeleteLiveSession}
+            onUpdateLiveSessionStatus={handleUpdateLiveSessionStatus}
+            showToast={showToast}
+            initialTab={adminInitialTab}
+            adminUnreadAskCount={isMainAdmin ? adminUnreadCount : subAdminUnreadCount}
+          />
+        </Suspense>
+      )}
 
       {/* CONFIRM LOGOUT ALL USER DEVICES MODAL */}
       <AnimatePresence>
@@ -11106,64 +11268,74 @@ export default function App() {
         const effectiveSealText = targetedCourse?.certificateSealText || siteSettings.certificateSealText || 'OFFICIAL VERIFIED CERTIFICATE • HAMROLMS';
 
         return (
-          <CertificateModal
-            studentName={certificateStudentName || currentUser?.displayName || authName || localStorage.getItem('clipzone_student_name') || 'Student Learner'}
-            studentPhoto={userAvatar || localStorage.getItem('clipzone_student_avatar') || ''}
-            courseTitle={effectiveCourseTitle}
-            issueDate={getCourseActivatedAdDate(targetedCourse?.id) || certificateIssueDate}
-            certificateId={certificateCode || (targetedCourse ? (getCourseActivationCode(targetedCourse.id) || 'AICLIP-ACTIVE') : 'AICLIP-ACTIVE')}
-            instituteName={siteSettings.instituteName}
-            certificateInstituteName={effectiveInstituteName}
-            logoUrl={effectiveLogoUrl}
-            certificateTitle={effectiveCertTitle}
-            certificateSubtitle={effectiveCertSubtitle}
-            certificateDescription={effectiveDescription}
-            directorName={effectiveDirectorName}
-            directorTitle={effectiveDirectorTitle}
-            directorSignatureUrl={effectiveDirectorSig}
-            ceoName={effectiveCeoName}
-            ceoTitle={effectiveCeoTitle}
-            ceoSignatureUrl={effectiveCeoSig}
-            certificateTheme={effectiveTheme}
-            certificateStampUrl={effectiveStampUrl}
-            certificateSealText={effectiveSealText}
-            courses={enrolledCourses}
-            selectedCourseId={targetedCourse?.id}
-            onSelectCourseId={(newId) => {
-              setSelectedCertCourseId(newId);
-              setCertificateIssueDate(getCourseActivatedAdDate(newId));
-              const found = enrolledCourses.find(c => c.id === newId);
-              if (found) {
-                setCertificateCourseTitle(found.certificateCourseTitle || found.title);
-              }
-            }}
-            onClose={() => {
-              setShowCertificateModal(false);
-              setSelectedCertCourseId('');
-            }}
-          />
+          <Suspense fallback={null}>
+            <CertificateModal
+              studentName={certificateStudentName || currentUser?.displayName || authName || localStorage.getItem('clipzone_student_name') || 'Student Learner'}
+              studentPhoto={userAvatar || localStorage.getItem('clipzone_student_avatar') || ''}
+              courseTitle={effectiveCourseTitle}
+              issueDate={getCourseActivatedAdDate(targetedCourse?.id) || certificateIssueDate}
+              certificateId={certificateCode || (targetedCourse ? (getCourseActivationCode(targetedCourse.id) || 'AICLIP-ACTIVE') : 'AICLIP-ACTIVE')}
+              instituteName={siteSettings.instituteName}
+              certificateInstituteName={effectiveInstituteName}
+              logoUrl={effectiveLogoUrl}
+              certificateTitle={effectiveCertTitle}
+              certificateSubtitle={effectiveCertSubtitle}
+              certificateDescription={effectiveDescription}
+              directorName={effectiveDirectorName}
+              directorTitle={effectiveDirectorTitle}
+              directorSignatureUrl={effectiveDirectorSig}
+              ceoName={effectiveCeoName}
+              ceoTitle={effectiveCeoTitle}
+              ceoSignatureUrl={effectiveCeoSig}
+              certificateTheme={effectiveTheme}
+              certificateStampUrl={effectiveStampUrl}
+              certificateSealText={effectiveSealText}
+              courses={enrolledCourses}
+              selectedCourseId={targetedCourse?.id}
+              onSelectCourseId={(newId) => {
+                setSelectedCertCourseId(newId);
+                setCertificateIssueDate(getCourseActivatedAdDate(newId));
+                const found = enrolledCourses.find(c => c.id === newId);
+                if (found) {
+                  setCertificateCourseTitle(found.certificateCourseTitle || found.title);
+                }
+              }}
+              onClose={() => {
+                setShowCertificateModal(false);
+                setSelectedCertCourseId('');
+              }}
+            />
+          </Suspense>
         );
       })()}
 
       {/* WHATSAPP-STYLE PROFILE IMAGE ADJUST / CROP MODAL */}
-      <ImageAdjustModal
-        imageUrl={tempImageForAdjust || ''}
-        isOpen={showImageAdjustModal && !!tempImageForAdjust}
-        onClose={() => {
-          setShowImageAdjustModal(false);
-          setTempImageForAdjust(null);
-        }}
-        onConfirm={handleConfirmAdjustedAvatar}
-      />
+      {showImageAdjustModal && !!tempImageForAdjust && (
+        <Suspense fallback={null}>
+          <ImageAdjustModal
+            imageUrl={tempImageForAdjust}
+            isOpen={true}
+            onClose={() => {
+              setShowImageAdjustModal(false);
+              setTempImageForAdjust(null);
+            }}
+            onConfirm={handleConfirmAdjustedAvatar}
+          />
+        </Suspense>
+      )}
 
-      {/* 5-SECOND WEBSITE-ONLY PWA DOWNLOAD ADVERTISEMENT */}
-      <PwaDownloadAdModal
-        isOpen={showPwaAdModal && !isRunningInAppMode && !isAppInstalled}
-        appName={siteSettings.instituteName || 'HamroLms'}
-        logoUrl={siteSettings.instituteLogoUrl?.trim() || '/logo.png'}
-        onDownloadClick={handleDownloadFromAd}
-        onClose={handleDismissPwaAd}
-      />
+      {/* WEBSITE-ONLY PWA DOWNLOAD ADVERTISEMENT (TRIGGERED ON DEMAND) */}
+      {showPwaAdModal && !isRunningInAppMode && !isAppInstalled && (
+        <Suspense fallback={null}>
+          <PwaDownloadAdModal
+            isOpen={true}
+            appName={siteSettings.instituteName || 'HamroLms'}
+            logoUrl={resolveOptimizedLogoUrl(siteSettings.instituteLogoUrl)}
+            onDownloadClick={handleDownloadFromAd}
+            onClose={handleDismissPwaAd}
+          />
+        </Suspense>
+      )}
 
       {/* PWA INSTALLATION DIALOG (TRIGGERED WHEN BROWSER NATIVE PROMPT NEEDS FALLBACK / APK / IOS GUIDE) */}
       {showPwaInstallModal && !isRunningInAppMode && !isAppInstalled && (
@@ -11178,7 +11350,7 @@ export default function App() {
               <div className="py-4 text-center space-y-4">
                 <div className="w-20 h-14 rounded-2xl bg-black border border-zinc-700 p-1 mx-auto flex items-center justify-center shadow-lg animate-bounce overflow-hidden">
                   <img 
-                    src={siteSettings.instituteLogoUrl?.trim() || "/logo.png"} 
+                    src={resolveOptimizedLogoUrl(siteSettings.instituteLogoUrl)} 
                     alt={siteSettings.instituteName || "App Logo"} 
                     className="w-full h-full object-contain" 
                     onError={(e) => {
@@ -11209,7 +11381,7 @@ export default function App() {
                 <div className="flex items-center gap-4 my-2">
                   <div className="w-16 h-12 rounded-xl bg-black border border-zinc-700 p-1 flex items-center justify-center shrink-0 shadow-md overflow-hidden">
                     <img 
-                      src={siteSettings.instituteLogoUrl?.trim() || "/logo.png"} 
+                      src={resolveOptimizedLogoUrl(siteSettings.instituteLogoUrl)} 
                       alt={siteSettings.instituteName || "App Logo"} 
                       className="w-full h-full object-contain" 
                       onError={(e) => {
@@ -11279,7 +11451,6 @@ export default function App() {
                     type="button"
                     onClick={() => {
                       setShowPwaInstallModal(false);
-                      setPwaAdDismissedThisVisit(true);
                     }}
                     className="text-[#a8c7fa] hover:bg-white/10 text-sm font-medium px-5 py-2.5 rounded-full transition cursor-pointer active:bg-white/20"
                   >
@@ -11300,7 +11471,6 @@ export default function App() {
                       rel="noopener noreferrer"
                       onClick={() => {
                         setShowPwaInstallModal(false);
-                        setPwaAdDismissedThisVisit(true);
                       }}
                       className="bg-[#a8c7fa] text-slate-950 hover:bg-blue-300 text-sm font-semibold px-5 py-2.5 rounded-full transition cursor-pointer"
                     >
@@ -11336,82 +11506,92 @@ export default function App() {
 
       {/* PDF VIEWER MODAL FOR DIRECT GOOGLE DRIVE EMBED WITHOUT LOGIN */}
       {selectedPdfForView && (
-        <PdfViewerModal
-          isOpen={!!selectedPdfForView}
-          onClose={() => setSelectedPdfForView(null)}
-          pdfTitle={selectedPdfForView.title}
-          pdfUrl={selectedPdfForView.pdfUrl}
-          chapterTitle={selectedPdfForView.chapterTitle}
-          fileSize={selectedPdfForView.fileSize}
-          courseTitle={selectedPdfForView.courseTitle}
-        />
+        <Suspense fallback={null}>
+          <PdfViewerModal
+            isOpen={!!selectedPdfForView}
+            onClose={() => setSelectedPdfForView(null)}
+            pdfTitle={selectedPdfForView.title}
+            pdfUrl={selectedPdfForView.pdfUrl}
+            chapterTitle={selectedPdfForView.chapterTitle}
+            fileSize={selectedPdfForView.fileSize}
+            courseTitle={selectedPdfForView.courseTitle}
+          />
+        </Suspense>
       )}
 
       {/* NOTIFICATION PROMPT MODAL */}
-      <NotificationPromptModal
-        isOpen={showNotifPromptModal}
-        onClose={() => setShowNotifPromptModal(false)}
-        showToast={showToast}
-        onPermissionGranted={() => {
-          showToast('🎉 Notifications enabled! You will receive course updates & discounts.', 'success');
-        }}
-      />
+      {showNotifPromptModal && (
+        <Suspense fallback={null}>
+          <NotificationPromptModal
+            isOpen={showNotifPromptModal}
+            onClose={() => setShowNotifPromptModal(false)}
+            showToast={showToast}
+            onPermissionGranted={() => {
+              showToast('🎉 Notifications enabled! You will receive course updates & discounts.', 'success');
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* NOTIFICATION CENTER MODAL */}
-      <NotificationCenterModal
-        isOpen={showNotifCenterModal}
-        onClose={() => setShowNotifCenterModal(false)}
-        notifications={notifications}
-        unreadIds={unreadNotifIds}
-        showToast={showToast}
-        onNotificationClick={(notif) => {
-          // Mark clicked notification read
-          try {
-            const readIds: string[] = JSON.parse(localStorage.getItem('clipzone_read_notifs') || '[]');
-            if (!readIds.includes(notif.id)) {
-              const updatedRead = [...readIds, notif.id];
-              localStorage.setItem('clipzone_read_notifs', JSON.stringify(updatedRead));
-              setUnreadNotifIds(prev => prev.filter(id => id !== notif.id));
-              setUnreadNotifCount(prev => Math.max(0, prev - 1));
-            }
-          } catch {}
+      {showNotifCenterModal && (
+        <Suspense fallback={null}>
+          <NotificationCenterModal
+            isOpen={showNotifCenterModal}
+            onClose={() => setShowNotifCenterModal(false)}
+            notifications={notifications}
+            unreadIds={unreadNotifIds}
+            showToast={showToast}
+            onNotificationClick={(notif) => {
+              // Mark clicked notification read
+              try {
+                const readIds: string[] = JSON.parse(localStorage.getItem('clipzone_read_notifs') || '[]');
+                if (!readIds.includes(notif.id)) {
+                  const updatedRead = [...readIds, notif.id];
+                  localStorage.setItem('clipzone_read_notifs', JSON.stringify(updatedRead));
+                  setUnreadNotifIds(prev => prev.filter(id => id !== notif.id));
+                  setUnreadNotifCount(prev => Math.max(0, prev - 1));
+                }
+              } catch {}
 
-          if (notif.type === 'live' && notif.courseId) {
-            setShowNotifCenterModal(false);
-            if (isUserAdminSession) {
-              setAdminInitialTab('live');
-              setShowAdminDashboard(true);
-              return;
-            }
-            const resolvedCourseId = activeCourseIds.includes(notif.courseId)
-              ? notif.courseId
-              : activeCourseIds[0];
-            if (resolvedCourseId) {
-              setSelectedLiveCourseId(resolvedCourseId);
-              setCurrentView('course-live');
-              window.scrollTo({ top: 0, behavior: 'smooth' });
-            }
-            return;
-          }
+              if (notif.type === 'live' && notif.courseId) {
+                setShowNotifCenterModal(false);
+                if (isUserAdminSession) {
+                  setAdminInitialTab('live');
+                  setShowAdminDashboard(true);
+                  return;
+                }
+                const resolvedCourseId = activeCourseIds.includes(notif.courseId)
+                  ? notif.courseId
+                  : activeCourseIds[0];
+                if (resolvedCourseId) {
+                  setSelectedLiveCourseId(resolvedCourseId);
+                  setCurrentView('course-live');
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }
+                return;
+              }
 
-          if (notif.url) {
-            if (notif.url.startsWith('#') || notif.url.startsWith('/#')) {
-              const hash = notif.url.replace('/#', '#');
-              window.location.hash = hash;
-            } else if (notif.url.startsWith('/')) {
-              window.location.href = notif.url;
-            } else {
-              const a = document.createElement('a');
-              a.href = notif.url;
-              a.target = '_blank';
-              a.rel = 'noopener noreferrer';
-              a.click();
-            }
-          }
-        }}
-        onMarkAllRead={handleMarkAllNotifsRead}
-        onRequestPermissionPrompt={() => setShowNotifPromptModal(true)}
-      />
+              if (notif.url) {
+                if (notif.url.startsWith('#') || notif.url.startsWith('/#')) {
+                  const hash = notif.url.replace('/#', '#');
+                  window.location.hash = hash;
+                } else if (notif.url.startsWith('/')) {
+                  window.location.href = notif.url;
+                } else {
+                  const a = document.createElement('a');
+                  a.href = notif.url;
+                  a.target = '_blank';
+                  a.rel = 'noopener noreferrer';
+                  a.click();
+                }
+              }
+            }}
+            onMarkAllRead={handleMarkAllNotifsRead}
+            onRequestPermissionPrompt={() => setShowNotifPromptModal(true)}
+          />
+        </Suspense>
+      )}
 
       {/* APP-LIKE BOTTOM NAVIGATION BAR - ACTIVE ACROSS WEBSITE & PWA WITH EXPANDED FULL-SCREEN DESKTOP VIEW */}
       {!(currentView === 'enroll' && enrollCourse) && !(currentView === 'ask' && isAskChatOpen) && (

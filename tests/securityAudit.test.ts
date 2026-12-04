@@ -251,6 +251,7 @@ test('Security & Quota Fallback: /api/local-catalog/sync enforces auth & sub-adm
   } finally {
     if (prevSecret === undefined) delete process.env.ADMIN_SECRET_CODE;
     else process.env.ADMIN_SECRET_CODE = prevSecret;
+    delete (globalThis as any).__HAMROLMS_LOCAL_SNAPSHOT__;
     if (prevPub !== null) fs.writeFileSync(pubFile, prevPub, 'utf8');
     else if (fs.existsSync(pubFile)) fs.unlinkSync(pubFile);
     if (prevPriv !== null) fs.writeFileSync(privFile, prevPriv, 'utf8');
@@ -261,4 +262,145 @@ test('Security & Quota Fallback: /api/local-catalog/sync enforces auth & sub-adm
     await srv.close();
   }
 });
+
+test('Visibility: hidden courses stay hidden across /api/public-catalog and SSR bootstrap even when all courses are hidden', async () => {
+  const prevSecret = process.env.ADMIN_SECRET_CODE;
+  process.env.ADMIN_SECRET_CODE = 'TEST-ADMIN-SECRET-999';
+  const dataDir = path.join(process.cwd(), 'data');
+  const hadDataDir = fs.existsSync(dataDir);
+  const pubFile = path.join(dataDir, 'site-snapshot.json');
+  const prevPub = fs.existsSync(pubFile) ? fs.readFileSync(pubFile, 'utf8') : null;
+  const { invalidateCatalogCache } = await import('../server/seoCatalog.js');
+
+  const srv = await startCoreServer();
+  try {
+    const loginRes = await fetch(`${srv.baseUrl}/api/admin/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: 'TEST-ADMIN-SECRET-999', deviceId: 'dev-hide-1' }),
+    });
+    assert.equal(loginRes.status, 200);
+    const { sessionId } = (await loginRes.json()) as any;
+
+    // 1. Hide BOTH default seed courses (without explicitly passing coursesSeeded)
+    const hideAllRes = await fetch(`${srv.baseUrl}/api/local-catalog/sync`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-admin-session-id': sessionId,
+        'x-device-id': 'dev-hide-1',
+      },
+      body: JSON.stringify({
+        courses: [
+          {
+            id: 'Ai master class course by Ai clipzone',
+            title: 'AI Master Class',
+            price: 'Rs. 499',
+            amount: 499,
+            isHidden: true,
+          },
+          {
+            id: 'youtube-blueprint-course-by-al-clipzone',
+            title: 'YouTube Blueprint Course',
+            price: 'Rs. 449',
+            amount: 449,
+            isHidden: true,
+          },
+        ],
+      }),
+    });
+    assert.equal(hideAllRes.status, 200);
+
+    // /api/public-catalog MUST return [] visible courses (never fall back to SEED_COURSES) and list both in hiddenCourseIds
+    const catRes = await fetch(`${srv.baseUrl}/api/public-catalog`);
+    assert.equal(catRes.status, 200);
+    const catJson = (await catRes.json()) as any;
+    assert.equal(catJson.courses.length, 0);
+    assert.deepEqual(catJson.hiddenCourseIds.sort(), [
+      'Ai master class course by Ai clipzone',
+      'youtube-blueprint-course-by-al-clipzone',
+    ].sort());
+
+    // SSR bootstrap MUST also keep hiddenCourseIds and exclude hidden courses
+    const html = '<!DOCTYPE html><html><head><title>App</title></head><body><div id="root"></div></body></html>';
+    const ssrRes = await injectRouteSeoMeta(html, '/', 'https://hamrolms.vercel.app');
+    assert.equal(ssrRes.statusCode, 200);
+    assert.ok(ssrRes.html.includes('"hiddenCourseIds"'));
+    assert.equal(ssrRes.html.includes('"courses":[{"id":"Ai master class'), false);
+
+    // 2. Unhide one course while keeping the other hidden
+    const unhideOneRes = await fetch(`${srv.baseUrl}/api/local-catalog/sync`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-admin-session-id': sessionId,
+        'x-device-id': 'dev-hide-1',
+      },
+      body: JSON.stringify({
+        courses: [
+          {
+            id: 'Ai master class course by Ai clipzone',
+            title: 'AI Master Class',
+            price: 'Rs. 499',
+            amount: 499,
+            isHidden: false,
+          },
+          {
+            id: 'youtube-blueprint-course-by-al-clipzone',
+            title: 'YouTube Blueprint Course',
+            price: 'Rs. 449',
+            amount: 449,
+            isHidden: true,
+          },
+        ],
+      }),
+    });
+    assert.equal(unhideOneRes.status, 200);
+
+    const catRes2 = await fetch(`${srv.baseUrl}/api/public-catalog`);
+    assert.equal(catRes2.status, 200);
+    const catJson2 = (await catRes2.json()) as any;
+    assert.equal(catJson2.courses.length, 1);
+    assert.equal(catJson2.courses[0].id, 'Ai master class course by Ai clipzone');
+    assert.deepEqual(catJson2.hiddenCourseIds, ['youtube-blueprint-course-by-al-clipzone']);
+  } finally {
+    if (prevSecret === undefined) delete process.env.ADMIN_SECRET_CODE;
+    else process.env.ADMIN_SECRET_CODE = prevSecret;
+    delete (globalThis as any).__HAMROLMS_LOCAL_SNAPSHOT__;
+    invalidateCatalogCache();
+    if (prevPub !== null) fs.writeFileSync(pubFile, prevPub, 'utf8');
+    else if (fs.existsSync(pubFile)) fs.unlinkSync(pubFile);
+    if (!hadDataDir && fs.existsSync(dataDir) && fs.readdirSync(dataDir).length === 0) {
+      fs.rmdirSync(dataDir);
+    }
+    await srv.close();
+  }
+});
+
+test('Homepage SSR: renders Header -> Logo -> Hero -> Courses in order without unstyled SEO walls', async () => {
+  const html = '<!DOCTYPE html><html><head><title>App</title></head><body><div id="root"></div></body></html>';
+  const result = await injectRouteSeoMeta(html, '/', 'https://hamrolms.vercel.app');
+  assert.equal(result.statusCode, 200);
+  const out = result.html;
+
+  // 1. Clean dark shell present inside #root
+  assert.ok(out.includes('<div id="root"><div id="hamrolms-ssr-shell"'));
+
+  // 2. Correct DOM order: Header -> Logo -> Hero (h1) -> Main content
+  const headerIdx = out.indexOf('<header');
+  const headerEndIdx = out.indexOf('</header>', headerIdx);
+  const logoIdx = out.indexOf('<img', headerIdx);
+  const h1Idx = out.indexOf('<h1');
+  const hamrolmsHeroIdx = out.indexOf('HamroLms', h1Idx);
+  assert.ok(headerIdx > 0 && headerEndIdx > headerIdx, 'Header missing from homepage SSR shell');
+  assert.ok(logoIdx > headerIdx && logoIdx < headerEndIdx, 'Logo <img> must appear inside Header');
+  assert.ok(h1Idx > headerEndIdx, 'Hero h1 must appear after Header/Logo');
+  assert.ok(hamrolmsHeroIdx > h1Idx, 'Hero heading text missing');
+
+  // 3. Unstyled SEO link walls & Key Facts dump must never appear in visible #root HTML
+  assert.equal(out.includes('Key Facts About HamroLms'), false);
+  assert.equal(out.includes('Verified Instructors &amp; Mentors'), false);
+});
+
+
 

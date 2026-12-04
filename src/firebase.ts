@@ -56,6 +56,9 @@ export interface CoreCatalogSnapshot {
   courses: any[] | null;
   config: Record<string, any> | null;
   subAdmins: any[] | null;
+  hiddenCourseIds?: string[];
+  liveFetched?: boolean;
+  coursesSeeded?: boolean;
 }
 
 export interface SecondarySettingsSnapshot {
@@ -169,6 +172,14 @@ function writeCachedRestBootstrap(patch: Partial<PublicBootstrapSnapshot>): void
   } catch {}
 }
 
+export function clearCachedRestBootstrap(): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(REST_BOOTSTRAP_CACHE_KEY);
+    }
+  } catch {}
+}
+
 export async function fetchServerPublicCatalog(timeoutMs = 2500): Promise<PublicBootstrapSnapshot | null> {
   if (typeof fetch === 'undefined' || typeof window === 'undefined') return null;
   const controller = new AbortController();
@@ -188,6 +199,9 @@ export async function fetchServerPublicCatalog(timeoutMs = 2500): Promise<Public
         courses_seeded: Boolean(json.coursesSeeded),
       },
       subAdmins: Array.isArray(json.subAdmins) ? json.subAdmins : null,
+      hiddenCourseIds: Array.isArray(json.hiddenCourseIds) ? json.hiddenCourseIds.map(String) : [],
+      liveFetched: Boolean(json.liveFetched),
+      coursesSeeded: Boolean(json.coursesSeeded),
       siteSettings: json.siteSettings || null,
       paymentQr: json.paymentQr || null,
       faqs: Array.isArray(json.faqs) ? json.faqs : null,
@@ -361,6 +375,9 @@ export async function fetchCoreCatalogViaRest(timeoutMs = 2200): Promise<CoreCat
         courses_seeded: Boolean(boot.coursesSeeded),
       },
       subAdmins: Array.isArray(boot.subAdmins) ? boot.subAdmins : null,
+      hiddenCourseIds: Array.isArray(boot.hiddenCourseIds) ? boot.hiddenCourseIds.map(String) : [],
+      liveFetched: true,
+      coursesSeeded: Boolean(boot.coursesSeeded),
     };
   }
 
@@ -370,6 +387,9 @@ export async function fetchCoreCatalogViaRest(timeoutMs = 2200): Promise<CoreCat
       courses: cached.courses,
       config: cached.config,
       subAdmins: cached.subAdmins,
+      hiddenCourseIds: cached.hiddenCourseIds || [],
+      liveFetched: Boolean(cached.liveFetched),
+      coursesSeeded: Boolean(cached.coursesSeeded || cached.config?.courses_seeded),
     };
   }
 
@@ -379,6 +399,9 @@ export async function fetchCoreCatalogViaRest(timeoutMs = 2200): Promise<CoreCat
       courses: srv?.courses ?? (Array.isArray(boot?.courses) ? boot.courses : null),
       config: srv?.config ?? null,
       subAdmins: srv?.subAdmins ?? (Array.isArray(boot?.subAdmins) ? boot.subAdmins : null),
+      hiddenCourseIds: srv?.hiddenCourseIds ?? (Array.isArray(boot?.hiddenCourseIds) ? boot.hiddenCourseIds.map(String) : []),
+      liveFetched: Boolean(srv?.liveFetched),
+      coursesSeeded: Boolean(srv?.coursesSeeded || srv?.config?.courses_seeded || boot?.coursesSeeded),
     };
   }
 
@@ -393,8 +416,14 @@ export async function fetchCoreCatalogViaRest(timeoutMs = 2200): Promise<CoreCat
     ]);
 
     if (courses !== null || subAdmins !== null) {
-      writeCachedRestBootstrap({ courses, config, subAdmins });
-      return { courses, config, subAdmins };
+      const hiddenCourseIds = Array.isArray(courses)
+        ? courses
+            .filter((c: any) => c && c.id && (c.isHidden === true || String(c.isHidden || '').toLowerCase() === 'true'))
+            .map((c: any) => String(c.id))
+        : [];
+      const coursesSeeded = Boolean(config?.courses_seeded === true || (Array.isArray(courses) && courses.length > 0));
+      writeCachedRestBootstrap({ courses, config, subAdmins, hiddenCourseIds, liveFetched: true, coursesSeeded });
+      return { courses, config, subAdmins, hiddenCourseIds, liveFetched: true, coursesSeeded };
     }
 
     const srv = await fetchServerPublicCatalog(timeoutMs);
@@ -402,6 +431,9 @@ export async function fetchCoreCatalogViaRest(timeoutMs = 2200): Promise<CoreCat
       courses: srv?.courses ?? courses,
       config: srv?.config ?? config,
       subAdmins: srv?.subAdmins ?? subAdmins,
+      hiddenCourseIds: srv?.hiddenCourseIds ?? (Array.isArray(boot?.hiddenCourseIds) ? boot.hiddenCourseIds.map(String) : []),
+      liveFetched: Boolean(srv?.liveFetched),
+      coursesSeeded: Boolean(srv?.coursesSeeded || srv?.config?.courses_seeded || config?.courses_seeded),
     };
   } finally {
     clearTimeout(timer);
@@ -586,4 +618,15 @@ async function testConnection() {
   }
 }
 
-void testConnection();
+if (typeof window !== 'undefined') {
+  const scheduleConnectionCheck = () => {
+    setTimeout(() => {
+      void testConnection();
+    }, 4000);
+  };
+  if (typeof (window as Window & { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback === 'function') {
+    (window as Window & { requestIdleCallback: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback(scheduleConnectionCheck, { timeout: 4500 });
+  } else {
+    scheduleConnectionCheck();
+  }
+}

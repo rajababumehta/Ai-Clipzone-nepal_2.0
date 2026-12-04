@@ -9,6 +9,7 @@ export interface LocalCatalogSnapshot {
   faqs?: any[];
   liveSessions?: any[];
   deletedCourseIds?: string[];
+  hiddenCourseIds?: string[];
   coursesSeeded?: boolean;
   updatedAt?: number;
 }
@@ -50,14 +51,21 @@ function readJsonFileSafe<T = any>(filePath: string): T | null {
 
 export function readLocalCatalogSnapshot(): LocalCatalogSnapshot | null {
   if (memorySnapshot) return memorySnapshot;
+  const globalMem = (globalThis as any).__HAMROLMS_LOCAL_SNAPSHOT__ as LocalCatalogSnapshot | undefined;
+  if (globalMem && typeof globalMem === 'object') {
+    memorySnapshot = globalMem;
+    return globalMem;
+  }
   const fromProject = readJsonFileSafe<LocalCatalogSnapshot>(PROJECT_SNAPSHOT_PATH);
   if (fromProject) {
     memorySnapshot = fromProject;
+    (globalThis as any).__HAMROLMS_LOCAL_SNAPSHOT__ = fromProject;
     return fromProject;
   }
   const fromTmp = readJsonFileSafe<LocalCatalogSnapshot>(TMP_SNAPSHOT_PATH);
   if (fromTmp) {
     memorySnapshot = fromTmp;
+    (globalThis as any).__HAMROLMS_LOCAL_SNAPSHOT__ = fromTmp;
     return fromTmp;
   }
   return null;
@@ -71,6 +79,7 @@ export function writeLocalCatalogSnapshot(patch: Partial<LocalCatalogSnapshot>):
     updatedAt: Date.now(),
   };
   memorySnapshot = next;
+  (globalThis as any).__HAMROLMS_LOCAL_SNAPSHOT__ = next;
 
   const serialized = JSON.stringify(next, null, 2);
   try {

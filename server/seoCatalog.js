@@ -599,6 +599,22 @@ export function invalidateCatalogCache() {
   cachedCatalogAt = 0;
 }
 
+function isCourseMarkedHidden(c) {
+  return Boolean(c && (c.isHidden === true || String(c.isHidden || '').toLowerCase() === 'true'));
+}
+
+function extractHiddenCourseIdsFromList(list, existingHidden = []) {
+  const set = new Set((Array.isArray(existingHidden) ? existingHidden : []).map(String).filter(Boolean));
+  if (Array.isArray(list)) {
+    for (const c of list) {
+      if (c && c.id && isCourseMarkedHidden(c)) {
+        set.add(String(c.id));
+      }
+    }
+  }
+  return Array.from(set);
+}
+
 function readLocalSnapshotSafe() {
   const candidates = [
     path.join(process.cwd(), 'data', 'site-snapshot.json'),
@@ -616,6 +632,10 @@ function readLocalSnapshotSafe() {
     } catch {
       // ignore invalid file
     }
+  }
+  const globalMem = globalThis.__HAMROLMS_LOCAL_SNAPSHOT__;
+  if (globalMem && typeof globalMem === 'object') {
+    return globalMem;
   }
   return null;
 }
@@ -679,19 +699,20 @@ function buildFallbackCatalogSnapshot() {
   const deletedIds = Array.isArray(localSnap?.deletedCourseIds)
     ? localSnap.deletedCourseIds.map(String)
     : [];
-  const coursesSeeded = Boolean(localSnap?.coursesSeeded);
+  const coursesSeeded = Boolean(localSnap?.coursesSeeded || Array.isArray(localSnap?.courses));
+  const hiddenCourseIds = extractHiddenCourseIdsFromList(
+    localSnap?.courses,
+    Array.isArray(localSnap?.hiddenCourseIds) ? localSnap.hiddenCourseIds : []
+  );
 
   let courses = [...SEED_COURSES];
   if (Array.isArray(localSnap?.courses)) {
-    const filtered = localSnap.courses
-      .filter((c) => c && c.id && !deletedIds.includes(c.id) && c.isHidden !== true)
+    courses = localSnap.courses
+      .filter((c) => c && c.id && !deletedIds.includes(c.id) && !isCourseMarkedHidden(c) && !hiddenCourseIds.includes(c.id))
       .map((c, idx) => normalizeServerCourseRecord(c, idx))
       .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-    if (filtered.length > 0 || coursesSeeded) {
-      courses = filtered;
-    }
-  } else if (deletedIds.length > 0) {
-    courses = courses.filter((c) => !deletedIds.includes(c.id));
+  } else if (deletedIds.length > 0 || hiddenCourseIds.length > 0) {
+    courses = courses.filter((c) => !deletedIds.includes(c.id) && !hiddenCourseIds.includes(c.id));
   }
 
   const rawSubs = Array.isArray(localSnap?.subAdmins) ? localSnap.subAdmins : [];
@@ -704,6 +725,7 @@ function buildFallbackCatalogSnapshot() {
     subAdmins,
     subAdminsResolved: true,
     deletedCourseIds: deletedIds,
+    hiddenCourseIds,
     coursesSeeded,
     siteSettings: localSnap?.siteSettings || null,
     paymentQr: localSnap?.paymentQr || null,
@@ -749,11 +771,17 @@ export async function fetchPublicCatalogSnapshot() {
     let deletedIds = Array.isArray(localSnap?.deletedCourseIds)
       ? localSnap.deletedCourseIds.map(String)
       : [];
-    let courses = [...SEED_COURSES];
+    let hiddenIds = extractHiddenCourseIdsFromList(
+      localSnap?.courses,
+      Array.isArray(localSnap?.hiddenCourseIds) ? localSnap.hiddenCourseIds : []
+    );
+    let courses = [...SEED_COURSES].filter(
+      (c) => !deletedIds.includes(c.id) && !hiddenIds.includes(c.id)
+    );
     let subAdmins = Array.isArray(localSnap?.subAdmins)
       ? localSnap.subAdmins.map(sanitizePublicSubAdminRecord).filter(Boolean)
       : [];
-    let coursesSeeded = Boolean(localSnap?.coursesSeeded);
+    let coursesSeeded = Boolean(localSnap?.coursesSeeded || Array.isArray(localSnap?.courses));
     let siteSettings = localSnap?.siteSettings || null;
     let paymentQr = localSnap?.paymentQr || null;
     let liveFetched = false;
@@ -813,7 +841,7 @@ export async function fetchPublicCatalogSnapshot() {
 
       if (configJson?.fields) {
         const cfg = fromFirestoreDoc(configJson);
-        coursesSeeded = Boolean(cfg.courses_seeded === true);
+        coursesSeeded = Boolean(cfg.courses_seeded === true || coursesSeeded);
         if (Array.isArray(cfg.deletedCourseIds)) {
           deletedIds = cfg.deletedCourseIds.map(String);
         }
@@ -827,35 +855,92 @@ export async function fetchPublicCatalogSnapshot() {
         paymentQr = fromFirestoreDoc(paymentQrJson);
       }
 
+      let maxFirestoreUpdateMs = 0;
       if (Array.isArray(coursesJson)) {
         coursesFetched = true;
         const docList = coursesJson
           .map((row) => row?.document)
           .filter((docItem) => Boolean(docItem?.fields));
-        if (docList.length > 0) {
+
+        for (const docItem of docList) {
+          const parsedMs = docItem?.updateTime ? Date.parse(String(docItem.updateTime)) : 0;
+          if (Number.isFinite(parsedMs) && parsedMs > maxFirestoreUpdateMs) {
+            maxFirestoreUpdateMs = parsedMs;
+          }
+        }
+
+        const localCoursesAuthoritative = Boolean(
+          localSnap &&
+            Array.isArray(localSnap.courses) &&
+            localSnap.coursesSeeded === true &&
+            typeof localSnap.updatedAt === 'number' &&
+            (maxFirestoreUpdateMs === 0 || maxFirestoreUpdateMs <= localSnap.updatedAt)
+        );
+
+        if (localCoursesAuthoritative) {
+          hiddenIds = extractHiddenCourseIdsFromList(
+            localSnap.courses,
+            Array.isArray(localSnap.hiddenCourseIds) ? localSnap.hiddenCourseIds : []
+          );
+          courses = localSnap.courses
+            .filter(
+              (c) =>
+                c &&
+                c.id &&
+                !deletedIds.includes(c.id) &&
+                !isCourseMarkedHidden(c) &&
+                !hiddenIds.includes(c.id)
+            )
+            .map((c, idx) => normalizeServerCourseRecord(c, idx))
+            .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+          coursesSeeded = true;
+        } else if (docList.length > 0) {
           const liveCourses = [];
+          const liveHiddenIds = new Set(
+            localSnap &&
+            typeof localSnap.updatedAt === 'number' &&
+            Array.isArray(localSnap.hiddenCourseIds)
+              ? localSnap.hiddenCourseIds.filter((hid) => {
+                  const matchedDoc = docList.find(
+                    (docItem) =>
+                      String(docItem?.name?.split('/').pop() || '') === String(hid)
+                  );
+                  if (!matchedDoc?.updateTime) return true;
+                  const docMs = Date.parse(String(matchedDoc.updateTime));
+                  return !Number.isFinite(docMs) || docMs <= localSnap.updatedAt;
+                })
+              : []
+          );
           for (const docItem of docList) {
             const d = fromFirestoreDoc(docItem);
             const docId = String(docItem?.name?.split('/').pop() || d.id || '');
-            if (!docId || deletedIds.includes(docId) || d.isHidden === true) continue;
+            if (!docId || deletedIds.includes(docId)) continue;
+            if (isCourseMarkedHidden(d) || liveHiddenIds.has(docId)) {
+              liveHiddenIds.add(docId);
+              continue;
+            }
             liveCourses.push(normalizeServerCourseRecord({ ...d, id: docId, updatedAt: d.updatedAt || docItem.updateTime }));
           }
+          hiddenIds = Array.from(liveHiddenIds);
           courses = liveCourses.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-        } else if (coursesSeeded) {
+          coursesSeeded = true;
+        } else if (coursesSeeded && !Array.isArray(localSnap?.courses)) {
           courses = [];
-        } else if (deletedIds.length > 0) {
-          courses = courses.filter((c) => !deletedIds.includes(c.id));
+        } else if (Array.isArray(localSnap?.courses)) {
+          courses = localSnap.courses
+            .filter((c) => c && c.id && !deletedIds.includes(c.id) && !isCourseMarkedHidden(c) && !hiddenIds.includes(c.id))
+            .map((c, idx) => normalizeServerCourseRecord(c, idx))
+            .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+        } else if (deletedIds.length > 0 || hiddenIds.length > 0) {
+          courses = courses.filter((c) => !deletedIds.includes(c.id) && !hiddenIds.includes(c.id));
         }
       } else if (Array.isArray(localSnap?.courses)) {
-        const localFiltered = localSnap.courses
-          .filter((c) => c && c.id && !deletedIds.includes(c.id) && c.isHidden !== true)
+        courses = localSnap.courses
+          .filter((c) => c && c.id && !deletedIds.includes(c.id) && !isCourseMarkedHidden(c) && !hiddenIds.includes(c.id))
           .map((c, idx) => normalizeServerCourseRecord(c, idx))
           .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-        if (localFiltered.length > 0 || coursesSeeded) {
-          courses = localFiltered;
-        }
-      } else if (deletedIds.length > 0) {
-        courses = courses.filter((c) => !deletedIds.includes(c.id));
+      } else if (deletedIds.length > 0 || hiddenIds.length > 0) {
+        courses = courses.filter((c) => !deletedIds.includes(c.id) && !hiddenIds.includes(c.id));
       }
 
       const effectiveSubRows =
@@ -895,13 +980,14 @@ export async function fetchPublicCatalogSnapshot() {
     }
 
     if (!liveFetched && localSnap && !coursesFetched && Array.isArray(localSnap.courses)) {
-      const localFiltered = localSnap.courses
-        .filter((c) => c && c.id && !deletedIds.includes(c.id) && c.isHidden !== true)
+      hiddenIds = extractHiddenCourseIdsFromList(
+        localSnap.courses,
+        Array.isArray(localSnap.hiddenCourseIds) ? localSnap.hiddenCourseIds : []
+      );
+      courses = localSnap.courses
+        .filter((c) => c && c.id && !deletedIds.includes(c.id) && !isCourseMarkedHidden(c) && !hiddenIds.includes(c.id))
         .map((c, idx) => normalizeServerCourseRecord(c, idx))
         .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-      if (localFiltered.length > 0 || coursesSeeded) {
-        courses = localFiltered;
-      }
     }
 
     const instructors = mergePublicInstructors(courses, subAdmins);
@@ -911,6 +997,7 @@ export async function fetchPublicCatalogSnapshot() {
       subAdmins,
       subAdminsResolved: true,
       deletedCourseIds: deletedIds,
+      hiddenCourseIds: hiddenIds,
       coursesSeeded,
       siteSettings,
       paymentQr,
@@ -1077,7 +1164,7 @@ export function generateRobotsTxt(origin = DEFAULT_PUBLIC_ORIGIN) {
 
 export function buildLlmsTxtFromCatalog(origin, courses, instructors, isFull = false) {
   const safeOrigin = String(origin || DEFAULT_PUBLIC_ORIGIN).replace(/\/+$/, '');
-  const safeCourses = Array.isArray(courses) && courses.length > 0 ? courses : SEED_COURSES;
+  const safeCourses = Array.isArray(courses) ? courses : SEED_COURSES;
   const safeInstructors =
     Array.isArray(instructors) && instructors.length > 0 ? instructors : CORE_INSTRUCTORS;
 
@@ -1172,6 +1259,7 @@ export async function injectRouteSeoMeta(html, pathname, origin = DEFAULT_PUBLIC
     subAdmins,
     subAdminsResolved,
     deletedCourseIds,
+    hiddenCourseIds = [],
     coursesSeeded,
     siteSettings,
     paymentQr,
@@ -1615,102 +1703,166 @@ export async function injectRouteSeoMeta(html, pathname, origin = DEFAULT_PUBLIC
     ],
   }).replace(/<\/script/gi, '<\\/script')}</script>`;
 
-  // Rich, semantic, citation-ready SSR shell inside #root for search crawlers & GEO AI engines
-  // (Cleanly replaced by React createRoot on client mount)
-  const ssrNavHtml = [
-    ...siteNavItems,
-    { name: 'Instructors', url: `${origin}${buildLocalizedPath('/instructors', parsed.locale)}` },
-    { name: 'Terms of Use', url: `${origin}${buildLocalizedPath('/terms', parsed.locale)}` },
-  ]
-    .map(
-      (item) =>
-        `<a href="${escapeHtmlAttr(item.url.replace(origin, '') || '/')}" style="color:#60a5fa;margin-right:16px;text-decoration:none;font-weight:600;">${escapeHtmlAttr(item.name)}</a>`
-    )
-    .join('');
+  // Faithful, styled initial SSR shell matching the exact real HamroLms UI order
+  // (Header + Logo -> Hero Title -> Course Grid -> Compact Footer -> Bottom Bar) so visitors
+  // immediately see the real homepage without unstyled link bars, Key Facts dumps, or splash flashes.
+  const brandName = escapeHtmlAttr(
+    normalizeLegacyBrandText(siteSettings?.instituteName || '') || 'Hamro LMS'
+  );
+  const rawLogo = String(siteSettings?.instituteLogoUrl || '').trim();
+  const ssrLogoSrc =
+    !rawLogo || rawLogo === '/logo.png' || rawLogo.endsWith('/logo.png') || rawLogo === '/institute-logo.png'
+      ? '/logo.webp'
+      : rawLogo;
+  const noticeBannerHtml =
+    siteSettings?.showNoticeBanner && siteSettings?.noticeBannerText
+      ? `<div style="width:100%;background:linear-gradient(90deg,#000,#4c0519,#000);color:#fecdd3;font-size:12px;font-weight:700;padding:6px 16px;text-align:center;border-bottom:1px solid rgba(244,63,94,.3);">${escapeHtmlAttr(siteSettings.noticeBannerText)}</div>`
+      : '';
+
+  const ssrHeaderHtml = `
+    <header style="position:sticky;top:0;z-index:100;width:100%;background:rgba(0,0,0,0.95);border-bottom:1px solid #27272a;box-shadow:0 20px 25px -5px rgba(0,0,0,0.6);">
+      ${noticeBannerHtml}
+      <div style="max-width:1600px;margin:0 auto;padding:0 12px;height:48px;display:flex;align-items:center;justify-content:space-between;gap:12px;position:relative;">
+        <a href="/" aria-label="Hamro LMS - Home" style="display:flex;align-items:center;text-decoration:none;flex-shrink:0;">
+          <img src="${escapeHtmlAttr(ssrLogoSrc)}" alt="${brandName}" width="120" height="36" style="height:34px;width:auto;max-width:135px;object-fit:contain;display:block;" />
+        </a>
+        <div style="flex:1;max-width:370px;margin:0 auto;">
+          <div style="width:100%;height:30px;padding:0 12px 0 32px;background:#18181b;border:1px solid rgba(63,63,70,0.8);border-radius:9999px;display:flex;align-items:center;color:#a1a1aa;font-size:12px;overflow:hidden;white-space:nowrap;">
+            Search courses, AI tools...
+          </div>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
+          <span aria-hidden="true" style="width:34px;height:34px;border-radius:9999px;background:#18181b;border:1px solid #3f3f46;display:inline-flex;align-items:center;justify-content:center;color:#d4d4d8;font-size:14px;">&#128276;</span>
+          <span aria-hidden="true" style="width:34px;height:34px;border-radius:9999px;background:#18181b;border:1px solid #3f3f46;display:inline-flex;align-items:center;justify-content:center;color:#a1a1aa;font-size:14px;">&#128100;</span>
+        </div>
+      </div>
+    </header>`;
+
+  const gridColsCss =
+    courses.length === 1
+      ? 'grid-template-columns:minmax(0,1fr);'
+      : courses.length === 2
+      ? 'grid-template-columns:repeat(auto-fit,minmax(280px,1fr));'
+      : 'grid-template-columns:repeat(auto-fit,minmax(280px,1fr));';
 
   const ssrCourseCardsHtml = courses
     .slice(0, 12)
-    .map((c) => {
+    .map((c, idx) => {
       const cHref = buildLocalizedPath(`/courses/${getCourseSlug(c)}`, parsed.locale);
-      const priceText = c.isFree || c.amount === 0 ? 'Free' : c.price || 'Enroll Now';
+      const isFreeCourse = c.isFree === true || c.amount === 0 || /^free$/i.test(String(c.price || '').trim());
+      const priceText = isFreeCourse ? 'FREE' : c.price || 'Enroll';
       const cImg = resolveAbsImg(c.image, origin);
-      const cOverview = c.overview || c.seoDescription || `Structured online training in ${c.category || 'digital skills'} on HamroLms.`;
-      const learnList = Array.isArray(c.learn) && c.learn.length > 0
-        ? `<ul>${c.learn.slice(0, 6).map((item) => `<li>${escapeHtmlAttr(item)}</li>`).join('')}</ul>`
-        : '';
       const resolvedCourseInst = resolveServerCourseInstructor(c, instructors);
-      const displayInstructorName = resolvedCourseInst?.name || c.instructorName;
-      return `<article style="margin-bottom:24px;padding:16px;border:1px solid #27272a;border-radius:12px;"><img src="${escapeHtmlAttr(cImg)}" alt="${escapeHtmlAttr(c.title)} – Online Course on HamroLms" width="640" height="360" style="max-width:100%;height:auto;border-radius:8px;" /><h3><a href="${escapeHtmlAttr(cHref)}" style="color:#93c5fd;">${escapeHtmlAttr(c.title)}</a></h3><p><strong>Category:</strong> ${escapeHtmlAttr(c.category || 'Digital Skills')} | <strong>Level:</strong> ${escapeHtmlAttr(c.level || 'All Levels')} | <strong>Price:</strong> ${escapeHtmlAttr(priceText)}${displayInstructorName ? ` | <strong>Instructor:</strong> ${escapeHtmlAttr(displayInstructorName)}` : ''}</p><p>${escapeHtmlAttr(cOverview)}</p>${learnList}</article>`;
+      const instName = resolvedCourseInst?.name || c.instructorName;
+      const instAvatar = resolvedCourseInst?.avatarUrl || '/institute-logo-512.webp';
+      const learnItems = Array.isArray(c.learn) ? c.learn : [];
+      const learnListHtml = learnItems.length
+        ? `<ul style="list-style:none;padding:0;margin:14px 0 0 0;display:flex;flex-direction:column;gap:8px;">${learnItems
+            .slice(0, 8)
+            .map(
+              (item) =>
+                `<li style="display:flex;align-items:flex-start;gap:8px;font-size:13px;color:#d4d4d8;line-height:1.45;"><span style="color:#34d399;flex-shrink:0;">&#10003;</span><span>${escapeHtmlAttr(item)}</span></li>`
+            )
+            .join('')}</ul>`
+        : '';
+      const popularBadgeHtml = c.isPopular
+        ? `<div style="position:absolute;top:0;left:0;right:0;background:linear-gradient(90deg,#dc2626,#e11d48,#dc2626);color:#fff;text-align:center;padding:6px 10px;font-size:11px;font-weight:900;letter-spacing:0.08em;text-transform:uppercase;z-index:2;">${escapeHtmlAttr(c.popularText || 'MOST POPULAR - BEST SELLER')}</div>`
+        : '';
+      return `<article style="position:relative;background:#09090b;border:1px solid #27272a;border-radius:20px;overflow:hidden;display:flex;flex-direction:column;box-shadow:0 20px 30px -15px rgba(0,0,0,0.85);">
+        ${popularBadgeHtml}
+        <a href="${escapeHtmlAttr(cHref)}" style="display:block;position:relative;aspect-ratio:16/9;background:#000;overflow:hidden;">
+          <img src="${escapeHtmlAttr(cImg)}" alt="${escapeHtmlAttr(c.title)} – Online Course on HamroLms" width="1280" height="720" loading="${idx > 1 ? 'lazy' : 'eager'}" decoding="async" referrerpolicy="no-referrer" style="width:100%;height:100%;object-fit:cover;display:block;" />
+        </a>
+        <div style="padding:20px;display:flex;flex-direction:column;flex-grow:1;justify-content:space-between;text-align:left;">
+          <div>
+            <a href="${escapeHtmlAttr(cHref)}" style="text-decoration:none;color:inherit;display:block;">
+              <h2 style="margin:0;font-size:20px;font-weight:800;color:#ffffff;line-height:1.3;">${escapeHtmlAttr(c.title)}</h2>
+            </a>
+            ${instName ? `<div style="margin-top:8px;display:flex;align-items:center;gap:8px;font-size:12px;color:#a1a1aa;"><img src="${escapeHtmlAttr(resolveAbsImg(instAvatar, origin))}" alt="${escapeHtmlAttr(instName)}" width="20" height="20" style="width:20px;height:20px;border-radius:9999px;object-fit:cover;border:1px solid #3f3f46;background:#000;" /><span>Instructor: <strong style="color:#e4e4e7;">${escapeHtmlAttr(instName)}</strong></span></div>` : ''}
+            <div style="margin-top:12px;font-size:24px;font-weight:900;color:#34d399;">${escapeHtmlAttr(priceText)}</div>
+            ${c.includeCertificate !== false ? `<div style="margin-top:10px;"><span style="display:inline-block;background:rgba(23,37,84,0.6);color:#93c5fd;font-size:11px;font-weight:700;padding:4px 10px;border-radius:10px;border:1px solid rgba(59,130,246,0.3);">Certificate</span></div>` : ''}
+            ${learnListHtml}
+          </div>
+          <div style="margin-top:20px;padding-top:16px;border-top:1px solid rgba(39,39,42,0.8);">
+            <a href="${escapeHtmlAttr(cHref)}" style="display:flex;align-items:center;justify-content:center;width:100%;padding:12px 16px;border-radius:14px;background:linear-gradient(90deg,#10b981,#0d9488);color:#09090b;font-weight:900;font-size:13px;text-decoration:none;box-sizing:border-box;">Enroll &amp; Activate Course</a>
+          </div>
+        </div>
+      </article>`;
     })
     .join('');
 
-  const ssrInstructorsHtml = instructors
-    .slice(0, 8)
-    .map(
-      (inst) =>
-        `<article style="margin-bottom:16px;"><h3><a href="${escapeHtmlAttr(buildLocalizedPath(`/instructors/${inst.slug}`, parsed.locale))}" style="color:#93c5fd;">${escapeHtmlAttr(inst.name)}</a></h3><p><strong>Role:</strong> ${escapeHtmlAttr(inst.role)}</p><p>${escapeHtmlAttr(inst.bio)}</p></article>`
-    )
-    .join('');
-
-  let ssrBodyHtml = `<section style="margin-top:20px;"><h1>${escapeHtmlAttr(title)}</h1><p style="color:#d4d4d8;">${escapeHtmlAttr(description)}</p></section>`;
+  const ssrHeroHeading = parsed.view === 'courses' ? 'Courses – HamroLms' : 'HamroLms';
+  let ssrMainInnerHtml = '';
 
   if (parsed.view === 'home' || parsed.view === 'courses') {
-    ssrBodyHtml = `
-      <section style="margin-top:20px;">
-        <h1>${escapeHtmlAttr(parsed.view === 'courses' ? 'Course Catalog – HamroLms Online Courses' : 'HamroLms – Online Learning & Digital Skill Courses')}</h1>
-        <p style="color:#d4d4d8;">${escapeHtmlAttr(description)}</p>
-        <p style="color:#a1a1aa;">HamroLms (Hamro LMS) is a practical online learning platform in Nepal built for students, creators, and professionals who want hands-on training in generative AI tools, prompt engineering, video editing, graphic design, YouTube growth, and modern web development.</p>
+    const emptyCoursesHtml = `<div style="background:rgba(9,9,11,0.85);border:1px solid rgba(39,39,42,0.85);border-radius:24px;padding:40px 24px;text-align:center;max-width:560px;margin:0 auto;">
+      <h2 style="margin:0 0 8px 0;font-size:20px;font-weight:900;color:#fff;">No Courses Currently Available</h2>
+      <p style="margin:0;font-size:13px;color:#a1a1aa;line-height:1.5;">New courses will be available soon. If you already have an Activation Code, open it from the Course or Profile tab.</p>
+    </div>`;
+
+    ssrMainInnerHtml = `
+      <section style="padding-top:2px;">
+        <div style="display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:2px 0;margin-bottom:14px;">
+          <div style="display:inline-flex;align-items:center;gap:10px;">
+            <span aria-hidden="true" style="width:34px;height:34px;border-radius:12px;background:linear-gradient(135deg,rgba(59,130,246,0.2),rgba(99,102,241,0.12));border:1px solid rgba(96,165,250,0.35);display:inline-flex;align-items:center;justify-content:center;color:#7dd3fc;font-size:16px;">&#127891;</span>
+            <h1 style="margin:0;font-family:Outfit,Plus Jakarta Sans,sans-serif;font-size:26px;font-weight:800;letter-spacing:-0.02em;line-height:1;color:#ffffff;">${escapeHtmlAttr(ssrHeroHeading)}</h1>
+          </div>
+          <div style="margin-top:8px;display:flex;align-items:center;gap:10px;width:210px;" aria-hidden="true">
+            <span style="height:1.5px;flex:1;background:linear-gradient(90deg,transparent,rgba(59,130,246,0.7));"></span>
+            <span style="color:#38bdf8;font-size:13px;">&#128214;</span>
+            <span style="height:1.5px;flex:1;background:linear-gradient(270deg,transparent,rgba(59,130,246,0.7));"></span>
+          </div>
+        </div>
+        ${courses.length > 0 ? `<div style="display:grid;gap:16px;${gridColsCss}">${ssrCourseCardsHtml}</div>` : emptyCoursesHtml}
       </section>
-      <section style="margin-top:24px;">
-        <h2>Featured Online Courses</h2>
-        ${ssrCourseCardsHtml}
-      </section>
-      <section style="margin-top:24px;">
-        <h2>Key Facts About HamroLms</h2>
-        <dl>
-          <dt><strong>Platform Type</strong></dt><dd>Multi-instructor Online Learning Management System (LMS) in Nepal</dd>
-          <dt><strong>Course Language</strong></dt><dd>English</dd>
-          <dt><strong>Learning Materials</strong></dt><dd>Chapter-wise HD video lectures, downloadable PDF notes, and live mentor sessions</dd>
-          <dt><strong>Certification</strong></dt><dd>Verifiable digital Certificate of Completion on eligible courses</dd>
-          <dt><strong>Support Contact</strong></dt><dd>support.hamrolms@gmail.com</dd>
-        </dl>
-      </section>
-      <section style="margin-top:24px;">
-        <h2>Verified Instructors &amp; Mentors</h2>
-        ${ssrInstructorsHtml}
-      </section>`;
+      <footer style="margin-top:auto;padding-top:16px;">
+        <div style="padding:12px 0 10px 0;border-top:1px solid #18181b;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;font-size:11px;color:#71717a;">
+          <span>&copy; ${new Date().getFullYear()} HamroLms. All rights reserved.</span>
+          <span>Learn. Apply. Grow. — Structured Online Courses &amp; Certificates</span>
+        </div>
+      </footer>`;
   } else if (parsed.view === 'course-detail') {
     const targetCourse = findCourseBySlug(courses, parsed.slug);
     if (targetCourse) {
-      const priceText = targetCourse.isFree || targetCourse.amount === 0 ? 'Free' : targetCourse.price || 'Available';
-      const learnItems = Array.isArray(targetCourse.learn)
-        ? `<ul>${targetCourse.learn.map((item) => `<li>${escapeHtmlAttr(item)}</li>`).join('')}</ul>`
-        : '';
       const resolvedTargetInst = resolveServerCourseInstructor(targetCourse, instructors);
       const displayTargetInstName = resolvedTargetInst?.name || targetCourse.instructorName;
-      ssrBodyHtml = `
-        <article style="margin-top:20px;">
-          <img src="${escapeHtmlAttr(resolveAbsImg(targetCourse.image, origin))}" alt="${escapeHtmlAttr(targetCourse.title)}" width="640" height="360" style="max-width:100%;height:auto;border-radius:12px;" />
-          <h1>${escapeHtmlAttr(targetCourse.title)}</h1>
-          <p>${escapeHtmlAttr(targetCourse.overview || description)}</p>
-          <h2>Course Details</h2>
-          <p><strong>Category:</strong> ${escapeHtmlAttr(targetCourse.category || 'Digital Skills')} | <strong>Level:</strong> ${escapeHtmlAttr(targetCourse.level || 'All Levels')} | <strong>Price:</strong> ${escapeHtmlAttr(priceText)}${displayTargetInstName ? ` | <strong>Instructor:</strong> ${escapeHtmlAttr(displayTargetInstName)}` : ''}</p>
-          <h2>What You Will Learn</h2>
+      const priceText = targetCourse.isFree || targetCourse.amount === 0 ? 'FREE' : targetCourse.price || 'Available';
+      const learnItems = Array.isArray(targetCourse.learn)
+        ? `<ul style="margin:12px 0 0 0;padding-left:18px;color:#d4d4d8;font-size:14px;line-height:1.6;">${targetCourse.learn.map((item) => `<li>${escapeHtmlAttr(item)}</li>`).join('')}</ul>`
+        : '';
+      ssrMainInnerHtml = `
+        <article style="max-width:880px;margin:12px auto;background:#09090b;border:1px solid #27272a;border-radius:24px;padding:24px;">
+          <img src="${escapeHtmlAttr(resolveAbsImg(targetCourse.image, origin))}" alt="${escapeHtmlAttr(targetCourse.title)}" width="1280" height="720" style="width:100%;height:auto;border-radius:16px;display:block;margin-bottom:16px;" />
+          <h1 style="margin:0 0 8px 0;font-size:24px;font-weight:800;color:#fff;">${escapeHtmlAttr(targetCourse.title)}</h1>
+          <p style="margin:0 0 12px 0;color:#a1a1aa;font-size:14px;">${escapeHtmlAttr(priceText)}${displayTargetInstName ? ` • Instructor: ${escapeHtmlAttr(displayTargetInstName)}` : ''}</p>
+          <p style="margin:0;color:#d4d4d8;font-size:14px;line-height:1.6;">${escapeHtmlAttr(targetCourse.overview || description)}</p>
           ${learnItems}
         </article>`;
     }
   } else if (parsed.view === 'instructors') {
-    ssrBodyHtml = `<section style="margin-top:20px;"><h1>Instructors &amp; Teachers Directory | HamroLms</h1><p>${escapeHtmlAttr(description)}</p><h2>Meet Our Educators</h2>${ssrInstructorsHtml}</section>`;
-  } else if (parsed.view === 'about-us') {
-    ssrBodyHtml = `<section style="margin-top:20px;"><h1>About Us – HamroLms Online Learning Platform</h1><p>${escapeHtmlAttr(description)}</p><h2>Learn Practically</h2><p>Every HamroLms program focuses on step-by-step workflows in AI tools, video production, graphic design, and web development.</p><h2>Verified Instructors &amp; Certificates</h2><p>Courses are taught by experienced educators and include downloadable study handbooks and digital certificates.</p></section>`;
-  } else if (parsed.view === 'learn') {
-    ssrBodyHtml = `<section style="margin-top:20px;"><h1>Learn. Apply. Grow. – HamroLms</h1><p>${escapeHtmlAttr(description)}</p><h2>Structured Learning Pathway</h2><p>Master practical AI workflows, build creative media projects, and earn verified digital skill credentials.</p></section>`;
+    const listHtml = instructors
+      .slice(0, 8)
+      .map(
+        (inst) =>
+          `<article style="background:#09090b;border:1px solid #27272a;border-radius:16px;padding:16px;"><h2 style="margin:0 0 4px 0;font-size:17px;color:#fff;">${escapeHtmlAttr(inst.name)}</h2><p style="margin:0 0 6px 0;font-size:12px;color:#60a5fa;">${escapeHtmlAttr(inst.role)}</p><p style="margin:0;font-size:13px;color:#a1a1aa;">${escapeHtmlAttr(inst.bio)}</p></article>`
+      )
+      .join('');
+    ssrMainInnerHtml = `<section style="max-width:960px;margin:12px auto;display:flex;flex-direction:column;gap:14px;"><h1 style="margin:0;font-size:24px;font-weight:800;color:#fff;">Instructors &amp; Mentors | HamroLms</h1><p style="margin:0;color:#a1a1aa;font-size:14px;">${escapeHtmlAttr(description)}</p>${listHtml}</section>`;
+  } else {
+    ssrMainInnerHtml = `<section style="max-width:840px;margin:12px auto;background:#09090b;border:1px solid #27272a;border-radius:20px;padding:24px;"><h1 style="margin:0 0 8px 0;font-size:24px;font-weight:800;color:#fff;">${escapeHtmlAttr(title)}</h1><p style="margin:0;color:#d4d4d8;font-size:14px;line-height:1.6;">${escapeHtmlAttr(description)}</p></section>`;
   }
 
-  const ssrFooterHtml = `<footer style="margin-top:32px;padding-top:16px;border-top:1px solid #27272a;color:#a1a1aa;font-size:13px;"><p>&copy; ${new Date().getFullYear()} HamroLms. Support: <a href="mailto:support.hamrolms@gmail.com" style="color:#60a5fa;">support.hamrolms@gmail.com</a></p><nav aria-label="Footer Navigation">${ssrNavHtml} <a href="/sitemap.xml" style="color:#60a5fa;margin-right:16px;">Sitemap</a> <a href="/llms.txt" style="color:#60a5fa;">LLMs.txt</a></nav></footer>`;
+  const ssrBottomNavHtml = `
+    <nav aria-label="App Navigation Bar" style="position:sticky;bottom:0;z-index:4900;background:rgba(9,9,11,0.95);border-top:1px solid rgba(39,39,42,0.9);padding:6px 16px;">
+      <div style="max-width:1600px;margin:0 auto;display:flex;align-items:center;justify-content:space-around;">
+        <a href="/" style="color:#60a5fa;text-decoration:none;font-size:12px;font-weight:700;padding:6px 12px;">Home</a>
+        <a href="/classroom" style="color:#a1a1aa;text-decoration:none;font-size:12px;font-weight:600;padding:6px 12px;">Course</a>
+        <a href="/account" style="color:#a1a1aa;text-decoration:none;font-size:12px;font-weight:600;padding:6px 12px;">Profile</a>
+      </div>
+    </nav>`;
 
   const ssrShellHtml = parsed.isPublicIndexable
-    ? `<div id="root"><main style="max-width:960px;margin:32px auto;padding:20px;font-family:Inter,system-ui,sans-serif;color:#f4f4f5;background:#000;"><header><nav aria-label="Primary Site Navigation">${ssrNavHtml}</nav></header>${ssrBodyHtml}${ssrFooterHtml}</main></div>`
+    ? `<div id="root"><div id="hamrolms-ssr-shell" style="min-height:100vh;background:#000000;color:#f4f4f5;font-family:'Plus Jakarta Sans',Inter,system-ui,sans-serif;display:flex;flex-direction:column;justify-content:space-between;">${ssrHeaderHtml}<main style="flex:1;display:flex;flex-direction:column;width:100%;max-width:1600px;margin:0 auto;padding:6px 12px 0 12px;box-sizing:border-box;">${ssrMainInnerHtml}</main>${ssrBottomNavHtml}</div></div>`
     : '<div id="root"></div>';
 
   let updated = html;
@@ -1800,6 +1952,7 @@ export async function injectRouteSeoMeta(html, pathname, origin = DEFAULT_PUBLIC
     subAdminsResolved: Boolean(subAdminsResolved),
     liveFetched: Boolean(liveFetched),
     deletedCourseIds,
+    hiddenCourseIds,
     coursesSeeded,
     siteSettings,
     paymentQr,
