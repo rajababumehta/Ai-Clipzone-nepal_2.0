@@ -764,8 +764,22 @@ function compactPaymentQrForPublic(paymentQr) {
   return { ...paymentQr };
 }
 
+function decodeMediaKeySafe(val) {
+  const str = String(val || '').trim();
+  if (!str) return '';
+  try {
+    return decodeURIComponent(str);
+  } catch {
+    return str;
+  }
+}
+
 export async function resolvePublicMediaAsset(kind, key = '') {
-  const cleanKey = String(key || '').trim();
+  const rawKey = String(key || '').trim();
+  const decodedKey = decodeMediaKeySafe(rawKey);
+  const candidateKeys = Array.from(new Set([rawKey, decodedKey].filter(Boolean)));
+  const cleanKey = decodedKey || rawKey;
+
   const lookup = (reg) => {
     if (kind === 'logo') return reg.logo || '';
     if (kind === 'site-cert') {
@@ -775,24 +789,39 @@ export async function resolvePublicMediaAsset(kind, key = '') {
       return reg.siteCert?.[cleanKey] || '';
     }
     if (kind === 'course') {
-      if (!cleanKey) return '';
-      if (reg.coursesById.has(cleanKey)) return reg.coursesById.get(cleanKey) || '';
-      for (const alias of expandServerCourseIdAliases(cleanKey)) {
-        if (reg.coursesById.has(alias)) return reg.coursesById.get(alias) || '';
+      if (candidateKeys.length === 0) return '';
+      for (const k of candidateKeys) {
+        if (reg.coursesById.has(k)) return reg.coursesById.get(k) || '';
+        for (const alias of expandServerCourseIdAliases(k)) {
+          if (reg.coursesById.has(alias)) return reg.coursesById.get(alias) || '';
+        }
+      }
+      const slugKey = slugifyText(cleanKey);
+      for (const [storedKey, val] of reg.coursesById.entries()) {
+        if (slugifyText(storedKey) === slugKey) return val;
       }
       return '';
     }
     if (kind === 'course-qr') {
-      if (!cleanKey) return '';
-      if (reg.courseQrById.has(cleanKey)) return reg.courseQrById.get(cleanKey) || '';
-      for (const alias of expandServerCourseIdAliases(cleanKey)) {
-        if (reg.courseQrById.has(alias)) return reg.courseQrById.get(alias) || '';
+      if (candidateKeys.length === 0) return '';
+      for (const k of candidateKeys) {
+        if (reg.courseQrById.has(k)) return reg.courseQrById.get(k) || '';
+        for (const alias of expandServerCourseIdAliases(k)) {
+          if (reg.courseQrById.has(alias)) return reg.courseQrById.get(alias) || '';
+        }
+      }
+      const slugKey = slugifyText(cleanKey);
+      for (const [storedKey, val] of reg.courseQrById.entries()) {
+        if (slugifyText(storedKey) === slugKey) return val;
       }
       return '';
     }
     if (kind === 'subadmin') {
-      if (!cleanKey) return '';
-      return reg.subAdminsById.get(cleanKey) || reg.subAdminsById.get(slugifyText(cleanKey)) || '';
+      if (candidateKeys.length === 0) return '';
+      for (const k of candidateKeys) {
+        if (reg.subAdminsById.has(k)) return reg.subAdminsById.get(k) || '';
+      }
+      return reg.subAdminsById.get(slugifyText(cleanKey)) || '';
     }
     return '';
   };
@@ -1037,7 +1066,7 @@ export async function fetchPublicCatalogSnapshot() {
     return cachedCatalogSnapshot;
   }
   if (now < quotaBlockedUntil) {
-    return buildFallbackCatalogSnapshot();
+    return cachedCatalogSnapshot || buildFallbackCatalogSnapshot();
   }
   if (inflightCatalogPromise) {
     return inflightCatalogPromise;
@@ -1552,6 +1581,13 @@ function resolveAbsImg(img, origin, fallbackPath = '/institute-logo.png') {
   return `${cleanOrigin}${raw.startsWith('/') ? raw : `/${raw}`}`;
 }
 
+function resolveBrowserImgSrc(img, fallbackPath = '/institute-logo.png') {
+  const raw = String(img || '').trim();
+  if (!raw || /^data:/i.test(raw)) return fallbackPath;
+  if (/^https?:\/\//i.test(raw)) return raw;
+  return raw.startsWith('/') ? raw : `/${raw}`;
+}
+
 export async function injectRouteSeoMeta(html, pathname, origin = DEFAULT_PUBLIC_ORIGIN) {
   const parsed = parsePathnameToRoute(pathname);
   const dict = SEO_LOCALE_TEXT[parsed.locale] || SEO_LOCALE_TEXT.en;
@@ -2055,15 +2091,16 @@ export async function injectRouteSeoMeta(html, pathname, origin = DEFAULT_PUBLIC
       const cHref = buildLocalizedPath(`/courses/${getCourseSlug(c)}`, parsed.locale);
       const isFreeCourse = c.isFree === true || c.amount === 0 || /^free$/i.test(String(c.price || '').trim());
       const priceText = isFreeCourse ? 'FREE' : c.price || 'Enroll';
-      const cImg = resolveAbsImg(c.image, origin, `/api/media/course/${encodeURIComponent(c.id)}`);
+      const cImg = resolveBrowserImgSrc(c.image, `/api/media/course/${encodeURIComponent(c.id)}`);
       const matchedCourseInst = findServerCourseInstructor(c, instructors);
       const resolvedCourseInst =
         matchedCourseInst || (subAdminsResolved ? resolveServerCourseInstructor(c, instructors) : null);
       const instName = resolvedCourseInst?.name || c.instructorName || '';
       const instAvatarRaw = resolvedCourseInst?.avatarUrl || '/institute-logo-512.webp';
-      const instAvatar = /^data:/i.test(instAvatarRaw)
-        ? `${origin}/api/media/subadmin/${encodeURIComponent(resolvedCourseInst?.slug || 'instructor')}`
-        : resolveAbsImg(instAvatarRaw, origin, '/institute-logo-512.webp');
+      const instAvatar = resolveBrowserImgSrc(
+        instAvatarRaw,
+        `/api/media/subadmin/${encodeURIComponent(resolvedCourseInst?.slug || 'instructor')}`
+      );
       const learnItems = Array.isArray(c.learn) ? c.learn : [];
       const learnListHtml = learnItems.length
         ? `<ul style="list-style:none;padding:0;margin:14px 0 0 0;display:flex;flex-direction:column;gap:8px;">${learnItems
@@ -2150,7 +2187,7 @@ export async function injectRouteSeoMeta(html, pathname, origin = DEFAULT_PUBLIC
         : '';
       ssrMainInnerHtml = `
         <article style="max-width:880px;margin:12px auto;background:#09090b;border:1px solid #27272a;border-radius:24px;padding:24px;">
-          <img src="${escapeHtmlAttr(resolveAbsImg(targetCourse.image, origin, `/api/media/course/${encodeURIComponent(targetCourse.id)}`))}" alt="${escapeHtmlAttr(targetCourse.title)}" width="1280" height="720" style="width:100%;height:auto;border-radius:16px;display:block;margin-bottom:16px;" />
+          <img src="${escapeHtmlAttr(resolveBrowserImgSrc(targetCourse.image, `/api/media/course/${encodeURIComponent(targetCourse.id)}`))}" alt="${escapeHtmlAttr(targetCourse.title)}" width="1280" height="720" style="width:100%;height:auto;border-radius:16px;display:block;margin-bottom:16px;" />
           <h1 style="margin:0 0 8px 0;font-size:24px;font-weight:800;color:#fff;">${escapeHtmlAttr(targetCourse.title)}</h1>
           <p style="margin:0 0 12px 0;color:#a1a1aa;font-size:14px;">${escapeHtmlAttr(priceText)}${displayTargetInstName ? ` • Instructor: ${escapeHtmlAttr(displayTargetInstName)}` : ''}</p>
           <p style="margin:0;color:#d4d4d8;font-size:14px;line-height:1.6;">${escapeHtmlAttr(targetCourse.overview || description)}</p>

@@ -1,11 +1,9 @@
 // server/vercelApp.ts
 import express3 from "express";
-import dotenv from "dotenv";
 
 // server/coreApiRoutes.ts
 import crypto5 from "crypto";
 import express2 from "express";
-import { GoogleGenAI } from "@google/genai";
 
 // server/liveCrypto.ts
 import crypto from "crypto";
@@ -932,15 +930,12 @@ import express from "express";
 import crypto4 from "crypto";
 
 // server/firebaseAdmin.ts
-import { initializeApp, getApps, cert, applicationDefault } from "firebase-admin/app";
-import { getFirestore } from "firebase-admin/firestore";
-import { getAuth } from "firebase-admin/auth";
-import { getMessaging } from "firebase-admin/messaging";
 var cachedApp = null;
 var cachedDb = null;
 var cachedAuth = null;
 var cachedMessaging = null;
 var initAttempted = false;
+var initPromise = null;
 var initError = null;
 function isValidFirestoreDatabaseId2(val) {
   if (!val) return false;
@@ -992,76 +987,107 @@ function parseServiceAccountFromEnv() {
   }
   return null;
 }
-function initializeFirebaseAdmin() {
+function hasAdminSdkCredentialsConfigured() {
+  return Boolean(
+    parseServiceAccountFromEnv() || process.env.GOOGLE_APPLICATION_CREDENTIALS?.trim() || process.env.FUNCTION_TARGET?.trim()
+  );
+}
+async function ensureFirebaseAdminReady() {
   if (cachedApp) return cachedApp;
-  if (getApps().length > 0) {
-    cachedApp = getApps()[0];
-    return cachedApp;
-  }
-  if (initAttempted) return null;
-  initAttempted = true;
+  if (initAttempted) return cachedApp;
+  if (initPromise) return initPromise;
   const projectId = getConfiguredProjectId();
   const serviceAccount = parseServiceAccountFromEnv();
-  try {
-    if (serviceAccount) {
-      if (projectId && serviceAccount.project_id && serviceAccount.project_id !== projectId) {
-        initError = `Service account project_id (${serviceAccount.project_id}) does not match configured Firebase project (${projectId}). Using Firestore REST adapter.`;
-        console.warn(`[FirebaseAdmin] ${initError}`);
-        return null;
-      }
-      cachedApp = initializeApp({
-        credential: cert(serviceAccount),
-        projectId: projectId || serviceAccount.project_id || void 0
-      });
-      initError = null;
-      return cachedApp;
-    }
-    if (process.env.GOOGLE_APPLICATION_CREDENTIALS || process.env.FUNCTION_TARGET) {
-      cachedApp = initializeApp({
-        credential: applicationDefault(),
-        projectId: projectId || void 0
-      });
-      initError = null;
-      return cachedApp;
-    }
+  const hasAdc = Boolean(
+    process.env.GOOGLE_APPLICATION_CREDENTIALS?.trim() || process.env.FUNCTION_TARGET?.trim()
+  );
+  if (!serviceAccount && !hasAdc) {
+    initAttempted = true;
     initError = "Using Firestore REST adapter (set FIREBASE_SERVICE_ACCOUNT_JSON for full Admin SDK privileges).";
     return null;
-  } catch (err) {
-    initError = err?.message || "Failed to initialize Firebase Admin SDK";
-    console.error("[FirebaseAdmin] Initialization error:", initError);
+  }
+  if (serviceAccount && projectId && serviceAccount.project_id && serviceAccount.project_id !== projectId) {
+    initAttempted = true;
+    initError = `Service account project_id (${serviceAccount.project_id}) does not match configured Firebase project (${projectId}). Using Firestore REST adapter.`;
+    console.warn(`[FirebaseAdmin] ${initError}`);
     return null;
   }
+  initPromise = (async () => {
+    try {
+      const [appMod, fsMod, authMod, msgMod] = await Promise.all([
+        import("firebase-admin/app"),
+        import("firebase-admin/firestore"),
+        import("firebase-admin/auth"),
+        import("firebase-admin/messaging")
+      ]);
+      if (appMod.getApps().length > 0) {
+        cachedApp = appMod.getApps()[0];
+      } else if (serviceAccount) {
+        cachedApp = appMod.initializeApp({
+          credential: appMod.cert(serviceAccount),
+          projectId: projectId || serviceAccount.project_id || void 0
+        });
+      } else {
+        cachedApp = appMod.initializeApp({
+          credential: appMod.applicationDefault(),
+          projectId: projectId || void 0
+        });
+      }
+      if (cachedApp) {
+        const databaseId = getConfiguredDatabaseId();
+        cachedDb = databaseId && databaseId !== "(default)" ? fsMod.getFirestore(cachedApp, databaseId) : fsMod.getFirestore(cachedApp);
+        cachedAuth = authMod.getAuth(cachedApp);
+        cachedMessaging = msgMod.getMessaging(cachedApp);
+      }
+      initError = null;
+      return cachedApp;
+    } catch (err) {
+      initError = err?.message || "Failed to initialize Firebase Admin SDK";
+      console.error("[FirebaseAdmin] Initialization error:", initError);
+      return null;
+    } finally {
+      initAttempted = true;
+      initPromise = null;
+    }
+  })();
+  return initPromise;
+}
+function initializeFirebaseAdmin() {
+  if (!initAttempted && hasAdminSdkCredentialsConfigured()) {
+    void ensureFirebaseAdminReady();
+  }
+  return cachedApp;
 }
 function markAdminSdkUnusable(reason) {
   cachedDb = null;
+  cachedAuth = null;
+  cachedMessaging = null;
   cachedApp = null;
   initAttempted = true;
   initError = reason;
 }
 function getAdminDb() {
-  if (cachedDb) return cachedDb;
-  const app2 = initializeFirebaseAdmin();
-  if (!app2) return null;
-  const databaseId = getConfiguredDatabaseId();
-  cachedDb = databaseId && databaseId !== "(default)" ? getFirestore(app2, databaseId) : getFirestore(app2);
+  if (!cachedDb && !initAttempted && hasAdminSdkCredentialsConfigured()) {
+    void ensureFirebaseAdminReady();
+  }
   return cachedDb;
 }
 function getAdminAuth() {
-  if (cachedAuth) return cachedAuth;
-  const app2 = initializeFirebaseAdmin();
-  if (!app2) return null;
-  cachedAuth = getAuth(app2);
+  if (!cachedAuth && !initAttempted && hasAdminSdkCredentialsConfigured()) {
+    void ensureFirebaseAdminReady();
+  }
   return cachedAuth;
 }
 function getAdminMessaging() {
-  if (cachedMessaging) return cachedMessaging;
-  const app2 = initializeFirebaseAdmin();
-  if (!app2) return null;
-  cachedMessaging = getMessaging(app2);
+  if (!cachedMessaging && !initAttempted && hasAdminSdkCredentialsConfigured()) {
+    void ensureFirebaseAdminReady();
+  }
   return cachedMessaging;
 }
 function getFirebaseAdminInitError() {
-  initializeFirebaseAdmin();
+  if (!initAttempted) {
+    initializeFirebaseAdmin();
+  }
   return initError;
 }
 
@@ -3370,8 +3396,20 @@ function compactPaymentQrForPublic(paymentQr) {
   if (!paymentQr || typeof paymentQr !== "object") return null;
   return { ...paymentQr };
 }
+function decodeMediaKeySafe(val) {
+  const str = String(val || "").trim();
+  if (!str) return "";
+  try {
+    return decodeURIComponent(str);
+  } catch {
+    return str;
+  }
+}
 async function resolvePublicMediaAsset(kind, key = "") {
-  const cleanKey = String(key || "").trim();
+  const rawKey = String(key || "").trim();
+  const decodedKey = decodeMediaKeySafe(rawKey);
+  const candidateKeys = Array.from(new Set([rawKey, decodedKey].filter(Boolean)));
+  const cleanKey = decodedKey || rawKey;
   const lookup = (reg) => {
     if (kind === "logo") return reg.logo || "";
     if (kind === "site-cert") {
@@ -3381,24 +3419,39 @@ async function resolvePublicMediaAsset(kind, key = "") {
       return reg.siteCert?.[cleanKey] || "";
     }
     if (kind === "course") {
-      if (!cleanKey) return "";
-      if (reg.coursesById.has(cleanKey)) return reg.coursesById.get(cleanKey) || "";
-      for (const alias of expandServerCourseIdAliases(cleanKey)) {
-        if (reg.coursesById.has(alias)) return reg.coursesById.get(alias) || "";
+      if (candidateKeys.length === 0) return "";
+      for (const k of candidateKeys) {
+        if (reg.coursesById.has(k)) return reg.coursesById.get(k) || "";
+        for (const alias of expandServerCourseIdAliases(k)) {
+          if (reg.coursesById.has(alias)) return reg.coursesById.get(alias) || "";
+        }
+      }
+      const slugKey = slugifyText(cleanKey);
+      for (const [storedKey, val] of reg.coursesById.entries()) {
+        if (slugifyText(storedKey) === slugKey) return val;
       }
       return "";
     }
     if (kind === "course-qr") {
-      if (!cleanKey) return "";
-      if (reg.courseQrById.has(cleanKey)) return reg.courseQrById.get(cleanKey) || "";
-      for (const alias of expandServerCourseIdAliases(cleanKey)) {
-        if (reg.courseQrById.has(alias)) return reg.courseQrById.get(alias) || "";
+      if (candidateKeys.length === 0) return "";
+      for (const k of candidateKeys) {
+        if (reg.courseQrById.has(k)) return reg.courseQrById.get(k) || "";
+        for (const alias of expandServerCourseIdAliases(k)) {
+          if (reg.courseQrById.has(alias)) return reg.courseQrById.get(alias) || "";
+        }
+      }
+      const slugKey = slugifyText(cleanKey);
+      for (const [storedKey, val] of reg.courseQrById.entries()) {
+        if (slugifyText(storedKey) === slugKey) return val;
       }
       return "";
     }
     if (kind === "subadmin") {
-      if (!cleanKey) return "";
-      return reg.subAdminsById.get(cleanKey) || reg.subAdminsById.get(slugifyText(cleanKey)) || "";
+      if (candidateKeys.length === 0) return "";
+      for (const k of candidateKeys) {
+        if (reg.subAdminsById.has(k)) return reg.subAdminsById.get(k) || "";
+      }
+      return reg.subAdminsById.get(slugifyText(cleanKey)) || "";
     }
     return "";
   };
@@ -3601,7 +3654,7 @@ async function fetchPublicCatalogSnapshot() {
     return cachedCatalogSnapshot;
   }
   if (now < quotaBlockedUntil) {
-    return buildFallbackCatalogSnapshot();
+    return cachedCatalogSnapshot || buildFallbackCatalogSnapshot();
   }
   if (inflightCatalogPromise) {
     return inflightCatalogPromise;
@@ -4130,6 +4183,10 @@ function toSanitizedPublicSubAdmin(item) {
 }
 function mountSharedApiMiddlewareAndRoutes(app2) {
   app2.use(securityHeadersMiddleware);
+  app2.use("/api", async (_req, _res, next) => {
+    await ensureFirebaseAdminReady().catch(() => null);
+    next();
+  });
   mountSeoRoutes(app2);
   app2.post("/api/local-catalog/sync", express2.json({ limit: "4mb" }), async (req, res) => {
     try {
@@ -4818,16 +4875,6 @@ function mountSharedApiMiddlewareAndRoutes(app2) {
   });
   app2.use("/api/live-classes", createLiveClassRouter());
   let ai = null;
-  if (process.env.GEMINI_API_KEY) {
-    ai = new GoogleGenAI({
-      apiKey: process.env.GEMINI_API_KEY,
-      httpOptions: {
-        headers: {
-          "User-Agent": "aistudio-build"
-        }
-      }
-    });
-  }
   app2.post("/api/chat", chatLimiter, async (req, res) => {
     try {
       const rawMessage = req.body?.message;
@@ -4838,7 +4885,8 @@ function mountSharedApiMiddlewareAndRoutes(app2) {
       }
       const currentApiKey = process.env.GEMINI_API_KEY;
       if (!ai && currentApiKey) {
-        ai = new GoogleGenAI({
+        const { GoogleGenAI: GoogleGenAICtor } = await import("@google/genai");
+        ai = new GoogleGenAICtor({
           apiKey: currentApiKey,
           httpOptions: {
             headers: {
@@ -4903,14 +4951,15 @@ Respond concisely and politely in English.`;
 }
 
 // server/vercelApp.ts
-dotenv.config();
 var app = express3();
 app.disable("x-powered-by");
 mountSharedApiMiddlewareAndRoutes(app);
 app.use("/api", (_req, res) => {
   res.status(404).json({ error: "API endpoint not found" });
 });
-var vercelApp_default = app;
+function handler(req, res) {
+  return app(req, res);
+}
 export {
-  vercelApp_default as default
+  handler as default
 };

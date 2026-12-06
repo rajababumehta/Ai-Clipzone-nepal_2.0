@@ -1,8 +1,5 @@
 import express from "express";
-import dotenv from "dotenv";
 import { mountSharedApiMiddlewareAndRoutes } from "./coreApiRoutes.ts";
-
-dotenv.config();
 
 const app = express();
 app.disable("x-powered-by");
@@ -15,4 +12,6 @@ app.use("/api", (_req, res) => {
   res.status(404).json({ error: "API endpoint not found" });
 });
 
-export default app;
+export default function handler(req: any, res: any) {
+  return app(req, res);
+}

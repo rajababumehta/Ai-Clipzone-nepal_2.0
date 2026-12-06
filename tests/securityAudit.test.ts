@@ -627,12 +627,65 @@ test('SSR Payload & Media Proxy: strips base64 data URIs from SSR HTML/JSON-LD/b
       const buf = Buffer.from(await mRes.arrayBuffer());
       assert.equal(buf.toString('base64'), samplePngB64);
     }
+
+    // Standalone zero-dependency Vercel handlers must serve binary media, catalog, and health without Express/firebase-admin
+    assert.equal(
+      rendered.html.includes('src="https://hamrolms.vercel.app/api/media/'),
+      false,
+      'SSR <img> tags must use same-origin relative /api/media/... paths'
+    );
+
+    const { default: vercelMediaHandler } = await import('../api/media.js');
+    const { default: vercelCatalogHandler } = await import('../api/public-catalog.js');
+    const { default: vercelHealthHandler } = await import('../api/health.js');
+
+    const vServer = http.createServer((req, res) => {
+      const url = new URL(req.url || '/', 'http://127.0.0.1');
+      if (url.pathname === '/api/health') {
+        return vercelHealthHandler(req, res);
+      }
+      if (url.pathname === '/api/public-catalog') {
+        return vercelCatalogHandler(req, res);
+      }
+      if (url.pathname === '/api/media.js' || url.pathname.startsWith('/api/media/')) {
+        return vercelMediaHandler(req, res);
+      }
+      res.statusCode = 404;
+      res.end();
+    });
+    await new Promise<void>((resolve) => vServer.listen(0, '127.0.0.1', resolve));
+    const vAddr = vServer.address() as any;
+    const vBase = `http://127.0.0.1:${vAddr.port}`;
+    try {
+      const hRes = await fetch(`${vBase}/api/health`);
+      assert.equal(hRes.status, 200);
+      const cRes = await fetch(`${vBase}/api/public-catalog`);
+      assert.equal(cRes.status, 200);
+      const cJson = (await cRes.json()) as any;
+      assert.equal(cJson.courses.length, 1);
+
+      for (const reqPath of [
+        '/api/media.js?kind=logo',
+        '/api/media.js?kind=course&id=test-proxy-course',
+        '/api/media.js?kind=subadmin&id=subprof_test_1',
+        '/api/media/course/test-proxy-course',
+      ]) {
+        const vmRes = await fetch(`${vBase}${reqPath}`, { redirect: 'manual' });
+        assert.equal(vmRes.status, 200, `Vercel media handler failed for ${reqPath}`);
+        assert.equal(vmRes.headers.get('content-type'), 'image/png');
+        const buf = Buffer.from(await vmRes.arrayBuffer());
+        assert.equal(buf.toString('base64'), samplePngB64);
+      }
+    } finally {
+      await new Promise<void>((resolve) => vServer.close(() => resolve()));
+    }
   } finally {
     (globalThis as any).__HAMROLMS_LOCAL_SNAPSHOT__ = prevSnapshot;
     invalidateCatalogCache();
     await srv.close();
   }
 });
+
 
 
 

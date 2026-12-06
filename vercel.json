@@ -111,12 +111,40 @@
       "destination": "/api/assetlinks.js"
     },
     {
+      "source": "/api/health",
+      "destination": "/api/health.js"
+    },
+    {
+      "source": "/api/public-catalog",
+      "destination": "/api/public-catalog.js"
+    },
+    {
+      "source": "/api/media/logo",
+      "destination": "/api/media.js?kind=logo"
+    },
+    {
+      "source": "/api/media/site-cert/:field",
+      "destination": "/api/media.js?kind=site-cert&id=:field"
+    },
+    {
+      "source": "/api/media/course/:courseId",
+      "destination": "/api/media.js?kind=course&id=:courseId"
+    },
+    {
+      "source": "/api/media/course-qr/:courseId",
+      "destination": "/api/media.js?kind=course-qr&id=:courseId"
+    },
+    {
+      "source": "/api/media/subadmin/:subAdminId",
+      "destination": "/api/media.js?kind=subadmin&id=:subAdminId"
+    },
+    {
       "source": "/api/:path*",
       "destination": "/api/index.js"
     },
     {
       "source": "/api",
-      "destination": "/api/index.js"
+      "destination": "/api/health.js"
     },
     {
       "source": "/((?!api(?:/|$)|\\.well-known(?:/|$)|robots\\.txt$|sitemap\\.xml$|llms\\.txt$|llms-full\\.txt$|manifest\\.json$|sw\\.js$|firebase-messaging-sw\\.js$|widget-template\\.json$|google[a-zA-Z0-9]+\\.html$|.*\\.(?:png|jpg|jpeg|webp|gif|svg|ico|css|js|woff2?|ttf|json|xml|txt)$).*)",

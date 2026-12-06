@@ -9281,7 +9281,7 @@ export default function App() {
                       className="block relative aspect-video overflow-hidden bg-black cursor-pointer"
                     >
                       <img 
-                        src={course.image} 
+                        src={course.image || '/institute-logo.png'} 
                         alt={`${course.title} – Online Course on HamroLms`}
                         width={1280}
                         height={720}
@@ -9289,6 +9289,13 @@ export default function App() {
                         fetchPriority={index === 0 ? 'high' : 'auto'}
                         decoding="async"
                         referrerPolicy="no-referrer"
+                        onError={(e) => {
+                          const img = e.currentTarget as HTMLImageElement;
+                          if (!img.dataset.fbApplied) {
+                            img.dataset.fbApplied = '1';
+                            img.src = '/institute-logo.png';
+                          }
+                        }}
                         className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                       />
                       <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-transparent"></div>
@@ -9319,12 +9326,19 @@ export default function App() {
                           return (
                             <div className="mt-2 flex items-center gap-2 text-xs text-zinc-400">
                               <img
-                                src={courseInst.avatarUrl || '/institute-logo.png'}
+                                src={courseInst.avatarUrl || '/institute-logo-512.webp'}
                                 alt={courseInst.name}
                                 width={20}
                                 height={20}
                                 loading="lazy"
                                 decoding="async"
+                                onError={(e) => {
+                                  const img = e.currentTarget as HTMLImageElement;
+                                  if (!img.dataset.fbApplied) {
+                                    img.dataset.fbApplied = '1';
+                                    img.src = '/institute-logo-512.webp';
+                                  }
+                                }}
                                 className="w-5 h-5 rounded-full object-cover border border-zinc-700 bg-black shrink-0"
                               />
                               <span className="truncate">
@@ -10057,12 +10071,19 @@ export default function App() {
                   return (
                     <div className="mt-2 flex items-center gap-2 text-xs text-zinc-400 text-left">
                       <img
-                        src={modalInst.avatarUrl || '/institute-logo.png'}
+                        src={modalInst.avatarUrl || '/institute-logo-512.webp'}
                         alt={modalInst.name}
                         width={20}
                         height={20}
                         loading="lazy"
                         decoding="async"
+                        onError={(e) => {
+                          const img = e.currentTarget as HTMLImageElement;
+                          if (!img.dataset.fbApplied) {
+                            img.dataset.fbApplied = '1';
+                            img.src = '/institute-logo-512.webp';
+                          }
+                        }}
                         className="w-5 h-5 rounded-full object-cover border border-zinc-700 bg-black shrink-0"
                       />
                       <span>

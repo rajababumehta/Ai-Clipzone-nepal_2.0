@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import express, { type Express } from 'express';
-import { GoogleGenAI } from '@google/genai';
+import type { GoogleGenAI } from '@google/genai';
 import {
   buildZoomUrls,
   createSignedAdminToken,
@@ -18,7 +18,7 @@ import {
   verifyStudentEnrollment,
 } from './authAndEnrollment.ts';
 import { createLiveClassRouter } from './liveClassRoutes.ts';
-import { getAdminAuth, getAdminDb } from './firebaseAdmin.ts';
+import { ensureFirebaseAdminReady, getAdminAuth, getAdminDb } from './firebaseAdmin.ts';
 import { createRestFirestore, verifyFirebaseIdTokenViaRest } from './firestoreRest.ts';
 import { mountSeoRoutes } from './seoRoutes.ts';
 import {
@@ -104,6 +104,10 @@ function toSanitizedPublicSubAdmin(item: any) {
 
 export function mountSharedApiMiddlewareAndRoutes(app: Express) {
   app.use(securityHeadersMiddleware);
+  app.use('/api', async (_req, _res, next) => {
+    await ensureFirebaseAdminReady().catch(() => null);
+    next();
+  });
   mountSeoRoutes(app);
 
   // Larger JSON limit strictly for authenticated local snapshot sync (handles compressed course thumbnails/logos)
@@ -929,18 +933,8 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
   // Mount Live Class API router identically in dev & prod
   app.use('/api/live-classes', createLiveClassRouter());
 
-  // Initialize server-side Gemini client
+  // Initialize server-side Gemini client lazily on chat demand
   let ai: GoogleGenAI | null = null;
-  if (process.env.GEMINI_API_KEY) {
-    ai = new GoogleGenAI({
-      apiKey: process.env.GEMINI_API_KEY,
-      httpOptions: {
-        headers: {
-          'User-Agent': 'aistudio-build',
-        },
-      },
-    });
-  }
 
   // Secured & rate-limited AI assistant endpoint
   app.post('/api/chat', chatLimiter, async (req, res) => {
@@ -954,7 +948,8 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
 
       const currentApiKey = process.env.GEMINI_API_KEY;
       if (!ai && currentApiKey) {
-        ai = new GoogleGenAI({
+        const { GoogleGenAI: GoogleGenAICtor } = await import('@google/genai');
+        ai = new GoogleGenAICtor({
           apiKey: currentApiKey,
           httpOptions: {
             headers: {
