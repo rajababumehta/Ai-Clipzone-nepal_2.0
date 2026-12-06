@@ -1,5 +1,5 @@
 // HamroLms - High-Speed PWA Service Worker
-const CACHE_NAME = 'hamrolms-pwa-v43';
+const CACHE_NAME = 'hamrolms-pwa-v44';
 const STATIC_ASSETS = [
   '/manifest.json',
   '/logo.png',
@@ -80,18 +80,7 @@ self.addEventListener('fetch', (event) => {
 
   if (isNavigation) {
     event.respondWith(
-      caches.open(CACHE_NAME).then(async (cache) => {
-        try {
-          const networkResponse = await fetch(event.request, { cache: 'no-store' });
-          if (networkResponse && networkResponse.status === 200) {
-            cache.put(event.request, networkResponse.clone());
-          }
-          return networkResponse;
-        } catch {
-          const cached = (await cache.match(event.request)) || (await cache.match('/')) || (await cache.match('/index.html'));
-          return cached || Response.error();
-        }
-      })
+      fetch(event.request, { cache: 'no-store' }).catch(() => Response.error())
     );
     return;
   }

@@ -650,16 +650,175 @@ function mergePublicInstructors(courses, subAdmins) {
   return Array.from(bySlug.values());
 }
 
-const CATALOG_CACHE_TTL_MS = 300_000;
+const CATALOG_CACHE_TTL_MS = 20_000;
 const QUOTA_COOLDOWN_MS = 180_000;
 let cachedCatalogSnapshot = null;
 let cachedCatalogAt = 0;
 let inflightCatalogPromise = null;
 let quotaBlockedUntil = 0;
 
+function createEmptyMediaRegistry() {
+  return {
+    logo: '',
+    siteCert: {},
+    coursesById: new Map(),
+    courseQrById: new Map(),
+    subAdminsById: new Map(),
+  };
+}
+
+let cachedMediaRegistry = createEmptyMediaRegistry();
+
 export function invalidateCatalogCache() {
   cachedCatalogSnapshot = null;
   cachedCatalogAt = 0;
+  cachedMediaRegistry = createEmptyMediaRegistry();
+}
+
+function isDataImageUri(val) {
+  return typeof val === 'string' && /^data:image\//i.test(val.trim());
+}
+
+function compactMediaField(val, proxyPath) {
+  const raw = typeof val === 'string' ? val.trim() : '';
+  if (!raw) return '';
+  if (isDataImageUri(raw)) return proxyPath;
+  return raw;
+}
+
+function registerCourseMediaAssets(registry, rawCourse, docIdOverride) {
+  if (!rawCourse || typeof rawCourse !== 'object') return;
+  const cid = String(docIdOverride || rawCourse.id || '').trim();
+  if (!cid) return;
+  const aliases = expandServerCourseIdAliases(cid);
+  const rawImage = typeof rawCourse.image === 'string' ? rawCourse.image.trim() : '';
+  if (rawImage && !rawImage.startsWith('/api/media/')) {
+    for (const a of aliases) registry.coursesById.set(a, rawImage);
+  }
+  const rawQr = typeof rawCourse.paymentConfig?.qrImageUrl === 'string'
+    ? rawCourse.paymentConfig.qrImageUrl.trim()
+    : '';
+  if (rawQr && !rawQr.startsWith('/api/media/')) {
+    for (const a of aliases) registry.courseQrById.set(a, rawQr);
+  }
+}
+
+function registerSubAdminMediaAssets(registry, rawSub) {
+  if (!rawSub || typeof rawSub !== 'object') return;
+  const rawAvatar = typeof rawSub.avatarUrl === 'string' ? rawSub.avatarUrl.trim() : '';
+  if (!rawAvatar || rawAvatar.startsWith('/api/media/')) return;
+  const keys = [
+    rawSub.id,
+    rawSub.publicProfileId,
+    rawSub.name ? slugifyText(rawSub.name) : '',
+  ]
+    .map((k) => String(k || '').trim())
+    .filter(Boolean);
+  for (const k of keys) {
+    registry.subAdminsById.set(k, rawAvatar);
+  }
+}
+
+function registerSiteSettingsMediaAssets(registry, siteSettings) {
+  if (!siteSettings || typeof siteSettings !== 'object') return;
+  const logo = typeof siteSettings.instituteLogoUrl === 'string' ? siteSettings.instituteLogoUrl.trim() : '';
+  if (logo && !logo.startsWith('/api/media/')) {
+    registry.logo = logo;
+  }
+  const certFields = [
+    'certificateLogoUrl',
+    'certificateCeoSignatureUrl',
+    'certificateDirectorSignatureUrl',
+    'certificateStampUrl',
+  ];
+  for (const field of certFields) {
+    const val = typeof siteSettings[field] === 'string' ? siteSettings[field].trim() : '';
+    if (val && !val.startsWith('/api/media/')) {
+      registry.siteCert[field] = val;
+    }
+  }
+}
+
+function compactSiteSettingsForPublic(siteSettings) {
+  if (!siteSettings || typeof siteSettings !== 'object') return null;
+  const out = { ...siteSettings };
+  if (isDataImageUri(out.instituteLogoUrl)) {
+    out.instituteLogoUrl = '/api/media/logo';
+  }
+  const certFields = [
+    'certificateLogoUrl',
+    'certificateCeoSignatureUrl',
+    'certificateDirectorSignatureUrl',
+    'certificateStampUrl',
+  ];
+  for (const field of certFields) {
+    if (isDataImageUri(out[field])) {
+      out[field] = `/api/media/site-cert/${field}`;
+    }
+  }
+  return out;
+}
+
+function compactPaymentQrForPublic(paymentQr) {
+  if (!paymentQr || typeof paymentQr !== 'object') return null;
+  return { ...paymentQr };
+}
+
+export async function resolvePublicMediaAsset(kind, key = '') {
+  const cleanKey = String(key || '').trim();
+  const lookup = (reg) => {
+    if (kind === 'logo') return reg.logo || '';
+    if (kind === 'site-cert') {
+      if (cleanKey === 'certificateLogoUrl') {
+        return reg.siteCert?.certificateLogoUrl || reg.logo || '';
+      }
+      return reg.siteCert?.[cleanKey] || '';
+    }
+    if (kind === 'course') {
+      if (!cleanKey) return '';
+      if (reg.coursesById.has(cleanKey)) return reg.coursesById.get(cleanKey) || '';
+      for (const alias of expandServerCourseIdAliases(cleanKey)) {
+        if (reg.coursesById.has(alias)) return reg.coursesById.get(alias) || '';
+      }
+      return '';
+    }
+    if (kind === 'course-qr') {
+      if (!cleanKey) return '';
+      if (reg.courseQrById.has(cleanKey)) return reg.courseQrById.get(cleanKey) || '';
+      for (const alias of expandServerCourseIdAliases(cleanKey)) {
+        if (reg.courseQrById.has(alias)) return reg.courseQrById.get(alias) || '';
+      }
+      return '';
+    }
+    if (kind === 'subadmin') {
+      if (!cleanKey) return '';
+      return reg.subAdminsById.get(cleanKey) || reg.subAdminsById.get(slugifyText(cleanKey)) || '';
+    }
+    return '';
+  };
+
+  let found = lookup(cachedMediaRegistry);
+  if (found) return found;
+
+  await fetchPublicCatalogSnapshot().catch(() => null);
+  found = lookup(cachedMediaRegistry);
+  if (found) return found;
+
+  const localSnap = readLocalSnapshotSafe();
+  if (localSnap && typeof localSnap === 'object') {
+    const fallbackReg = createEmptyMediaRegistry();
+    registerSiteSettingsMediaAssets(fallbackReg, localSnap.siteSettings);
+    for (const c of Array.isArray(localSnap.courses) ? localSnap.courses : []) {
+      registerCourseMediaAssets(fallbackReg, c);
+    }
+    for (const s of Array.isArray(localSnap.subAdmins) ? localSnap.subAdmins : []) {
+      registerSubAdminMediaAssets(fallbackReg, s);
+    }
+    found = lookup(fallbackReg);
+    if (found) return found;
+  }
+
+  return '';
 }
 
 function isCourseMarkedHidden(c) {
@@ -705,24 +864,64 @@ function readLocalSnapshotSafe() {
 
 function sanitizePublicSubAdminRecord(item) {
   if (!item || item.status !== 'active' || !item.name) return null;
+  const safeId = String(item.publicProfileId || item.id || slugifyText(item.name));
+  const rawAvatar = item.avatarUrl ? String(item.avatarUrl) : undefined;
   return {
-    id: String(item.publicProfileId || item.id || slugifyText(item.name)),
+    id: safeId,
     name: String(item.name).trim(),
     courseId: String(item.courseId || ''),
     courseTitle: String(item.courseTitle || ''),
     courseIds: Array.isArray(item.courseIds) ? item.courseIds.map(String).filter(Boolean) : [],
     courseTitles: Array.isArray(item.courseTitles) ? item.courseTitles.map(String).filter(Boolean) : [],
-    avatarUrl: item.avatarUrl ? String(item.avatarUrl) : undefined,
+    avatarUrl: rawAvatar
+      ? compactMediaField(rawAvatar, `/api/media/subadmin/${encodeURIComponent(safeId)}`)
+      : undefined,
     status: 'active',
   };
+}
+
+function normalizeCompactPaymentConfig(pc, courseId) {
+  if (!pc || typeof pc !== 'object') return undefined;
+  const out = {};
+  for (const key of ['esewaId', 'accountName', 'whatsappNumber', 'bankName', 'bankAccountNo', 'bankBranch', 'paymentInstruction']) {
+    if (typeof pc[key] === 'string' && pc[key].trim()) {
+      out[key] = pc[key].trim();
+    }
+  }
+  if (typeof pc.qrImageUrl === 'string' && pc.qrImageUrl.trim()) {
+    out.qrImageUrl = compactMediaField(pc.qrImageUrl, `/api/media/course-qr/${encodeURIComponent(courseId)}`);
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 function normalizeServerCourseRecord(c, idx = 0) {
   const normalizedTitle = normalizeLegacyBrandText(String(c?.title || 'Course'))
     .replace(/\s+/g, ' ')
     .trim();
+  const courseId = String(c?.id || `course-${idx}`);
+  const compactVideos = Array.isArray(c?.videos)
+    ? c.videos
+        .filter((v) => v && typeof v === 'object' && v.title && v.videoUrl)
+        .map((v) => ({
+          title: String(v.title),
+          duration: v.duration ? String(v.duration) : '',
+          videoUrl: String(v.videoUrl),
+          ...(v.chapterTitle ? { chapterTitle: String(v.chapterTitle) } : {}),
+        }))
+    : undefined;
+  const compactPdfs = Array.isArray(c?.pdfs)
+    ? c.pdfs
+        .filter((p) => p && typeof p === 'object' && p.title && p.url)
+        .map((p) => ({
+          title: String(p.title),
+          url: String(p.url),
+          ...(p.chapterTitle ? { chapterTitle: String(p.chapterTitle) } : {}),
+        }))
+    : undefined;
+  const compactPaymentConfig = normalizeCompactPaymentConfig(c?.paymentConfig, courseId);
+
   return {
-    id: String(c?.id || `course-${idx}`),
+    id: courseId,
     slug: c?.slug ? slugifyText(c.slug) : undefined,
     title: normalizedTitle || 'Course',
     seoTitle: c?.seoTitle ? String(c.seoTitle) : undefined,
@@ -746,13 +945,18 @@ function normalizeServerCourseRecord(c, idx = 0) {
     includeCertificate: c?.includeCertificate !== false,
     includeLive: Boolean(c?.includeLive),
     learn: Array.isArray(c?.learn) ? c.learn.map(String) : [],
-    image: c?.image ? String(c.image) : '/institute-logo.png',
+    ...(compactVideos ? { videos: compactVideos } : {}),
+    ...(compactPdfs ? { pdfs: compactPdfs } : {}),
+    ...(compactPaymentConfig ? { paymentConfig: compactPaymentConfig } : {}),
+    image: c?.image
+      ? compactMediaField(String(c.image), `/api/media/course/${encodeURIComponent(courseId)}`)
+      : '/institute-logo.png',
     updatedAt: c?.updatedAt || undefined,
   };
 }
 
 function buildFallbackCatalogSnapshot() {
-  if (cachedCatalogSnapshot) {
+  if (cachedCatalogSnapshot && Date.now() - cachedCatalogAt < CATALOG_CACHE_TTL_MS) {
     return {
       ...cachedCatalogSnapshot,
       subAdminsResolved: Boolean(cachedCatalogSnapshot.subAdminsResolved),
@@ -768,20 +972,29 @@ function buildFallbackCatalogSnapshot() {
     Array.isArray(localSnap?.hiddenCourseIds) ? localSnap.hiddenCourseIds : []
   );
 
-  let courses = [...SEED_COURSES];
+  const nextMediaReg = createEmptyMediaRegistry();
+  registerSiteSettingsMediaAssets(nextMediaReg, localSnap?.siteSettings);
+
+  // Never emit hardcoded SEED_COURSES placeholders into initial UI/bootstrap when server has no live or synced catalog.
+  let courses = [];
   if (Array.isArray(localSnap?.courses)) {
+    for (const c of localSnap.courses) {
+      registerCourseMediaAssets(nextMediaReg, c);
+    }
     courses = localSnap.courses
       .filter((c) => c && c.id && !deletedIds.includes(c.id) && !isCourseMarkedHidden(c) && !hiddenCourseIds.includes(c.id))
       .map((c, idx) => normalizeServerCourseRecord(c, idx))
       .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-  } else if (deletedIds.length > 0 || hiddenCourseIds.length > 0) {
-    courses = courses.filter((c) => !deletedIds.includes(c.id) && !hiddenCourseIds.includes(c.id));
   }
 
   const rawSubs = Array.isArray(localSnap?.subAdmins) ? localSnap.subAdmins : [];
+  for (const s of rawSubs) {
+    registerSubAdminMediaAssets(nextMediaReg, s);
+  }
   const subAdmins = rawSubs.map(sanitizePublicSubAdminRecord).filter(Boolean);
   const instructors = mergePublicInstructors(courses, subAdmins);
   const hasLocalSubAdmins = Boolean(localSnap && Array.isArray(localSnap.subAdmins) && localSnap.subAdmins.length > 0);
+  cachedMediaRegistry = nextMediaReg;
 
   return {
     courses,
@@ -791,8 +1004,8 @@ function buildFallbackCatalogSnapshot() {
     deletedCourseIds: deletedIds,
     hiddenCourseIds,
     coursesSeeded,
-    siteSettings: localSnap?.siteSettings || null,
-    paymentQr: localSnap?.paymentQr || null,
+    siteSettings: compactSiteSettingsForPublic(localSnap?.siteSettings || null),
+    paymentQr: compactPaymentQrForPublic(localSnap?.paymentQr || null),
     faqs: Array.isArray(localSnap?.faqs) ? localSnap.faqs : null,
     liveSessions: Array.isArray(localSnap?.liveSessions) ? localSnap.liveSessions : null,
     liveFetched: false,
@@ -832,6 +1045,7 @@ export async function fetchPublicCatalogSnapshot() {
 
   inflightCatalogPromise = (async () => {
     const localSnap = readLocalSnapshotSafe();
+    const nextMediaReg = createEmptyMediaRegistry();
     let deletedIds = Array.isArray(localSnap?.deletedCourseIds)
       ? localSnap.deletedCourseIds.map(String)
       : [];
@@ -839,14 +1053,17 @@ export async function fetchPublicCatalogSnapshot() {
       localSnap?.courses,
       Array.isArray(localSnap?.hiddenCourseIds) ? localSnap.hiddenCourseIds : []
     );
-    let courses = [...SEED_COURSES].filter(
-      (c) => !deletedIds.includes(c.id) && !hiddenIds.includes(c.id)
-    );
+    // Start empty instead of SEED_COURSES so unverified fallback never flashes fake courses
+    let courses = [];
+    for (const s of Array.isArray(localSnap?.subAdmins) ? localSnap.subAdmins : []) {
+      registerSubAdminMediaAssets(nextMediaReg, s);
+    }
     let subAdmins = Array.isArray(localSnap?.subAdmins)
       ? localSnap.subAdmins.map(sanitizePublicSubAdminRecord).filter(Boolean)
       : [];
     let coursesSeeded = Boolean(localSnap?.coursesSeeded || Array.isArray(localSnap?.courses));
-    let siteSettings = localSnap?.siteSettings || null;
+    let rawSiteSettings = localSnap?.siteSettings || null;
+    registerSiteSettingsMediaAssets(nextMediaReg, rawSiteSettings);
     let paymentQr = localSnap?.paymentQr || null;
     let liveFetched = false;
 
@@ -856,7 +1073,7 @@ export async function fetchPublicCatalogSnapshot() {
     try {
       const baseUrl = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/${FIREBASE_DATABASE_ID}/documents`;
       const [configJson, coursesJson, subAdminsJson, siteSettingsJson, paymentQrJson] = await Promise.all([
-        fetchJsonWithTimeout(`${baseUrl}/system/config`, {}, 4500),
+        fetchJsonWithTimeout(`${baseUrl}/system/config`, {}, 6500),
         fetchJsonWithTimeout(`${baseUrl}:runQuery`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -866,7 +1083,7 @@ export async function fetchPublicCatalogSnapshot() {
               limit: 100,
             },
           }),
-        }, 8000),
+        }, 10000),
         fetchJsonWithTimeout(`${baseUrl}:runQuery`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -894,28 +1111,39 @@ export async function fetchPublicCatalogSnapshot() {
               },
             },
           }),
-        }, 7000),
-        fetchJsonWithTimeout(`${baseUrl}/system/site_settings`, {}, 4500),
-        fetchJsonWithTimeout(`${baseUrl}/system/payment_qr`, {}, 4500),
+        }, 8500),
+        fetchJsonWithTimeout(`${baseUrl}/system/site_settings`, {}, 6500),
+        fetchJsonWithTimeout(`${baseUrl}/system/payment_qr`, {}, 6500),
       ]);
 
+      let configUpdateMs = 0;
       if (configJson?.fields) {
         const cfg = fromFirestoreDoc(configJson);
         coursesSeeded = Boolean(cfg.courses_seeded === true || coursesSeeded);
         if (Array.isArray(cfg.deletedCourseIds)) {
           deletedIds = cfg.deletedCourseIds.map(String);
         }
+        const cfgMs = configJson?.updateTime ? Date.parse(String(configJson.updateTime)) : 0;
+        if (Number.isFinite(cfgMs)) configUpdateMs = cfgMs;
       }
 
-      if (siteSettingsJson?.fields) {
-        siteSettings = fromFirestoreDoc(siteSettingsJson);
+      const siteSettingsUpdateMs = siteSettingsJson?.updateTime ? Date.parse(String(siteSettingsJson.updateTime)) : 0;
+      const isFreshSiteSync = Boolean(
+        localSnap?.siteSettings &&
+          typeof localSnap.updatedAt === 'number' &&
+          Date.now() - localSnap.updatedAt < 60_000 &&
+          (!Number.isFinite(siteSettingsUpdateMs) || siteSettingsUpdateMs <= localSnap.updatedAt)
+      );
+      if (!isFreshSiteSync && siteSettingsJson?.fields) {
+        rawSiteSettings = fromFirestoreDoc(siteSettingsJson);
+        registerSiteSettingsMediaAssets(nextMediaReg, rawSiteSettings);
       }
 
       if (paymentQrJson?.fields) {
         paymentQr = fromFirestoreDoc(paymentQrJson);
       }
 
-      let maxFirestoreUpdateMs = 0;
+      let maxFirestoreUpdateMs = configUpdateMs;
       if (Array.isArray(coursesJson)) {
         coursesFetched = true;
         const docList = coursesJson
@@ -929,12 +1157,18 @@ export async function fetchPublicCatalogSnapshot() {
           }
         }
 
-        const localCoursesAuthoritative = Boolean(
+        // Only treat local write-through snapshot as authoritative if synced within the last 60s
+        // AND newer than Firestore's latest update timestamp; otherwise live Firestore always wins.
+        const isFreshLocalSync = Boolean(
           localSnap &&
-            Array.isArray(localSnap.courses) &&
-            localSnap.coursesSeeded === true &&
             typeof localSnap.updatedAt === 'number' &&
+            Date.now() - localSnap.updatedAt < 60_000 &&
             (maxFirestoreUpdateMs === 0 || maxFirestoreUpdateMs <= localSnap.updatedAt)
+        );
+        const localCoursesAuthoritative = Boolean(
+          isFreshLocalSync &&
+            Array.isArray(localSnap.courses) &&
+            localSnap.coursesSeeded === true
         );
 
         if (localCoursesAuthoritative) {
@@ -942,6 +1176,9 @@ export async function fetchPublicCatalogSnapshot() {
             localSnap.courses,
             Array.isArray(localSnap.hiddenCourseIds) ? localSnap.hiddenCourseIds : []
           );
+          for (const c of localSnap.courses) {
+            registerCourseMediaAssets(nextMediaReg, c);
+          }
           courses = localSnap.courses
             .filter(
               (c) =>
@@ -956,26 +1193,13 @@ export async function fetchPublicCatalogSnapshot() {
           coursesSeeded = true;
         } else if (docList.length > 0) {
           const liveCourses = [];
-          const liveHiddenIds = new Set(
-            localSnap &&
-            typeof localSnap.updatedAt === 'number' &&
-            Array.isArray(localSnap.hiddenCourseIds)
-              ? localSnap.hiddenCourseIds.filter((hid) => {
-                  const matchedDoc = docList.find(
-                    (docItem) =>
-                      String(docItem?.name?.split('/').pop() || '') === String(hid)
-                  );
-                  if (!matchedDoc?.updateTime) return true;
-                  const docMs = Date.parse(String(matchedDoc.updateTime));
-                  return !Number.isFinite(docMs) || docMs <= localSnap.updatedAt;
-                })
-              : []
-          );
+          const liveHiddenIds = new Set();
           for (const docItem of docList) {
             const d = fromFirestoreDoc(docItem);
             const docId = String(docItem?.name?.split('/').pop() || d.id || '');
             if (!docId || deletedIds.includes(docId)) continue;
-            if (isCourseMarkedHidden(d) || liveHiddenIds.has(docId)) {
+            registerCourseMediaAssets(nextMediaReg, d, docId);
+            if (isCourseMarkedHidden(d)) {
               liveHiddenIds.add(docId);
               continue;
             }
@@ -984,54 +1208,66 @@ export async function fetchPublicCatalogSnapshot() {
           hiddenIds = Array.from(liveHiddenIds);
           courses = liveCourses.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
           coursesSeeded = true;
-        } else if (coursesSeeded && !Array.isArray(localSnap?.courses)) {
+        } else if (coursesSeeded) {
           courses = [];
-        } else if (Array.isArray(localSnap?.courses)) {
-          courses = localSnap.courses
-            .filter((c) => c && c.id && !deletedIds.includes(c.id) && !isCourseMarkedHidden(c) && !hiddenIds.includes(c.id))
-            .map((c, idx) => normalizeServerCourseRecord(c, idx))
-            .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-        } else if (deletedIds.length > 0 || hiddenIds.length > 0) {
-          courses = courses.filter((c) => !deletedIds.includes(c.id) && !hiddenIds.includes(c.id));
+          hiddenIds = [];
         }
       } else if (Array.isArray(localSnap?.courses)) {
+        for (const c of localSnap.courses) {
+          registerCourseMediaAssets(nextMediaReg, c);
+        }
         courses = localSnap.courses
           .filter((c) => c && c.id && !deletedIds.includes(c.id) && !isCourseMarkedHidden(c) && !hiddenIds.includes(c.id))
           .map((c, idx) => normalizeServerCourseRecord(c, idx))
           .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-      } else if (deletedIds.length > 0 || hiddenIds.length > 0) {
-        courses = courses.filter((c) => !deletedIds.includes(c.id) && !hiddenIds.includes(c.id));
       }
 
       if (Array.isArray(subAdminsJson)) {
         subAdminsFetched = true;
-        const liveSubs = [];
+        let maxSubUpdateMs = 0;
         for (const row of subAdminsJson) {
-          if (!row?.document?.fields) continue;
-          const d = fromFirestoreDoc(row.document);
-          if (d.status !== 'active' || !d.name) continue;
-          const rawDocId = String(row.document.name?.split('/').pop() || '');
-          const safePublicId = String(
-            d.publicProfileId || deriveServerSubAdminProfileId(rawDocId) || slugifyText(d.name)
-          );
-          liveSubs.push({
-            id: safePublicId,
-            name: String(d.name).trim(),
-            courseId: String(d.courseId || ''),
-            courseTitle: String(d.courseTitle || ''),
-            courseIds: Array.isArray(d.courseIds) ? d.courseIds.map(String).filter(Boolean) : [],
-            courseTitles: Array.isArray(d.courseTitles) ? d.courseTitles.map(String).filter(Boolean) : [],
-            avatarUrl: d.avatarUrl ? String(d.avatarUrl) : undefined,
-            status: 'active',
-          });
+          const parsedMs = row?.document?.updateTime ? Date.parse(String(row.document.updateTime)) : 0;
+          if (Number.isFinite(parsedMs) && parsedMs > maxSubUpdateMs) {
+            maxSubUpdateMs = parsedMs;
+          }
         }
-        if (liveSubs.length > 0 || subAdmins.length === 0) {
-          subAdmins = liveSubs;
+        const isFreshSubSync = Boolean(
+          Array.isArray(localSnap?.subAdmins) &&
+            localSnap.subAdmins.length > 0 &&
+            typeof localSnap?.updatedAt === 'number' &&
+            Date.now() - localSnap.updatedAt < 60_000 &&
+            (maxSubUpdateMs === 0 || maxSubUpdateMs <= localSnap.updatedAt)
+        );
+        if (!isFreshSubSync) {
+          const liveSubs = [];
+          for (const row of subAdminsJson) {
+            if (!row?.document?.fields) continue;
+            const d = fromFirestoreDoc(row.document);
+            if (d.status !== 'active' || !d.name) continue;
+            const rawDocId = String(row.document.name?.split('/').pop() || '');
+            const safePublicId = String(
+              d.publicProfileId || deriveServerSubAdminProfileId(rawDocId) || slugifyText(d.name)
+            );
+            const subRecord = {
+              id: safePublicId,
+              publicProfileId: safePublicId,
+              name: String(d.name).trim(),
+              courseId: String(d.courseId || ''),
+              courseTitle: String(d.courseTitle || ''),
+              courseIds: Array.isArray(d.courseIds) ? d.courseIds.map(String).filter(Boolean) : [],
+              courseTitles: Array.isArray(d.courseTitles) ? d.courseTitles.map(String).filter(Boolean) : [],
+              avatarUrl: d.avatarUrl ? String(d.avatarUrl) : undefined,
+              status: 'active',
+            };
+            registerSubAdminMediaAssets(nextMediaReg, subRecord);
+            liveSubs.push(sanitizePublicSubAdminRecord(subRecord));
+          }
+          subAdmins = liveSubs.filter(Boolean);
         }
       }
       liveFetched = coursesFetched && subAdminsFetched;
     } catch {
-      // Silent fallback to local snapshot / SEED_COURSES + CORE_INSTRUCTORS
+      // Silent fallback to local snapshot if Firestore is unreachable
     }
 
     if (!liveFetched && localSnap && !coursesFetched && Array.isArray(localSnap.courses)) {
@@ -1039,12 +1275,16 @@ export async function fetchPublicCatalogSnapshot() {
         localSnap.courses,
         Array.isArray(localSnap.hiddenCourseIds) ? localSnap.hiddenCourseIds : []
       );
+      for (const c of localSnap.courses) {
+        registerCourseMediaAssets(nextMediaReg, c);
+      }
       courses = localSnap.courses
         .filter((c) => c && c.id && !deletedIds.includes(c.id) && !isCourseMarkedHidden(c) && !hiddenIds.includes(c.id))
         .map((c, idx) => normalizeServerCourseRecord(c, idx))
         .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
     }
 
+    cachedMediaRegistry = nextMediaReg;
     const subAdminsResolved = Boolean(
       subAdminsFetched || (Array.isArray(localSnap?.subAdmins) && localSnap.subAdmins.length > 0)
     );
@@ -1057,8 +1297,8 @@ export async function fetchPublicCatalogSnapshot() {
       deletedCourseIds: deletedIds,
       hiddenCourseIds: hiddenIds,
       coursesSeeded,
-      siteSettings,
-      paymentQr,
+      siteSettings: compactSiteSettingsForPublic(rawSiteSettings),
+      paymentQr: compactPaymentQrForPublic(paymentQr),
       faqs: Array.isArray(localSnap?.faqs) ? localSnap.faqs : null,
       liveSessions: Array.isArray(localSnap?.liveSessions) ? localSnap.liveSessions : null,
       liveFetched,
@@ -1140,7 +1380,7 @@ export function buildSitemapXmlFromCatalog(origin, courses, instructors) {
         : null;
     const imageXml =
       matchedCourse?.image
-        ? `\n    <image:image>\n      <image:loc>${escapeXml(resolveAbsImg(matchedCourse.image, origin))}</image:loc>\n      <image:title>${escapeXml(matchedCourse.title)}</image:title>\n    </image:image>`
+        ? `\n    <image:image>\n      <image:loc>${escapeXml(resolveAbsImg(matchedCourse.image, origin, `/api/media/course/${encodeURIComponent(matchedCourse.id)}`))}</image:loc>\n      <image:title>${escapeXml(matchedCourse.title)}</image:title>\n    </image:image>`
         : spec.cleanPath === '/'
         ? `\n    <image:image>\n      <image:loc>${escapeXml(`${origin}/institute-logo.png`)}</image:loc>\n      <image:title>HamroLms – Online Learning &amp; Digital Skill Courses</image:title>\n    </image:image>`
         : '';
@@ -1171,8 +1411,9 @@ export function buildSitemapXmlFromCatalog(origin, courses, instructors) {
 
 export async function generateSitemapXml(origin = DEFAULT_PUBLIC_ORIGIN) {
   try {
-    const { courses, instructors } = await fetchPublicCatalogSnapshot();
-    return buildSitemapXmlFromCatalog(origin, courses, instructors);
+    const { courses, coursesSeeded, instructors } = await fetchPublicCatalogSnapshot();
+    const seoCourses = courses.length > 0 || coursesSeeded ? courses : SEED_COURSES;
+    return buildSitemapXmlFromCatalog(origin, seoCourses, instructors);
   } catch {
     return buildSitemapXmlFromCatalog(origin, SEED_COURSES, CORE_INSTRUCTORS);
   }
@@ -1287,8 +1528,9 @@ export function buildLlmsTxtFromCatalog(origin, courses, instructors, isFull = f
 
 export async function generateLlmsDocument(origin = DEFAULT_PUBLIC_ORIGIN, isFull = false) {
   try {
-    const { courses, instructors } = await fetchPublicCatalogSnapshot();
-    return buildLlmsTxtFromCatalog(origin, courses, instructors, isFull);
+    const { courses, coursesSeeded, instructors } = await fetchPublicCatalogSnapshot();
+    const seoCourses = courses.length > 0 || coursesSeeded ? courses : SEED_COURSES;
+    return buildLlmsTxtFromCatalog(origin, seoCourses, instructors, isFull);
   } catch {
     return buildLlmsTxtFromCatalog(origin, SEED_COURSES, CORE_INSTRUCTORS, isFull);
   }
@@ -1302,10 +1544,10 @@ function clampSeoText(text, maxLen) {
   return `${(lastSpace > Math.floor(maxLen * 0.6) ? sliced.slice(0, lastSpace) : sliced).trim()}…`;
 }
 
-function resolveAbsImg(img, origin) {
+function resolveAbsImg(img, origin, fallbackPath = '/institute-logo.png') {
   const cleanOrigin = String(origin || DEFAULT_PUBLIC_ORIGIN).replace(/\/+$/, '');
   const raw = String(img || '').trim();
-  if (!raw) return `${cleanOrigin}/institute-logo.png`;
+  if (!raw || /^data:/i.test(raw)) return `${cleanOrigin}${fallbackPath}`;
   if (/^https?:\/\//i.test(raw)) return raw;
   return `${cleanOrigin}${raw.startsWith('/') ? raw : `/${raw}`}`;
 }
@@ -1373,7 +1615,7 @@ export async function injectRouteSeoMeta(html, pathname, origin = DEFAULT_PUBLIC
           inst?.name || '',
         ].filter(Boolean))
       ).join(', ');
-      ogImage = resolveAbsImg(course.image, origin);
+      ogImage = resolveAbsImg(course.image, origin, `/api/media/course/${encodeURIComponent(course.id)}`);
       ogImageAlt = `${course.title} – ${course.category || 'Online Course'} on Hamro LMS Nepal`;
       breadcrumbItems.push({ name: course.title, url: courseUrl });
       extraSchemas.push({
@@ -1427,7 +1669,7 @@ export async function injectRouteSeoMeta(html, pathname, origin = DEFAULT_PUBLIC
       title = clampSeoText(`${inst.name} – ${inst.role} | Hamro LMS`, 64);
       description = clampSeoText(inst.bio, 160);
       keywords = `${inst.name}, ${inst.role}, ${(inst.expertise || []).slice(0, 3).join(', ')}, Hamro LMS`;
-      ogImage = resolveAbsImg(inst.avatarUrl, origin);
+      ogImage = resolveAbsImg(inst.avatarUrl, origin, `/api/media/subadmin/${encodeURIComponent(inst.slug)}`);
       ogImageAlt = `${inst.name} – ${inst.role} at Hamro LMS`;
       breadcrumbItems.push(
         { name: 'Instructors', url: `${origin}${buildLocalizedPath('/instructors', parsed.locale)}` },
@@ -1462,7 +1704,7 @@ export async function injectRouteSeoMeta(html, pathname, origin = DEFAULT_PUBLIC
         name: c.title,
         description: c.seoDescription || c.overview || `${c.title} online course on HamroLms.`,
         url: cUrl,
-        image: resolveAbsImg(c.image, origin),
+        image: resolveAbsImg(c.image, origin, `/api/media/course/${encodeURIComponent(c.id)}`),
         inLanguage: 'en',
         educationalLevel: c.level || 'All Levels',
         teaches: Array.isArray(c.learn) ? c.learn.slice(0, 6) : [],
@@ -1544,7 +1786,7 @@ export async function injectRouteSeoMeta(html, pathname, origin = DEFAULT_PUBLIC
         name: c.title,
         description: c.seoDescription || c.overview || `${c.title} online course on HamroLms.`,
         url: cUrl,
-        image: resolveAbsImg(c.image, origin),
+        image: resolveAbsImg(c.image, origin, `/api/media/course/${encodeURIComponent(c.id)}`),
         inLanguage: 'en',
         educationalLevel: c.level || 'All Levels',
         teaches: Array.isArray(c.learn) ? c.learn.slice(0, 6) : [],
@@ -1773,6 +2015,8 @@ export async function injectRouteSeoMeta(html, pathname, origin = DEFAULT_PUBLIC
   const ssrLogoSrc =
     !rawLogo || rawLogo === '/logo.png' || rawLogo.endsWith('/logo.png') || rawLogo === '/institute-logo.png'
       ? '/logo.webp'
+      : /^data:/i.test(rawLogo)
+      ? '/api/media/logo'
       : rawLogo;
   const noticeBannerHtml =
     siteSettings?.showNoticeBanner && siteSettings?.noticeBannerText
@@ -1811,12 +2055,15 @@ export async function injectRouteSeoMeta(html, pathname, origin = DEFAULT_PUBLIC
       const cHref = buildLocalizedPath(`/courses/${getCourseSlug(c)}`, parsed.locale);
       const isFreeCourse = c.isFree === true || c.amount === 0 || /^free$/i.test(String(c.price || '').trim());
       const priceText = isFreeCourse ? 'FREE' : c.price || 'Enroll';
-      const cImg = resolveAbsImg(c.image, origin);
+      const cImg = resolveAbsImg(c.image, origin, `/api/media/course/${encodeURIComponent(c.id)}`);
       const matchedCourseInst = findServerCourseInstructor(c, instructors);
       const resolvedCourseInst =
         matchedCourseInst || (subAdminsResolved ? resolveServerCourseInstructor(c, instructors) : null);
       const instName = resolvedCourseInst?.name || c.instructorName || '';
-      const instAvatar = resolvedCourseInst?.avatarUrl || '/institute-logo-512.webp';
+      const instAvatarRaw = resolvedCourseInst?.avatarUrl || '/institute-logo-512.webp';
+      const instAvatar = /^data:/i.test(instAvatarRaw)
+        ? `${origin}/api/media/subadmin/${encodeURIComponent(resolvedCourseInst?.slug || 'instructor')}`
+        : resolveAbsImg(instAvatarRaw, origin, '/institute-logo-512.webp');
       const learnItems = Array.isArray(c.learn) ? c.learn : [];
       const learnListHtml = learnItems.length
         ? `<ul style="list-style:none;padding:0;margin:14px 0 0 0;display:flex;flex-direction:column;gap:8px;">${learnItems
@@ -1840,7 +2087,7 @@ export async function injectRouteSeoMeta(html, pathname, origin = DEFAULT_PUBLIC
             <a href="${escapeHtmlAttr(cHref)}" style="text-decoration:none;color:inherit;display:block;">
               <h2 style="margin:0;font-size:20px;font-weight:800;color:#ffffff;line-height:1.3;">${escapeHtmlAttr(c.title)}</h2>
             </a>
-            ${instName ? `<div style="margin-top:8px;display:flex;align-items:center;gap:8px;font-size:12px;color:#a1a1aa;"><img src="${escapeHtmlAttr(resolveAbsImg(instAvatar, origin))}" alt="${escapeHtmlAttr(instName)}" width="20" height="20" style="width:20px;height:20px;border-radius:9999px;object-fit:cover;border:1px solid #3f3f46;background:#000;" /><span>Instructor: <strong style="color:#e4e4e7;">${escapeHtmlAttr(instName)}</strong></span></div>` : ''}
+            ${instName ? `<div style="margin-top:8px;display:flex;align-items:center;gap:8px;font-size:12px;color:#a1a1aa;"><img src="${escapeHtmlAttr(instAvatar)}" alt="${escapeHtmlAttr(instName)}" width="20" height="20" style="width:20px;height:20px;border-radius:9999px;object-fit:cover;border:1px solid #3f3f46;background:#000;" /><span>Instructor: <strong style="color:#e4e4e7;">${escapeHtmlAttr(instName)}</strong></span></div>` : ''}
             <div style="margin-top:12px;font-size:24px;font-weight:900;color:#34d399;">${escapeHtmlAttr(priceText)}</div>
             ${c.includeCertificate !== false ? `<div style="margin-top:10px;"><span style="display:inline-block;background:rgba(23,37,84,0.6);color:#93c5fd;font-size:11px;font-weight:700;padding:4px 10px;border-radius:10px;border:1px solid rgba(59,130,246,0.3);">Certificate</span></div>` : ''}
             ${learnListHtml}
@@ -1857,6 +2104,13 @@ export async function injectRouteSeoMeta(html, pathname, origin = DEFAULT_PUBLIC
   let ssrMainInnerHtml = '';
 
   if (parsed.view === 'home' || parsed.view === 'courses') {
+    const hasVerifiedCourseList = Boolean(liveFetched || coursesSeeded);
+    const ssrSkeletonHtml = `<div style="display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));" aria-busy="true" aria-label="Loading courses">${[1, 2, 3]
+      .map(
+        () =>
+          `<div style="background:#09090b;border:1px solid rgba(39,39,42,0.8);border-radius:24px;padding:18px;display:flex;flex-direction:column;height:440px;box-sizing:border-box;"><div style="width:100%;aspect-ratio:16/9;background:#18181b;border-radius:16px;margin-bottom:18px;"></div><div style="height:22px;background:#27272a;border-radius:8px;width:76%;margin-bottom:12px;"></div><div style="height:14px;background:#18181b;border-radius:6px;width:48%;margin-bottom:20px;"></div><div style="display:flex;flex-direction:column;gap:10px;flex:1;"><div style="height:12px;background:#18181b;border-radius:6px;width:100%;"></div><div style="height:12px;background:#18181b;border-radius:6px;width:84%;"></div><div style="height:12px;background:#18181b;border-radius:6px;width:68%;"></div></div><div style="padding-top:16px;border-top:1px solid #18181b;display:flex;justify-content:space-between;align-items:center;"><div style="height:28px;background:#18181b;border-radius:10px;width:100px;"></div><div style="height:38px;background:rgba(16,185,129,0.16);border-radius:12px;width:140px;"></div></div></div>`
+      )
+      .join('')}</div>`;
     const emptyCoursesHtml = `<div style="background:rgba(9,9,11,0.85);border:1px solid rgba(39,39,42,0.85);border-radius:24px;padding:40px 24px;text-align:center;max-width:560px;margin:0 auto;">
       <h2 style="margin:0 0 8px 0;font-size:20px;font-weight:900;color:#fff;">No Courses Currently Available</h2>
       <p style="margin:0;font-size:13px;color:#a1a1aa;line-height:1.5;">New courses will be available soon. If you already have an Activation Code, open it from the Course or Profile tab.</p>
@@ -1875,7 +2129,7 @@ export async function injectRouteSeoMeta(html, pathname, origin = DEFAULT_PUBLIC
             <span style="height:1.5px;flex:1;background:linear-gradient(270deg,transparent,rgba(59,130,246,0.7));"></span>
           </div>
         </div>
-        ${courses.length > 0 ? `<div style="display:grid;gap:16px;${gridColsCss}">${ssrCourseCardsHtml}</div>` : emptyCoursesHtml}
+        ${!hasVerifiedCourseList ? ssrSkeletonHtml : courses.length > 0 ? `<div style="display:grid;gap:16px;${gridColsCss}">${ssrCourseCardsHtml}</div>` : emptyCoursesHtml}
       </section>
       <footer style="margin-top:auto;padding-top:16px;">
         <div style="padding:12px 0 10px 0;border-top:1px solid #18181b;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;font-size:11px;color:#71717a;">
@@ -1886,7 +2140,9 @@ export async function injectRouteSeoMeta(html, pathname, origin = DEFAULT_PUBLIC
   } else if (parsed.view === 'course-detail') {
     const targetCourse = findCourseBySlug(courses, parsed.slug);
     if (targetCourse) {
-      const resolvedTargetInst = resolveServerCourseInstructor(targetCourse, instructors);
+      const matchedTargetInst = findServerCourseInstructor(targetCourse, instructors);
+      const resolvedTargetInst =
+        matchedTargetInst || (subAdminsResolved ? resolveServerCourseInstructor(targetCourse, instructors) : null);
       const displayTargetInstName = resolvedTargetInst?.name || targetCourse.instructorName;
       const priceText = targetCourse.isFree || targetCourse.amount === 0 ? 'FREE' : targetCourse.price || 'Available';
       const learnItems = Array.isArray(targetCourse.learn)
@@ -1894,7 +2150,7 @@ export async function injectRouteSeoMeta(html, pathname, origin = DEFAULT_PUBLIC
         : '';
       ssrMainInnerHtml = `
         <article style="max-width:880px;margin:12px auto;background:#09090b;border:1px solid #27272a;border-radius:24px;padding:24px;">
-          <img src="${escapeHtmlAttr(resolveAbsImg(targetCourse.image, origin))}" alt="${escapeHtmlAttr(targetCourse.title)}" width="1280" height="720" style="width:100%;height:auto;border-radius:16px;display:block;margin-bottom:16px;" />
+          <img src="${escapeHtmlAttr(resolveAbsImg(targetCourse.image, origin, `/api/media/course/${encodeURIComponent(targetCourse.id)}`))}" alt="${escapeHtmlAttr(targetCourse.title)}" width="1280" height="720" style="width:100%;height:auto;border-radius:16px;display:block;margin-bottom:16px;" />
           <h1 style="margin:0 0 8px 0;font-size:24px;font-weight:800;color:#fff;">${escapeHtmlAttr(targetCourse.title)}</h1>
           <p style="margin:0 0 12px 0;color:#a1a1aa;font-size:14px;">${escapeHtmlAttr(priceText)}${displayTargetInstName ? ` • Instructor: ${escapeHtmlAttr(displayTargetInstName)}` : ''}</p>
           <p style="margin:0;color:#d4d4d8;font-size:14px;line-height:1.6;">${escapeHtmlAttr(targetCourse.overview || description)}</p>
@@ -1923,9 +2179,11 @@ export async function injectRouteSeoMeta(html, pathname, origin = DEFAULT_PUBLIC
       </div>
     </nav>`;
 
+  const privateLoadingShellHtml = `<div id="root"><div id="hamrolms-ssr-shell" style="min-height:100vh;background:#000000;color:#f4f4f5;font-family:'Plus Jakarta Sans',Inter,system-ui,sans-serif;display:flex;flex-direction:column;justify-content:space-between;">${ssrHeaderHtml}<main style="flex:1;display:flex;flex-direction:column;width:100%;max-width:960px;margin:0 auto;padding:24px 16px;box-sizing:border-box;"><div style="background:#09090b;border:1px solid #27272a;border-radius:24px;padding:32px 24px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;min-height:220px;" aria-busy="true"><div style="height:18px;width:180px;background:#27272a;border-radius:8px;"></div><div style="height:12px;width:240px;background:#18181b;border-radius:6px;"></div></div></main>${ssrBottomNavHtml}</div></div>`;
+
   const ssrShellHtml = parsed.isPublicIndexable
     ? `<div id="root"><div id="hamrolms-ssr-shell" style="min-height:100vh;background:#000000;color:#f4f4f5;font-family:'Plus Jakarta Sans',Inter,system-ui,sans-serif;display:flex;flex-direction:column;justify-content:space-between;">${ssrHeaderHtml}<main style="flex:1;display:flex;flex-direction:column;width:100%;max-width:1600px;margin:0 auto;padding:6px 12px 0 12px;box-sizing:border-box;">${ssrMainInnerHtml}</main>${ssrBottomNavHtml}</div></div>`
-    : '<div id="root"></div>';
+    : privateLoadingShellHtml;
 
   let updated = html;
   updated = updated.replace(/<html lang="[^"]*"/i, `<html lang="${escapeHtmlAttr(dict.htmlLang)}"`);

@@ -432,5 +432,209 @@ test('Instructors: explicit course.instructorName resolves without falling back 
   }
 });
 
+test('Hydration: online initial load never flashes stale cached courses or instructors when boot.liveFetched !== true', async () => {
+  const {
+    resolveInitialCatalogHydration,
+    resolveInitialSubAdminsHydration,
+    resolveInitialSiteSettingsHydration,
+  } = await import('../src/utils/catalogHydration.ts');
+
+  const staleCachedCourse = {
+    id: 'stale-course-1',
+    title: 'Stale Old Cached Course',
+    price: 'Rs. 999',
+    amount: 999,
+    learn: ['Old'],
+    videos: [],
+    order: 0,
+  } as any;
+
+  const sanitize = (c: any, idx: number) => ({ ...c, order: c.order ?? idx });
+
+  // 1. Online & boot.liveFetched !== true -> MUST NOT show stale cached courses or built-in instructors
+  const unverifiedCourses = resolveInitialCatalogHydration({
+    boot: { courses: [staleCachedCourse], liveFetched: false },
+    deletedIds: [],
+    cachedCourses: [staleCachedCourse],
+    hasCachedCatalog: true,
+    isOnline: true,
+    sanitizeCourse: sanitize,
+  });
+  assert.deepEqual(unverifiedCourses.courses, []);
+  assert.equal(unverifiedCourses.hasCatalog, false);
+  assert.equal(unverifiedCourses.fromLiveBootstrap, false);
+
+  const unverifiedSubs = resolveInitialSubAdminsHydration({
+    boot: { liveFetched: false, subAdminsResolved: false },
+    cachedPublicSubAdmins: [{ id: 'sub-old', name: 'Old Sub', status: 'active' } as any],
+    cachedAdminSubAdmins: [],
+    builtInSubAdmins: [{ id: 'builtin-1', name: 'BuiltIn Sub', status: 'active' }],
+    isOnline: true,
+    toPublicSubAdmins: (list) => list,
+  });
+  assert.deepEqual(unverifiedSubs.activeSubAdmins, []);
+  assert.equal(unverifiedSubs.isSubAdminsResolved, false);
+
+  const unverifiedSettings = resolveInitialSiteSettingsHydration({
+    boot: { liveFetched: false, siteSettings: { showNoticeBanner: true, noticeBannerText: 'Old Notice' } },
+    savedSiteSettings: { showNoticeBanner: true, noticeBannerText: 'Cached Old Notice' },
+    isOnline: true,
+    normalizeSiteSettings: (d) => ({ instituteName: 'HamroLms', showNoticeBanner: false, noticeBannerText: '', ...d } as any),
+    defaultSettings: { instituteName: 'HamroLms', showNoticeBanner: false, noticeBannerText: '' } as any,
+  });
+  assert.equal(unverifiedSettings.showNoticeBanner, false);
+  assert.equal(unverifiedSettings.noticeBannerText, '');
+
+  // 2. Online & boot.liveFetched === true -> hydrates live payload immediately
+  const liveCourse = { ...staleCachedCourse, id: 'live-1', title: 'Fresh Live Course' };
+  const liveCourses = resolveInitialCatalogHydration({
+    boot: { courses: [liveCourse], liveFetched: true, coursesSeeded: true },
+    deletedIds: [],
+    cachedCourses: [staleCachedCourse],
+    hasCachedCatalog: true,
+    isOnline: true,
+    sanitizeCourse: sanitize,
+  });
+  assert.equal(liveCourses.hasCatalog, true);
+  assert.equal(liveCourses.fromLiveBootstrap, true);
+  assert.equal(liveCourses.courses.length, 1);
+  assert.equal(liveCourses.courses[0].id, 'live-1');
+
+  const liveSubs = resolveInitialSubAdminsHydration({
+    boot: {
+      liveFetched: true,
+      subAdminsResolved: true,
+      subAdmins: [{ id: 'sub-live', name: 'Live Sub', status: 'active' }],
+    },
+    cachedPublicSubAdmins: [],
+    cachedAdminSubAdmins: [],
+    builtInSubAdmins: [],
+    isOnline: true,
+    toPublicSubAdmins: (list) => list,
+  });
+  assert.equal(liveSubs.isSubAdminsResolved, true);
+  assert.equal(liveSubs.activeSubAdmins.length, 1);
+  assert.equal(liveSubs.activeSubAdmins[0].name, 'Live Sub');
+
+  // 3. Offline -> preserves verified cached courses & subAdmins cleanly
+  const offlineCourses = resolveInitialCatalogHydration({
+    boot: null,
+    deletedIds: [],
+    cachedCourses: [staleCachedCourse],
+    hasCachedCatalog: true,
+    isOnline: false,
+    sanitizeCourse: sanitize,
+  });
+  assert.equal(offlineCourses.hasCatalog, true);
+  assert.equal(offlineCourses.courses.length, 1);
+
+  const offlineSubs = resolveInitialSubAdminsHydration({
+    boot: null,
+    cachedPublicSubAdmins: [{ id: 'sub-old', name: 'Old Sub', status: 'active' } as any],
+    cachedAdminSubAdmins: [],
+    builtInSubAdmins: [],
+    isOnline: false,
+    toPublicSubAdmins: (list) => list,
+  });
+  assert.equal(offlineSubs.isSubAdminsResolved, true);
+  assert.equal(offlineSubs.activeSubAdmins.length, 1);
+});
+
+test('SSR Protected Shell: /classroom and /account never render public home catalog shell', async () => {
+  const html = '<!DOCTYPE html><html><head><title>App</title></head><body><div id="root"></div></body></html>';
+  for (const route of ['/classroom', '/account']) {
+    const res = await injectRouteSeoMeta(html, route, 'https://hamrolms.vercel.app');
+    assert.equal(res.statusCode, 200);
+    assert.ok(res.html.includes('<div id="hamrolms-ssr-shell"'), `${route} missing dark SSR shell`);
+    assert.equal(res.html.includes('aria-busy="true"'), true, `${route} should show private aria-busy loading shell`);
+    assert.equal(res.html.includes('<article'), false, `${route} must not render public course cards`);
+    assert.equal(res.html.includes('Enroll &amp; Activate Course'), false, `${route} must not render public home enroll buttons`);
+  }
+});
+
+test('SSR Payload & Media Proxy: strips base64 data URIs from SSR HTML/JSON-LD/bootstrap and serves binary /api/media/*', async () => {
+  const samplePngB64 =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  const sampleDataUri = `data:image/png;base64,${samplePngB64}`;
+
+  const { invalidateCatalogCache } = await import('../server/seoCatalog.js');
+  const prevSnapshot = (globalThis as any).__HAMROLMS_LOCAL_SNAPSHOT__;
+  (globalThis as any).__HAMROLMS_LOCAL_SNAPSHOT__ = {
+    updatedAt: Date.now() + 60_000,
+    coursesSeeded: true,
+    siteSettings: {
+      instituteName: 'HamroLms',
+      instituteLogoUrl: sampleDataUri,
+      certificateLogoUrl: sampleDataUri,
+      certificateCeoSignatureUrl: sampleDataUri,
+    },
+    courses: [
+      {
+        id: 'test-proxy-course',
+        title: 'Test Proxy Course',
+        price: 'Rs. 499',
+        amount: 499,
+        isFree: false,
+        learn: ['Practical AI'],
+        videos: [{ title: 'Lesson 1', duration: '10:00', videoUrl: 'https://youtu.be/abc' }],
+        pdfs: [{ title: 'Notes 1', url: 'https://example.com/notes.pdf' }],
+        paymentConfig: { esewaId: '9763323268', qrImageUrl: sampleDataUri },
+        image: sampleDataUri,
+        order: 0,
+      },
+    ],
+    subAdmins: [
+      {
+        id: 'subprof_test_1',
+        publicProfileId: 'subprof_test_1',
+        name: 'Instructor Proxy',
+        courseId: 'test-proxy-course',
+        courseIds: ['test-proxy-course'],
+        avatarUrl: sampleDataUri,
+        status: 'active',
+      },
+    ],
+  };
+  invalidateCatalogCache();
+
+  const srv = await startCoreServer();
+  try {
+    const templateHtml =
+      '<!DOCTYPE html><html><head><title>App</title><meta property="og:image" content="/institute-logo.png" /><meta name="twitter:image" content="/institute-logo.png" /></head><body><div id="root"></div></body></html>';
+    const rendered = await injectRouteSeoMeta(templateHtml, '/', 'https://hamrolms.vercel.app');
+    assert.equal(rendered.statusCode, 200);
+    assert.equal(rendered.html.includes('data:image/'), false, 'SSR HTML must not embed raw data:image base64 URIs');
+    assert.ok(rendered.html.includes('/api/media/course/test-proxy-course'), 'Course proxy image missing in SSR');
+    assert.ok(rendered.html.includes('/api/media/logo'), 'Logo proxy URL missing in SSR');
+    assert.ok(rendered.html.includes('Lesson 1'), 'Compact curriculum video metadata should be preserved in bootstrap');
+
+    const catRes = await fetch(`${srv.baseUrl}/api/public-catalog`);
+    assert.equal(catRes.status, 200);
+    const catText = await catRes.text();
+    assert.equal(catText.includes('data:image/'), false, '/api/public-catalog should proxy data:image URIs');
+
+    for (const mediaPath of [
+      '/api/media/logo',
+      '/api/media/site-cert/certificateLogoUrl',
+      '/api/media/course/test-proxy-course',
+      '/api/media/course-qr/test-proxy-course',
+      '/api/media/subadmin/subprof_test_1',
+    ]) {
+      const mRes = await fetch(`${srv.baseUrl}${mediaPath}`, { redirect: 'manual' });
+      assert.equal(mRes.status, 200, `${mediaPath} should decode data URI into HTTP 200 image`);
+      assert.equal(mRes.headers.get('content-type'), 'image/png');
+      assert.ok((mRes.headers.get('cache-control') || '').includes('max-age='));
+      const buf = Buffer.from(await mRes.arrayBuffer());
+      assert.equal(buf.toString('base64'), samplePngB64);
+    }
+  } finally {
+    (globalThis as any).__HAMROLMS_LOCAL_SNAPSHOT__ = prevSnapshot;
+    invalidateCatalogCache();
+    await srv.close();
+  }
+});
+
+
+
 
 

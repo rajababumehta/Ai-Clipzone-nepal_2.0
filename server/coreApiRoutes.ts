@@ -28,7 +28,7 @@ import {
   writePrivateSubAdminsCache,
   type PrivateSubAdminRecord,
 } from './localStore.ts';
-import { fetchPublicCatalogSnapshot, invalidateCatalogCache } from './seoCatalog.js';
+import { fetchPublicCatalogSnapshot, invalidateCatalogCache, resolvePublicMediaAsset } from './seoCatalog.js';
 
 function getServerFirestoreForReq(req: express.Request) {
   const adminDb = getAdminDb();
@@ -212,10 +212,34 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
       }
 
       // Main Admin full public snapshot sync (secret sub-admin codes are isolated into private server cache)
+      const prevByCourseId = new Map<string, any>(
+        (Array.isArray(existing.courses) ? existing.courses : [])
+          .filter((c: any) => c && c.id)
+          .map((c: any) => [String(c.id), c])
+      );
+      const isProxyUrl = (u: unknown) => typeof u === 'string' && u.startsWith('/api/media/');
+
       const patch: Record<string, any> = {};
       if (Array.isArray(body.courses)) {
-        patch.courses = body.courses;
-        patch.hiddenCourseIds = body.courses
+        patch.courses = body.courses.map((c: any) => {
+          if (!c || !c.id) return c;
+          const prev = prevByCourseId.get(String(c.id));
+          if (!prev) return c;
+          const next = { ...c };
+          if (isProxyUrl(next.image) && prev.image && !isProxyUrl(prev.image)) {
+            next.image = prev.image;
+          }
+          if (
+            next.paymentConfig &&
+            isProxyUrl(next.paymentConfig.qrImageUrl) &&
+            prev.paymentConfig?.qrImageUrl &&
+            !isProxyUrl(prev.paymentConfig.qrImageUrl)
+          ) {
+            next.paymentConfig = { ...next.paymentConfig, qrImageUrl: prev.paymentConfig.qrImageUrl };
+          }
+          return next;
+        });
+        patch.hiddenCourseIds = patch.courses
           .filter((c: any) => c && c.id && (c.isHidden === true || String(c.isHidden || '').toLowerCase() === 'true'))
           .map((c: any) => String(c.id));
         if (typeof body.coursesSeeded !== 'boolean') {
@@ -253,7 +277,14 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
         }
       }
       if (body.siteSettings !== undefined) {
-        patch.siteSettings = body.siteSettings;
+        const prevSite = (existing.siteSettings || {}) as Record<string, any>;
+        const nextSite = { ...(body.siteSettings || {}) };
+        for (const key of ['instituteLogoUrl', 'certificateLogoUrl', 'certificateCeoSignatureUrl', 'certificateDirectorSignatureUrl', 'certificateStampUrl']) {
+          if (isProxyUrl(nextSite[key]) && prevSite[key] && !isProxyUrl(prevSite[key])) {
+            nextSite[key] = prevSite[key];
+          }
+        }
+        patch.siteSettings = nextSite;
       }
       if (body.paymentQr !== undefined) {
         patch.paymentQr = body.paymentQr;
@@ -311,6 +342,106 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
     res.json({ status: 'ok', timestamp: Date.now() });
   });
 
+  // Binary media proxy endpoints so base64 images stored in Firestore never bloat SSR HTML or JSON payloads
+  const SAFE_IMAGE_SUBTYPES: Record<string, string> = {
+    png: 'image/png',
+    jpeg: 'image/jpeg',
+    jpg: 'image/jpeg',
+    webp: 'image/webp',
+    gif: 'image/gif',
+    avif: 'image/avif',
+  };
+
+  const sendMediaAssetOrFallback = (
+    res: express.Response,
+    rawAsset: string,
+    fallbackPath: string
+  ) => {
+    const clean = String(rawAsset || '').trim();
+    if (!clean || clean.startsWith('/api/media/')) {
+      return res.redirect(302, fallbackPath);
+    }
+    const dataMatch = /^data:image\/([a-zA-Z0-9+.-]+);base64,([A-Za-z0-9+/=\s]+)$/i.exec(clean);
+    if (dataMatch) {
+      const subtype = dataMatch[1].toLowerCase();
+      const contentType = SAFE_IMAGE_SUBTYPES[subtype];
+      if (!contentType) {
+        return res.redirect(302, fallbackPath);
+      }
+      const buffer = Buffer.from(dataMatch[2].replace(/\s+/g, ''), 'base64');
+      res.setHeader('Content-Type', contentType);
+      res.setHeader('Cache-Control', 'public, max-age=300, s-maxage=600, stale-while-revalidate=3600');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      return res.status(200).send(buffer);
+    }
+    if (/^https?:\/\//i.test(clean) || (clean.startsWith('/') && !clean.startsWith('//'))) {
+      res.setHeader('Cache-Control', 'public, max-age=120');
+      return res.redirect(302, clean);
+    }
+    return res.redirect(302, fallbackPath);
+  };
+
+  const safeDecodeParam = (raw: unknown): string => {
+    const str = String(raw || '').trim();
+    try {
+      return decodeURIComponent(str);
+    } catch {
+      return str;
+    }
+  };
+
+  app.get('/api/media/logo', async (_req, res) => {
+    try {
+      const raw = await resolvePublicMediaAsset('logo');
+      return sendMediaAssetOrFallback(res, raw, '/logo.webp');
+    } catch {
+      return res.redirect(302, '/logo.webp');
+    }
+  });
+
+  app.get('/api/media/site-cert/:field', async (req, res) => {
+    try {
+      const field = safeDecodeParam(req.params.field);
+      const raw = await resolvePublicMediaAsset('site-cert', field);
+      return sendMediaAssetOrFallback(res, raw, '/logo.webp');
+    } catch {
+      return res.redirect(302, '/logo.webp');
+    }
+  });
+
+  app.get('/api/media/course/:courseId', async (req, res) => {
+    try {
+      const courseId = safeDecodeParam(req.params.courseId);
+      const raw = await resolvePublicMediaAsset('course', courseId);
+      return sendMediaAssetOrFallback(res, raw, '/institute-logo.png');
+    } catch {
+      return res.redirect(302, '/institute-logo.png');
+    }
+  });
+
+  app.get('/api/media/course-qr/:courseId', async (req, res) => {
+    try {
+      const courseId = safeDecodeParam(req.params.courseId);
+      const raw = await resolvePublicMediaAsset('course-qr', courseId);
+      if (!raw) {
+        return res.status(404).end();
+      }
+      return sendMediaAssetOrFallback(res, raw, '/institute-logo.png');
+    } catch {
+      return res.status(404).end();
+    }
+  });
+
+  app.get('/api/media/subadmin/:subAdminId', async (req, res) => {
+    try {
+      const subAdminId = safeDecodeParam(req.params.subAdminId);
+      const raw = await resolvePublicMediaAsset('subadmin', subAdminId);
+      return sendMediaAssetOrFallback(res, raw, '/institute-logo-512.webp');
+    } catch {
+      return res.redirect(302, '/institute-logo-512.webp');
+    }
+  });
+
   // Public non-secret catalog endpoint backed by local snapshot + cached Firestore REST + website defaults
   app.get('/api/public-catalog', async (_req, res) => {
     try {
@@ -321,7 +452,7 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
       const publicSubAdmins = (catalog.subAdmins || [])
         .map(toSanitizedPublicSubAdmin)
         .filter(Boolean);
-      res.setHeader('Cache-Control', 'public, max-age=15, stale-while-revalidate=60');
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
       res.json({
         courses: catalog.courses || [],
         instructors: catalog.instructors || [],
