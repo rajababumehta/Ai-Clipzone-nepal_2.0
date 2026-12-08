@@ -328,7 +328,7 @@ async function fetchRestActiveSubAdminsSafe(
               { fieldPath: 'publicProfileId' },
             ],
           },
-          from: [{ collectionId: 'sub_admins' }],
+          from: [{ collectionId: 'sub_admin_profiles' }],
           where: {
             fieldFilter: {
               field: { fieldPath: 'status' },

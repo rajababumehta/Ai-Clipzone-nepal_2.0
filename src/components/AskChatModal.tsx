@@ -965,7 +965,9 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
             const dedupKey = getStudentKey(keyRealName, key.claimedByEmail || '', buyerId, key.code || key.id);
             const matchedKeyCourse = courses.find((c) => c.id === key.courseId);
             const courseTitle = matchedKeyCourse?.title || key.courseTitle || subCourseTitles[0] || 'Course';
-            const canonicalConvId = `substudent__${subAdminSession.code}__${buyerId}`;
+            const canonicalConvId = subAdminSession.publicProfileId
+              ? `substudent_p__${subAdminSession.publicProfileId}__${buyerId}`
+              : `substudent__${subAdminSession.code}__${buyerId}`;
 
             const existing = studentContactMap.get(dedupKey);
             if (!existing) {
@@ -978,6 +980,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
                 userAvatar: key.studentAvatar || '',
                 channelType: 'student_subadmin',
                 subAdminCode: subAdminSession.code,
+                ...(subAdminSession.publicProfileId ? { subAdminProfileId: subAdminSession.publicProfileId } : {}),
                 subAdminName: subAdminSession.name,
                 courseId: key.courseId || subCourseIds[0] || subAdminSession.courseId,
                 activeCourse: courseTitle,
@@ -1584,12 +1587,31 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
       } else if (isSubAdminMode && subAdminSession) {
         const subCourseIds = getSubAdminCourseIds(subAdminSession);
         const subCourseTitles = getSubAdminCourseTitles(subAdminSession, courses);
+        const resolvedUserId =
+          targetConv?.userId ||
+          (selectedAdminConvId.includes('__')
+            ? selectedAdminConvId.split('__').pop() || ''
+            : selectedAdminConvId);
         convPayload.channelType = 'student_subadmin';
         convPayload.subAdminCode = subAdminSession.code;
+        if (subAdminSession.publicProfileId) {
+          convPayload.subAdminProfileId = subAdminSession.publicProfileId;
+        }
         convPayload.subAdminName = subAdminSession.name;
         convPayload.courseId = targetConv?.courseId || subCourseIds[0] || subAdminSession.courseId || '';
         convPayload.activeCourse = targetConv?.activeCourse || subCourseTitles[0] || '';
-        convPayload.userId = targetConv?.userId || selectedAdminConvId.replace(`substudent__${subAdminSession.code}__`, '');
+        convPayload.userId = resolvedUserId;
+        if (targetConv?.ownerUid) {
+          convPayload.ownerUid = targetConv.ownerUid;
+        } else if (
+          resolvedUserId &&
+          !resolvedUserId.startsWith('email_') &&
+          !resolvedUserId.startsWith('dev_') &&
+          !resolvedUserId.startsWith('local_') &&
+          !resolvedUserId.startsWith('key_')
+        ) {
+          convPayload.ownerUid = resolvedUserId;
+        }
         convPayload.userName = realUserName;
         convPayload.userEmail = targetConv?.userEmail || '';
         if (targetConv?.userAvatar && targetConv.userAvatar.length <= 200000) {

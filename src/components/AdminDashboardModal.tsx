@@ -49,7 +49,7 @@ import { LiveSessionsPanel, SaveLiveSessionInput } from './LiveSessionsPanel';
 import { compressImageFile, compressBrandingImageFile } from '../utils/chatMedia';
 import { getSubAdminCourseIds, getSubAdminCourseTitles } from '../utils/subAdminCourses';
 import { doc, updateDoc, DocumentData, QueryDocumentSnapshot } from 'firebase/firestore';
-import { db } from '../firebase';
+import { db, auth } from '../firebase';
 import { fetchCourseRequestsPage, fetchCertificatesPage, mergeUniqueById, type ActivationKeyStats } from '../services/lmsDataService';
 
 interface AdminDashboardModalProps {
@@ -366,7 +366,31 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
       setCourseRequests((prev) => prev.map((r) => (r.id === reqId ? { ...r, status: nextStatus } : r)));
       showToast(`Enrollment request marked as ${nextStatus}`, 'success');
     } catch {
-      showToast('Could not update enrollment request status', 'error');
+      try {
+        const idToken = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : '';
+        const sessionId = typeof localStorage !== 'undefined' ? localStorage.getItem('clipzone_admin_session_id') || '' : '';
+        const deviceId = typeof localStorage !== 'undefined' ? localStorage.getItem('clipzone_device_id') || '' : '';
+        const res = await fetch('/api/admin/mutate', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+            ...(sessionId ? { 'x-admin-session-id': sessionId } : {}),
+            ...(deviceId ? { 'x-device-id': deviceId } : {}),
+          },
+          body: JSON.stringify({
+            op: 'update',
+            collection: 'course_requests',
+            docId: reqId,
+            data: { status: nextStatus, updatedAt: Date.now() },
+          }),
+        });
+        if (!res.ok) throw new Error('mutate_failed');
+        setCourseRequests((prev) => prev.map((r) => (r.id === reqId ? { ...r, status: nextStatus } : r)));
+        showToast(`Enrollment request marked as ${nextStatus}`, 'success');
+      } catch {
+        showToast('Could not update enrollment request status', 'error');
+      }
     }
   };
 

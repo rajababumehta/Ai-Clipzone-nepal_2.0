@@ -4,6 +4,7 @@ import type { GoogleGenAI } from '@google/genai';
 import {
   buildZoomUrls,
   createSignedAdminToken,
+  createSignedSubAdminToken,
   decryptLivePayload,
   decryptZoomUrl,
   encryptLivePayload,
@@ -13,8 +14,11 @@ import {
 } from './liveCrypto.ts';
 import {
   createRateLimiter,
+  isActivationKeyExpiredServer,
   isEmailMainAdmin,
+  isSubAdminAllowedForCourse,
   verifyAdminIdentity,
+  verifyCallerFirebaseUser,
   verifyStudentEnrollment,
 } from './authAndEnrollment.ts';
 import { createLiveClassRouter } from './liveClassRoutes.ts';
@@ -26,6 +30,14 @@ import {
   writeLocalCatalogSnapshot,
   readPrivateSubAdminsCache,
   writePrivateSubAdminsCache,
+  readPrivateAdminCreds,
+  writePrivateAdminCreds,
+  getPrivateCourseContent,
+  writePrivateCourseContent,
+  deletePrivateCourseContent,
+  getPrivateLiveSecret,
+  writePrivateLiveSecret,
+  deletePrivateLiveSecret,
   type PrivateSubAdminRecord,
 } from './localStore.ts';
 import { fetchPublicCatalogSnapshot, invalidateCatalogCache, resolvePublicMediaAsset } from './seoCatalog.js';
@@ -205,6 +217,42 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
           didAllowedMutation = true;
         }
 
+        if (body.courseContents && typeof body.courseContents === 'object') {
+          const entries = Object.entries(body.courseContents as Record<string, any>);
+          const adminDb = getAdminDb();
+          for (const [cid, contentVal] of entries) {
+            if (!allowedIds.has(String(cid))) {
+              return res.status(403).json({ error: 'Forbidden: Course content outside Sub-Admin scope.' });
+            }
+            const savedContent = writePrivateCourseContent(String(cid), contentVal || {});
+            if (adminDb) {
+              await adminDb
+                .collection('course_contents')
+                .doc(String(cid))
+                .set(savedContent, { merge: true })
+                .catch(() => {});
+            }
+          }
+          didAllowedMutation = true;
+        }
+
+        if (body.liveSessionSecrets && typeof body.liveSessionSecrets === 'object') {
+          for (const [sid, secVal] of Object.entries(body.liveSessionSecrets as Record<string, any>)) {
+            const cId = String(secVal?.courseId || '').trim();
+            if (!cId || !allowedIds.has(cId)) {
+              return res.status(403).json({ error: 'Forbidden: Live session secret outside Sub-Admin scope.' });
+            }
+            if (secVal?.encryptedZoomLink) {
+              writePrivateLiveSecret({
+                sessionId: String(sid),
+                courseId: cId,
+                encryptedZoomLink: String(secVal.encryptedZoomLink),
+              });
+            }
+          }
+          didAllowedMutation = true;
+        }
+
         if (!didAllowedMutation) {
           return res.status(403).json({ error: 'Forbidden: No permitted Sub-Admin changes provided.' });
         }
@@ -304,6 +352,33 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
       }
       if (typeof body.coursesSeeded === 'boolean') {
         patch.coursesSeeded = body.coursesSeeded;
+      }
+
+      if (body.courseContents && typeof body.courseContents === 'object') {
+        const adminDb = getAdminDb();
+        for (const [cid, contentVal] of Object.entries(body.courseContents as Record<string, any>)) {
+          if (!cid) continue;
+          const savedContent = writePrivateCourseContent(String(cid), contentVal || {});
+          if (adminDb) {
+            await adminDb
+              .collection('course_contents')
+              .doc(String(cid))
+              .set(savedContent, { merge: true })
+              .catch(() => {});
+          }
+        }
+      }
+
+      if (body.liveSessionSecrets && typeof body.liveSessionSecrets === 'object') {
+        for (const [sid, secVal] of Object.entries(body.liveSessionSecrets as Record<string, any>)) {
+          if (sid && secVal?.encryptedZoomLink) {
+            writePrivateLiveSecret({
+              sessionId: String(sid),
+              courseId: String(secVal.courseId || ''),
+              encryptedZoomLink: String(secVal.encryptedZoomLink),
+            });
+          }
+        }
       }
 
       const saved = writeLocalCatalogSnapshot(patch);
@@ -490,8 +565,9 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
       const envConfigured = Boolean(
         process.env.ADMIN_SECRET_CODE?.trim() || process.env.ADMIN_SECRET_HASH?.trim()
       );
+      const localCredsConfigured = Boolean(readPrivateAdminCreds()?.hash);
       let dbConfigured = false;
-      if (!envConfigured) {
+      if (!envConfigured && !localCredsConfigured) {
         try {
           const db = getServerFirestoreForReq(req);
           const credSnap = await (db as any).collection('system').doc('admin_credentials').get();
@@ -500,10 +576,11 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
           dbConfigured = false;
         }
       }
+      const configured = envConfigured || localCredsConfigured || dbConfigured;
       res.setHeader('Cache-Control', 'no-store');
       res.json({
-        configured: envConfigured || dbConfigured,
-        needsSetup: !envConfigured && !dbConfigured,
+        configured,
+        needsSetup: !configured,
       });
     } catch {
       res.status(500).json({ error: 'Unable to check admin auth status' });
@@ -526,20 +603,14 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
 
       const db = getServerFirestoreForReq(req);
       const adminAuth = getAdminAuth();
-      const bearer = (req.headers.authorization || '').startsWith('Bearer ')
-        ? String(req.headers.authorization).slice(7).trim()
-        : '';
-      let isGoogleAdmin = false;
-      if (bearer) {
-        try {
-          const decoded = adminAuth
-            ? await adminAuth.verifyIdToken(bearer)
-            : await verifyFirebaseIdTokenViaRest(bearer);
-          const verified = (decoded as any)?.emailVerified === true || (decoded as any)?.email_verified === true;
-          isGoogleAdmin = Boolean(decoded?.email && verified && isEmailMainAdmin(decoded.email));
-        } catch {
-          isGoogleAdmin = false;
-        }
+      const caller = await verifyCallerFirebaseUser(req, adminAuth);
+      const isGoogleAdmin = Boolean(
+        caller?.email && caller.emailVerified && isEmailMainAdmin(caller.email)
+      );
+
+      const localCreds = readPrivateAdminCreds();
+      if (localCreds?.hash && !isGoogleAdmin) {
+        return res.status(409).json({ error: 'Main Admin secret code is already configured.' });
       }
 
       const credRef = (db as any).collection('system').doc('admin_credentials');
@@ -550,30 +621,39 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
 
       const salt = crypto.randomBytes(16).toString('hex');
       const hash = crypto.createHash('sha256').update(`${salt}:${cleanCode}`).digest('hex');
-      await credRef.set({
-        salt,
-        hash,
-        updatedAt: Date.now(),
-      });
+      const now = Date.now();
+      writePrivateAdminCreds({ salt, hash, updatedAt: now });
+      await credRef
+        .set({
+          salt,
+          hash,
+          updatedAt: now,
+        })
+        .catch(() => {});
 
       const deviceId = String(req.body?.deviceId || req.headers['x-device-id'] || '').trim().slice(0, 128);
       const sessionId = createSignedAdminToken(deviceId);
-      await (db as any).collection('system').doc('admin_session').set(
-        {
-          activeSessionId: sessionId,
-          deviceId,
-          loginTime: Date.now(),
-        },
-        { merge: true }
-      ).catch(() => {});
+      await (db as any)
+        .collection('system')
+        .doc('admin_session')
+        .set(
+          {
+            activeSessionId: sessionId,
+            deviceId,
+            loginTime: now,
+          },
+          { merge: true }
+        )
+        .catch(() => {});
 
       let customToken: string | null = null;
       if (adminAuth) {
         const uid = 'main_admin_primary';
-        await (db as any).collection('admins').doc(uid).set(
-          { uid, role: 'main_admin', createdAt: Date.now() },
-          { merge: true }
-        ).catch(() => {});
+        await (db as any)
+          .collection('admins')
+          .doc(uid)
+          .set({ uid, role: 'main_admin', createdAt: now }, { merge: true })
+          .catch(() => {});
         customToken = await adminAuth.createCustomToken(uid, { role: 'main_admin' }).catch(() => null);
       }
 
@@ -584,7 +664,7 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
     }
   });
 
-  // Main Admin secret login verified strictly on server (zero client-embedded hashes/secrets)
+  // Main Admin secret login verified strictly on server (zero hardcoded client/server secrets)
   app.post('/api/admin/login', authLimiter, async (req, res) => {
     try {
       const cleanCode = normalizeAdminSecret(req.body?.code);
@@ -619,12 +699,11 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
             `${String(credSnap.data().salt)}:${cleanCode}`
           );
         } else {
-          // Quota/offline-safe salted SHA-256 fallback (never stores plaintext secret)
-          hasConfigured = true;
-          matched = sha256TimingEqual(
-            'c3b5dfaa315b72b1a149a05a24a6686b99fdfce59b30ceddd2ab7f855756c419',
-            `AICLIPZONE_SECURE_ADMIN_SALT_2026_NEPAL_${cleanCode}`
-          );
+          const localCreds = readPrivateAdminCreds();
+          if (localCreds?.hash && localCreds?.salt) {
+            hasConfigured = true;
+            matched = sha256TimingEqual(localCreds.hash, `${localCreds.salt}:${cleanCode}`);
+          }
         }
       }
 
@@ -647,23 +726,31 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
       }
 
       const sessionId = createSignedAdminToken(deviceId);
-      await (db as any).collection('system').doc('admin_session').set(
-        {
-          activeSessionId: sessionId,
-          deviceId,
-          loginTime: Date.now(),
-        },
-        { merge: true }
-      ).catch(() => {});
+      const adminDb = getAdminDb();
+      if (adminDb) {
+        await adminDb
+          .collection('system')
+          .doc('admin_session')
+          .set(
+            {
+              activeSessionId: sessionId,
+              deviceId,
+              loginTime: Date.now(),
+            },
+            { merge: true }
+          )
+          .catch(() => {});
+      }
 
       const adminAuth = getAdminAuth();
       let customToken: string | null = null;
       if (adminAuth) {
         const uid = 'main_admin_primary';
-        await (db as any).collection('admins').doc(uid).set(
-          { uid, role: 'main_admin', createdAt: Date.now() },
-          { merge: true }
-        ).catch(() => {});
+        await (db as any)
+          .collection('admins')
+          .doc(uid)
+          .set({ uid, role: 'main_admin', createdAt: Date.now() }, { merge: true })
+          .catch(() => {});
         customToken = await adminAuth.createCustomToken(uid, { role: 'main_admin' }).catch(() => null);
       }
 
@@ -674,7 +761,7 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
     }
   });
 
-  // Sub-Admin login verification & public profile sync
+  // Sub-Admin login verification, signed token issuance & public profile sync
   app.post('/api/subadmin/login', authLimiter, async (req, res) => {
     try {
       const code = normalizeAdminSecret(req.body?.code);
@@ -684,19 +771,14 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
       }
 
       const db = getServerFirestoreForReq(req);
+      const adminDb = getAdminDb();
       const adminAuth = getAdminAuth();
-      const bearer = (req.headers.authorization || '').startsWith('Bearer ')
-        ? String(req.headers.authorization).slice(7).trim()
-        : '';
-      let callerUid = '';
-      if (bearer) {
-        try {
-          const decoded = adminAuth
-            ? await adminAuth.verifyIdToken(bearer)
-            : await verifyFirebaseIdTokenViaRest(bearer);
-          if (decoded?.uid) callerUid = decoded.uid;
-        } catch {}
+      const hasBearer = Boolean((req.headers.authorization || '').startsWith('Bearer '));
+      const caller = await verifyCallerFirebaseUser(req, adminAuth);
+      if (hasBearer && !caller) {
+        return res.status(401).json({ error: 'Invalid or expired authentication token.' });
       }
+      const callerUid = caller?.uid || '';
 
       const subSnap = await (db as any).collection('sub_admins').doc(code).get().catch(() => null);
       let subData: Record<string, any> | null =
@@ -718,6 +800,13 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
         return res.status(403).json({ error: 'This Sub-Admin account is disabled.', code: 'SUBADMIN_DISABLED' });
       }
 
+      const courseIds: string[] = Array.isArray(subData.courseIds)
+        ? subData.courseIds.map(String).filter(Boolean)
+        : [];
+      if (subData.courseId && !courseIds.includes(String(subData.courseId))) {
+        courseIds.unshift(String(subData.courseId));
+      }
+
       const profileId = String(subData.publicProfileId || deriveServerSubAdminProfileId(code));
       const now = Date.now();
       const patch: Record<string, any> = {
@@ -728,22 +817,45 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
       };
       if (callerUid) patch.activeUid = callerUid;
 
-      await (db as any).collection('sub_admins').doc(code).set(patch, { merge: true }).catch(() => {});
-      await (db as any).collection('sub_admin_profiles').doc(profileId).set(
-        {
-          id: profileId,
-          name: String(subData.name || 'Instructor'),
-          courseId: String(subData.courseId || ''),
-          courseTitle: String(subData.courseTitle || ''),
-          courseIds: Array.isArray(subData.courseIds) ? subData.courseIds : [],
-          courseTitles: Array.isArray(subData.courseTitles) ? subData.courseTitles : [],
-          ...(subData.avatarUrl ? { avatarUrl: String(subData.avatarUrl) } : {}),
-          status: subData.status || 'active',
-          ...(callerUid ? { activeUid: callerUid } : {}),
-          updatedAt: now,
-        },
-        { merge: true }
-      ).catch(() => {});
+      const writeDb = (adminDb || db) as any;
+      await writeDb.collection('sub_admins').doc(code).set(patch, { merge: true }).catch(() => {});
+      await writeDb
+        .collection('sub_admin_profiles')
+        .doc(profileId)
+        .set(
+          {
+            id: profileId,
+            name: String(subData.name || 'Instructor'),
+            courseId: String(subData.courseId || courseIds[0] || ''),
+            courseTitle: String(subData.courseTitle || ''),
+            courseIds,
+            courseTitles: Array.isArray(subData.courseTitles) ? subData.courseTitles : [],
+            ...(subData.avatarUrl ? { avatarUrl: String(subData.avatarUrl) } : {}),
+            status: subData.status || 'active',
+            ...(callerUid ? { activeUid: callerUid } : {}),
+            updatedAt: now,
+          },
+          { merge: true }
+        )
+        .catch(() => {});
+
+      if (callerUid && adminDb) {
+        await adminDb
+          .collection('sub_admin_uid_links')
+          .doc(callerUid)
+          .set(
+            {
+              uid: callerUid,
+              subAdminCode: code,
+              courseId: String(subData.courseId || courseIds[0] || ''),
+              courseIds,
+              status: subData.status || 'active',
+              updatedAt: now,
+            },
+            { merge: true }
+          )
+          .catch(() => {});
+      }
 
       const existingPrivateSubs = readPrivateSubAdminsCache();
       if (existingPrivateSubs.some((s) => s.code === code)) {
@@ -754,13 +866,22 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
         );
       }
 
+      const subToken = createSignedSubAdminToken(
+        code,
+        deviceId,
+        courseIds,
+        String(subData.name || 'Instructor')
+      );
+
       res.setHeader('Cache-Control', 'no-store');
       res.json({
         ok: true,
+        subToken,
         subAdmin: {
           ...subData,
           id: subDocId,
           code,
+          courseIds,
           publicProfileId: profileId,
           ...(callerUid ? { activeUid: callerUid } : {}),
           activeDeviceId: deviceId,
@@ -772,19 +893,612 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
     }
   });
 
+  app.post('/api/subadmin/logout', authLimiter, async (req, res) => {
+    try {
+      const db = getServerFirestoreForReq(req);
+      const adminDb = getAdminDb();
+      const adminCtx = await verifyAdminIdentity(req, db as any, getAdminAuth());
+      const caller = await verifyCallerFirebaseUser(req, getAdminAuth());
+      if (adminCtx?.role === 'sub_admin' && adminCtx.subAdminCode) {
+        const writeDb = (adminDb || db) as any;
+        await writeDb
+          .collection('sub_admins')
+          .doc(adminCtx.subAdminCode)
+          .set({ activeDeviceId: '', activeUid: '', updatedAt: Date.now() }, { merge: true })
+          .catch(() => {});
+        const existingPrivateSubs = readPrivateSubAdminsCache();
+        if (existingPrivateSubs.some((s) => s.code === adminCtx.subAdminCode)) {
+          writePrivateSubAdminsCache(
+            existingPrivateSubs.map((s) =>
+              s.code === adminCtx.subAdminCode ? { ...s, activeDeviceId: '', updatedAt: Date.now() } : s
+            )
+          );
+        }
+      }
+      if (caller?.uid && adminDb) {
+        await adminDb.collection('sub_admin_uid_links').doc(caller.uid).delete().catch(() => {});
+      }
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ ok: true });
+    } catch {
+      res.status(500).json({ error: 'Unable to log out Sub-Admin session.' });
+    }
+  });
+
+  // Protected course media content endpoint (never returned in public catalog or SSR HTML)
+  app.get('/api/courses/:courseId/content', liveJoinLimiter, async (req, res) => {
+    try {
+      const courseId = safeDecodeParam(req.params.courseId);
+      if (!courseId || courseId.length > 200) {
+        return res.status(400).json({ error: 'Invalid course ID.' });
+      }
+
+      const db = getServerFirestoreForReq(req);
+      const adminDb = getAdminDb();
+      const readDb = (adminDb || db) as any;
+
+      const courseSnap = await readDb.collection('courses').doc(courseId).get().catch(() => null);
+      const localSnap = readLocalCatalogSnapshot();
+      const localCourse = Array.isArray(localSnap?.courses)
+        ? localSnap.courses.find((c: any) => c && String(c.id) === courseId)
+        : null;
+      const courseData = courseSnap?.exists ? (courseSnap.data() as Record<string, any>) : localCourse;
+
+      const adminCtx = await verifyAdminIdentity(req, db as any, getAdminAuth());
+      const isAuthorizedManager = Boolean(
+        adminCtx && (adminCtx.role === 'main_admin' || isSubAdminAllowedForCourse(adminCtx, courseId))
+      );
+
+      if (!isAuthorizedManager) {
+        if (courseData && (courseData.isHidden === true || String(courseData.isHidden || '').toLowerCase() === 'true')) {
+          return res.status(404).json({ error: 'Course not found.' });
+        }
+        const isFreeCourse = Boolean(courseData?.isFree === true);
+        if (!isFreeCourse) {
+          const enrollmentCtx = await verifyStudentEnrollment(req, db as any, getAdminAuth(), courseId);
+          if (!enrollmentCtx.authorized) {
+            return res.status(403).json({
+              error: enrollmentCtx.reason || 'Enrollment verification required to access course videos and PDFs.',
+              code: 'ENROLLMENT_REQUIRED',
+            });
+          }
+        }
+      }
+
+      const contentSnap = await readDb.collection('course_contents').doc(courseId).get().catch(() => null);
+      const contentDoc = contentSnap?.exists ? (contentSnap.data() as Record<string, any>) : null;
+      const privateLocal = getPrivateCourseContent(courseId);
+
+      const rawVideos = Array.isArray(contentDoc?.videos) && contentDoc.videos.length > 0
+        ? contentDoc.videos
+        : Array.isArray(privateLocal?.videos) && privateLocal.videos.length > 0
+        ? privateLocal.videos
+        : Array.isArray(courseData?.videos)
+        ? courseData.videos
+        : [];
+      const rawPdfs = Array.isArray(contentDoc?.pdfs) && contentDoc.pdfs.length > 0
+        ? contentDoc.pdfs
+        : Array.isArray(privateLocal?.pdfs) && privateLocal.pdfs.length > 0
+        ? privateLocal.pdfs
+        : Array.isArray(courseData?.pdfs)
+        ? courseData.pdfs
+        : [];
+
+      const videos = rawVideos
+        .filter((v: any) => v && v.title && v.videoUrl)
+        .map((v: any) => ({
+          title: String(v.title),
+          duration: v.duration ? String(v.duration) : '',
+          videoUrl: String(v.videoUrl),
+          ...(v.chapterTitle ? { chapterTitle: String(v.chapterTitle) } : {}),
+        }));
+      const pdfs = rawPdfs
+        .filter((p: any) => p && p.title && (p.url || p.pdfUrl))
+        .map((p: any) => ({
+          title: String(p.title),
+          url: String(p.url || p.pdfUrl),
+          ...(p.fileSize ? { fileSize: String(p.fileSize) } : {}),
+          ...(p.chapterTitle ? { chapterTitle: String(p.chapterTitle) } : {}),
+        }));
+
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      res.json({ ok: true, courseId, videos, pdfs });
+    } catch {
+      res.status(500).json({ error: 'Unable to load course content.' });
+    }
+  });
+
+  // Server-verified student activation key claim (replaces client unauthenticated writes)
+  app.post('/api/activation-keys/claim', authLimiter, async (req, res) => {
+    try {
+      const caller = await verifyCallerFirebaseUser(req, getAdminAuth());
+      if (!caller) {
+        return res.status(401).json({ error: 'Authentication required to activate a course key.' });
+      }
+      const cleanCode = normalizeAdminSecret(req.body?.code);
+      const deviceId = String(req.body?.deviceId || req.headers['x-device-id'] || '').trim().slice(0, 128);
+      const cleanStudentName = String(req.body?.studentName || caller.name || '').trim().slice(0, 80);
+      if (!cleanCode || cleanCode.length < 4 || cleanCode.length > 64) {
+        return res.status(400).json({ error: 'Valid activation key is required.' });
+      }
+      if (!deviceId) {
+        return res.status(400).json({ error: 'Device identifier is required.' });
+      }
+
+      const db = (getAdminDb() || getServerFirestoreForReq(req)) as any;
+      const keyRef = db.collection('activation_keys').doc(cleanCode);
+      let keySnap;
+      try {
+        keySnap = await keyRef.get();
+      } catch {
+        return res.status(503).json({
+          error: 'Activation server cannot access database right now. Configure Firebase Admin credentials.',
+          code: 'SERVER_CONFIG_REQUIRED',
+        });
+      }
+
+      if (!keySnap?.exists) {
+        return res.status(404).json({ error: 'Invalid activation key. Please check the code and try again.' });
+      }
+
+      const keyData = keySnap.data() as Record<string, any>;
+      if (keyData.status === 'deleted') {
+        return res.status(404).json({ error: 'This activation key has been revoked.' });
+      }
+
+      const now = Date.now();
+      const durationMs =
+        keyData.duration === '1day'
+          ? 24 * 60 * 60 * 1000
+          : keyData.duration === '1month'
+          ? 30 * 24 * 60 * 60 * 1000
+          : 365 * 24 * 60 * 60 * 1000;
+      const computedExpiresAt = Number(keyData.expiresAt || (keyData.claimedAt ? Number(keyData.claimedAt) + durationMs : now + durationMs));
+      if (keyData.status === 'expired' || isActivationKeyExpiredServer({ ...keyData, expiresAt: computedExpiresAt }, now)) {
+        if (keyData.status !== 'expired') {
+          await keyRef.set({ status: 'expired', expiresAt: computedExpiresAt }, { merge: true }).catch(() => {});
+        }
+        return res.status(400).json({ error: 'This activation key has expired.', code: 'KEY_EXPIRED' });
+      }
+
+      if (keyData.status === 'used') {
+        const sameDevice = !keyData.activeDeviceId || keyData.activeDeviceId === deviceId;
+        const sameOwner = keyData.claimedByUid === caller.uid || keyData.originalOwnerUid === caller.uid;
+        if (!sameDevice && !sameOwner) {
+          return res.status(409).json({
+            error: 'This activation code is currently active on another device. Log out on the old device first.',
+            code: 'DEVICE_CONFLICT',
+          });
+        }
+      }
+
+      const updatePayload: Record<string, any> = {
+        status: 'used',
+        claimedByUid: caller.uid,
+        originalOwnerUid: keyData.originalOwnerUid || caller.uid,
+        claimedByEmail: caller.email || keyData.claimedByEmail || null,
+        studentName: keyData.studentName || cleanStudentName || caller.name || 'Enrolled Student',
+        claimedByName: keyData.claimedByName || cleanStudentName || caller.name || 'Enrolled Student',
+        claimedAt: keyData.claimedAt || now,
+        activeDeviceId: deviceId,
+        deviceClaimedAt: now,
+        expiresAt: computedExpiresAt,
+        forceLogoutAt: null,
+      };
+
+      try {
+        await keyRef.set(updatePayload, { merge: true });
+      } catch {
+        return res.status(503).json({
+          error: 'Activation write denied without server Firebase Admin SDK credentials.',
+          code: 'SERVER_CONFIG_REQUIRED',
+        });
+      }
+
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        ok: true,
+        key: {
+          id: cleanCode,
+          code: cleanCode,
+          ...keyData,
+          ...updatePayload,
+        },
+      });
+    } catch {
+      res.status(500).json({ error: 'Unable to activate key.' });
+    }
+  });
+
+  app.post('/api/activation-keys/release', authLimiter, async (req, res) => {
+    try {
+      const caller = await verifyCallerFirebaseUser(req, getAdminAuth());
+      if (!caller) {
+        return res.status(401).json({ error: 'Authentication required.' });
+      }
+      const deviceId = String(req.body?.deviceId || req.headers['x-device-id'] || '').trim();
+      const logoutOnly = Boolean(req.body?.logoutOnly);
+      const rawCodes = Array.isArray(req.body?.codes)
+        ? req.body.codes
+        : req.body?.code
+        ? [req.body.code]
+        : [];
+      const codes: string[] = Array.from(
+        new Set<string>(rawCodes.map((c: unknown) => normalizeAdminSecret(c)).filter(Boolean))
+      ).slice(0, 30);
+
+      if (codes.length === 0) {
+        return res.status(400).json({ error: 'At least one activation code is required.' });
+      }
+
+      const db = (getAdminDb() || getServerFirestoreForReq(req)) as any;
+      const released: string[] = [];
+
+      for (const code of codes) {
+        const keyRef = db.collection('activation_keys').doc(code);
+        const snap = await keyRef.get().catch(() => null);
+        if (!snap?.exists) continue;
+        const data = snap.data() as Record<string, any>;
+        const canRelease =
+          data.claimedByUid === caller.uid ||
+          data.originalOwnerUid === caller.uid ||
+          (Boolean(deviceId) && data.activeDeviceId === deviceId);
+        if (!canRelease) continue;
+
+        const patch: Record<string, any> = { activeDeviceId: '' };
+        if (!logoutOnly) {
+          patch.claimedByUid = '';
+        }
+        await keyRef.set(patch, { merge: true }).catch(() => {});
+        released.push(code);
+      }
+
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ ok: true, released });
+    } catch {
+      res.status(500).json({ error: 'Unable to release activation key.' });
+    }
+  });
+
+  app.post('/api/activation-keys/sync-device', authLimiter, async (req, res) => {
+    try {
+      const caller = await verifyCallerFirebaseUser(req, getAdminAuth());
+      if (!caller) {
+        return res.status(401).json({ error: 'Authentication required.' });
+      }
+      const code = normalizeAdminSecret(req.body?.code);
+      const deviceId = String(req.body?.deviceId || req.headers['x-device-id'] || '').trim().slice(0, 128);
+      if (!code) return res.status(400).json({ error: 'Activation code is required.' });
+
+      const db = (getAdminDb() || getServerFirestoreForReq(req)) as any;
+      const keyRef = db.collection('activation_keys').doc(code);
+      const snap = await keyRef.get().catch(() => null);
+      if (!snap?.exists) return res.status(404).json({ error: 'Key not found.' });
+
+      const data = snap.data() as Record<string, any>;
+      const isOwner = data.claimedByUid === caller.uid || data.originalOwnerUid === caller.uid;
+      if (!isOwner) return res.status(403).json({ error: 'Forbidden.' });
+
+      const patch: Record<string, any> = {};
+      if (deviceId) patch.activeDeviceId = deviceId;
+      if (typeof req.body?.studentAvatar === 'string' && req.body.studentAvatar.length <= 512000) {
+        patch.studentAvatar = req.body.studentAvatar;
+        patch.studentAvatarUpdatedAt = Date.now();
+      }
+      if (req.body?.markExpired === true && isActivationKeyExpiredServer(data, Date.now())) {
+        patch.status = 'expired';
+      }
+      if (Object.keys(patch).length > 0) {
+        await keyRef.set(patch, { merge: true });
+      }
+      res.json({ ok: true });
+    } catch {
+      res.status(500).json({ error: 'Unable to sync key state.' });
+    }
+  });
+
+  // Server-verified FREE course enrollment (prevents client forging free activation keys for paid courses)
+  app.post('/api/courses/free-enroll', authLimiter, async (req, res) => {
+    try {
+      const caller = await verifyCallerFirebaseUser(req, getAdminAuth());
+      if (!caller) {
+        return res.status(401).json({ error: 'Authentication required.' });
+      }
+      const courseId = String(req.body?.courseId || '').trim();
+      const deviceId = String(req.body?.deviceId || req.headers['x-device-id'] || '').trim().slice(0, 128);
+      const cleanStudentName = String(req.body?.studentName || caller.name || 'Student').trim().slice(0, 80);
+      if (!courseId) return res.status(400).json({ error: 'Course ID is required.' });
+
+      const db = (getAdminDb() || getServerFirestoreForReq(req)) as any;
+      const courseSnap = await db.collection('courses').doc(courseId).get().catch(() => null);
+      const localSnap = readLocalCatalogSnapshot();
+      const localCourse = Array.isArray(localSnap?.courses)
+        ? localSnap.courses.find((c: any) => c && String(c.id) === courseId)
+        : null;
+      const courseData = courseSnap?.exists ? (courseSnap.data() as Record<string, any>) : localCourse;
+
+      if (!courseData || courseData.isHidden === true || courseData.isFree !== true) {
+        return res.status(403).json({ error: 'Forbidden: Only verified free courses support instant free enrollment.' });
+      }
+
+      const existingFree = await db
+        .collection('activation_keys')
+        .where('claimedByUid', '==', caller.uid)
+        .where('courseId', '==', courseId)
+        .limit(5)
+        .get()
+        .catch(() => null);
+
+      const now = Date.now();
+      let reusableKey: Record<string, any> | null = null;
+      existingFree?.forEach?.((docSnap: any) => {
+        const d = docSnap.data();
+        if (d?.status === 'used' && !isActivationKeyExpiredServer(d, now)) {
+          reusableKey = { id: docSnap.id, code: docSnap.id, ...d };
+        }
+      });
+
+      if (reusableKey) {
+        res.setHeader('Cache-Control', 'no-store');
+        return res.json({ ok: true, code: (reusableKey as any).code, key: reusableKey });
+      }
+
+      const suffix = crypto.randomBytes(4).toString('hex').toUpperCase();
+      const freeCode = `FREE-${suffix}`;
+      const expiresAt = now + 365 * 24 * 60 * 60 * 1000;
+      const freeKeyDoc = {
+        code: freeCode,
+        courseId,
+        courseTitle: String(courseData.title || courseId),
+        studentName: cleanStudentName,
+        claimedByName: cleanStudentName,
+        claimedByUid: caller.uid,
+        originalOwnerUid: caller.uid,
+        claimedByEmail: caller.email || null,
+        isFreeEnrollment: true,
+        duration: '1year',
+        status: 'used',
+        claimedAt: now,
+        deviceClaimedAt: now,
+        activeDeviceId: deviceId,
+        expiresAt,
+        createdAt: now,
+      };
+
+      try {
+        await db.collection('activation_keys').doc(freeCode).set(freeKeyDoc);
+      } catch {
+        return res.status(503).json({
+          error: 'Free enrollment write denied without server Firebase Admin SDK credentials.',
+          code: 'SERVER_CONFIG_REQUIRED',
+        });
+      }
+
+      res.setHeader('Cache-Control', 'no-store');
+      return res.json({ ok: true, code: freeCode, key: { id: freeCode, ...freeKeyDoc } });
+    } catch {
+      return res.status(500).json({ error: 'Unable to complete free enrollment.' });
+    }
+  });
+
+  // Server-backed admin list/mutation routes so code-authenticated Main Admin & Sub-Admin work under strict rules
+  app.post('/api/admin/keys/list', authLimiter, async (req, res) => {
+    try {
+      const db = getServerFirestoreForReq(req);
+      const adminDb = getAdminDb();
+      const adminCtx = await verifyAdminIdentity(req, db as any, getAdminAuth());
+      if (!adminCtx) {
+        return res.status(403).json({ error: 'Forbidden.' });
+      }
+      const queryDb = (adminDb || db) as any;
+      if (adminCtx.role === 'main_admin') {
+        const snap = await queryDb.collection('activation_keys').get();
+        const keys: any[] = [];
+        snap.forEach((d: any) => keys.push({ id: d.id, code: d.id, ...d.data() }));
+        res.setHeader('Cache-Control', 'no-store');
+        return res.json({ ok: true, keys });
+      }
+      const allowed = (adminCtx.assignedCourseIds || []).slice(0, 10);
+      if (allowed.length === 0) {
+        return res.json({ ok: true, keys: [] });
+      }
+      const snap = await queryDb.collection('activation_keys').where('courseId', 'in', allowed).get();
+      const keys: any[] = [];
+      snap.forEach((d: any) => keys.push({ id: d.id, code: d.id, ...d.data() }));
+      res.setHeader('Cache-Control', 'no-store');
+      return res.json({ ok: true, keys });
+    } catch {
+      return res.status(500).json({ error: 'Unable to list activation keys.' });
+    }
+  });
+
+  app.post('/api/admin/mutate', authLimiter, async (req, res) => {
+    try {
+      const db = getServerFirestoreForReq(req);
+      const adminDb = getAdminDb();
+      const adminCtx = await verifyAdminIdentity(req, db as any, getAdminAuth());
+      if (!adminCtx) {
+        return res.status(403).json({ error: 'Forbidden: Admin or Sub-Admin authentication required.' });
+      }
+
+      const { op, collection: colName, docId, data, merge } = req.body || {};
+      const allowedOps = new Set(['set', 'update', 'delete']);
+      if (!allowedOps.has(op) || typeof colName !== 'string' || typeof docId !== 'string' || !docId.trim()) {
+        return res.status(400).json({ error: 'Invalid mutation payload.' });
+      }
+
+      const writeDb = (adminDb || db) as any;
+      const targetId = docId.trim();
+
+      if (adminCtx.role === 'sub_admin') {
+        if (colName === 'courses') {
+          if (op === 'delete' || !isSubAdminAllowedForCourse(adminCtx, targetId)) {
+            return res.status(403).json({ error: 'Forbidden: Course outside Sub-Admin scope.' });
+          }
+          const sanitizedData = { ...(data || {}) };
+          for (const locked of ['isFree', 'amount', 'price', 'includeLive', 'includeCertificate', 'isHidden']) {
+            delete sanitizedData[locked];
+          }
+          if (op === 'update') {
+            await writeDb.collection('courses').doc(targetId).update(sanitizedData);
+          } else {
+            await writeDb.collection('courses').doc(targetId).set(sanitizedData, { merge: merge !== false });
+          }
+          return res.json({ ok: true });
+        }
+        if (colName === 'course_contents') {
+          if (op === 'delete' || !isSubAdminAllowedForCourse(adminCtx, targetId)) {
+            return res.status(403).json({ error: 'Forbidden: Course content outside Sub-Admin scope.' });
+          }
+          const saved = writePrivateCourseContent(targetId, data || {});
+          await writeDb.collection('course_contents').doc(targetId).set(saved, { merge: merge !== false });
+          return res.json({ ok: true });
+        }
+        if (colName === 'activation_keys') {
+          const existingSnap = await writeDb.collection('activation_keys').doc(targetId).get().catch(() => null);
+          const existingCourseId = existingSnap?.exists ? String(existingSnap.data()?.courseId || '') : '';
+          const incomingCourseId = data?.courseId !== undefined ? String(data.courseId || '') : '';
+          const resolvedCourseId = incomingCourseId || existingCourseId;
+          if (!resolvedCourseId || !isSubAdminAllowedForCourse(adminCtx, resolvedCourseId)) {
+            return res.status(403).json({ error: 'Forbidden: Activation key outside Sub-Admin scope.' });
+          }
+          if (existingCourseId && incomingCourseId && incomingCourseId !== existingCourseId && !isSubAdminAllowedForCourse(adminCtx, existingCourseId)) {
+            return res.status(403).json({ error: 'Forbidden: Cannot reassign key across courses.' });
+          }
+          if (op === 'delete') {
+            await writeDb.collection('activation_keys').doc(targetId).delete();
+          } else if (op === 'update') {
+            await writeDb.collection('activation_keys').doc(targetId).update(data || {});
+          } else {
+            await writeDb.collection('activation_keys').doc(targetId).set(data || {}, { merge: merge !== false });
+          }
+          return res.json({ ok: true });
+        }
+        if (colName === 'sub_admins' || colName === 'sub_admin_profiles') {
+          const expectedProfileId = deriveServerSubAdminProfileId(adminCtx.subAdminCode || '');
+          const isOwnDoc =
+            (colName === 'sub_admins' && targetId === adminCtx.subAdminCode) ||
+            (colName === 'sub_admin_profiles' && Boolean(expectedProfileId) && targetId === expectedProfileId);
+          if (!isOwnDoc || op === 'delete') {
+            return res.status(403).json({ error: 'Forbidden: Sub-Admins can only update their own avatar.' });
+          }
+          const safeSelfPatch: Record<string, any> = {};
+          if (data?.avatarUrl !== undefined) safeSelfPatch.avatarUrl = String(data.avatarUrl || '');
+          if (data?.updatedAt !== undefined) safeSelfPatch.updatedAt = Number(data.updatedAt) || Date.now();
+          if (Object.keys(safeSelfPatch).length === 0) {
+            return res.status(400).json({ error: 'No permitted self-update fields supplied.' });
+          }
+          if (op === 'update') {
+            await writeDb.collection(colName).doc(targetId).update(safeSelfPatch);
+          } else {
+            await writeDb.collection(colName).doc(targetId).set(safeSelfPatch, { merge: true });
+          }
+          return res.json({ ok: true });
+        }
+        if (colName === 'live_sessions' || colName === 'live_session_secrets') {
+          const existingSnap = await writeDb.collection(colName).doc(targetId).get().catch(() => null);
+          const resolvedCourseId = String(data?.courseId || existingSnap?.data?.()?.courseId || '');
+          if (!isSubAdminAllowedForCourse(adminCtx, resolvedCourseId)) {
+            return res.status(403).json({ error: 'Forbidden: Live session outside Sub-Admin scope.' });
+          }
+          if (op === 'delete') {
+            await writeDb.collection(colName).doc(targetId).delete();
+            if (colName === 'live_session_secrets') deletePrivateLiveSecret(targetId);
+          } else {
+            await writeDb.collection(colName).doc(targetId).set(data || {}, { merge: merge !== false });
+            if (colName === 'live_session_secrets' && data?.encryptedZoomLink) {
+              writePrivateLiveSecret({
+                sessionId: targetId,
+                courseId: resolvedCourseId,
+                encryptedZoomLink: String(data.encryptedZoomLink),
+              });
+            }
+          }
+          return res.json({ ok: true });
+        }
+        return res.status(403).json({ error: 'Forbidden collection for Sub-Admin.' });
+      }
+
+      // Main Admin mutations
+      const mainAllowedCollections = new Set([
+        'courses',
+        'course_contents',
+        'activation_keys',
+        'sub_admins',
+        'sub_admin_profiles',
+        'sub_admin_uid_links',
+        'system',
+        'notifications',
+        'live_sessions',
+        'live_session_secrets',
+        'course_requests',
+        'support_conversations',
+      ]);
+      if (!mainAllowedCollections.has(colName) || (colName === 'system' && targetId === 'admin_credentials')) {
+        return res.status(403).json({ error: 'Forbidden target collection or document.' });
+      }
+
+      if (op === 'delete') {
+        if (colName === 'activation_keys' && targetId === '__ALL__') {
+          const allSnap = await writeDb.collection('activation_keys').get();
+          for (const d of allSnap.docs) {
+            await d.ref.delete();
+          }
+          return res.json({ ok: true, deletedCount: allSnap.size });
+        }
+        await writeDb.collection(colName).doc(targetId).delete();
+        if (colName === 'courses' || colName === 'course_contents') deletePrivateCourseContent(targetId);
+        if (colName === 'live_session_secrets') deletePrivateLiveSecret(targetId);
+        return res.json({ ok: true });
+      }
+
+      const ref = writeDb.collection(colName).doc(targetId);
+      if (op === 'update') {
+        await ref.update(data || {});
+      } else {
+        await ref.set(data || {}, { merge: merge !== false });
+      }
+
+      if (colName === 'course_contents') {
+        writePrivateCourseContent(targetId, data || {});
+      } else if (colName === 'live_session_secrets' && data?.encryptedZoomLink) {
+        writePrivateLiveSecret({
+          sessionId: targetId,
+          courseId: String(data.courseId || ''),
+          encryptedZoomLink: String(data.encryptedZoomLink),
+        });
+      }
+
+      return res.json({ ok: true });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || 'Admin mutation failed.' });
+    }
+  });
+
   // Encrypt raw Zoom meeting URL before storing in Firestore live_session_secrets (fail-closed)
   app.post('/api/live-encrypt', liveEncryptLimiter, async (req, res) => {
     try {
-      const { zoomLink } = req.body || {};
+      const { zoomLink, sessionId, courseId } = req.body || {};
       const db = getServerFirestoreForReq(req);
       const verifiedAdmin = await verifyAdminIdentity(req, db as any, getAdminAuth());
       if (!verifiedAdmin) {
         return res.status(403).json({ error: 'Forbidden: verified Main Admin or Sub-Admin required.' });
       }
+      if (courseId && verifiedAdmin.role === 'sub_admin' && !isSubAdminAllowedForCourse(verifiedAdmin, String(courseId))) {
+        return res.status(403).json({ error: 'Forbidden: course not assigned to this Sub-Admin.' });
+      }
 
       const encryptedZoomLink = encryptZoomUrl(String(zoomLink || ''));
       if (!encryptedZoomLink) {
         return res.status(400).json({ error: 'Invalid meeting URL. Must be a valid https:// URL.' });
+      }
+
+      if (sessionId && courseId) {
+        writePrivateLiveSecret({
+          sessionId: String(sessionId).trim(),
+          courseId: String(courseId).trim(),
+          encryptedZoomLink,
+        });
       }
 
       res.setHeader('Cache-Control', 'no-store');
@@ -797,14 +1511,38 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
   // Decrypt Zoom link strictly for verified instructors editing an existing live session
   app.post('/api/live-decrypt-admin', liveEncryptLimiter, async (req, res) => {
     try {
-      const { encryptedZoomLink } = req.body || {};
+      const { encryptedZoomLink, sessionId, courseId } = req.body || {};
       const db = getServerFirestoreForReq(req);
+      const adminDb = getAdminDb();
       const adminCtx = await verifyAdminIdentity(req, db as any, getAdminAuth());
       if (!adminCtx) {
         return res.status(403).json({ error: 'Forbidden: verified instructor session required.' });
       }
 
-      const zoomLink = decryptZoomUrl(String(encryptedZoomLink || ''));
+      let rawCipher = String(encryptedZoomLink || '').trim();
+      let resolvedCourseId = String(courseId || '').trim();
+      if (sessionId && typeof sessionId === 'string') {
+        const readDb = (adminDb || db) as any;
+        const secSnap = await readDb.collection('live_session_secrets').doc(sessionId.trim()).get().catch(() => null);
+        if (secSnap?.exists) {
+          const secData = secSnap.data() as Record<string, any>;
+          if (!resolvedCourseId && secData?.courseId) resolvedCourseId = String(secData.courseId);
+          if (!rawCipher) rawCipher = String(secData?.encryptedZoomLink || secData?.zoomLink || '');
+        }
+        if (!rawCipher) {
+          const privSec = getPrivateLiveSecret(sessionId.trim());
+          if (privSec) {
+            if (!resolvedCourseId && privSec.courseId) resolvedCourseId = privSec.courseId;
+            rawCipher = privSec.encryptedZoomLink;
+          }
+        }
+      }
+
+      if (adminCtx.role === 'sub_admin' && resolvedCourseId && !isSubAdminAllowedForCourse(adminCtx, resolvedCourseId)) {
+        return res.status(403).json({ error: 'Forbidden: course not assigned to this Sub-Admin.' });
+      }
+
+      const zoomLink = decryptZoomUrl(rawCipher);
       if (!zoomLink) {
         return res.status(400).json({ error: 'Invalid or unreadable encrypted meeting URL.' });
       }
@@ -827,6 +1565,7 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
       }
 
       const db = getServerFirestoreForReq(req);
+      const adminDb = getAdminDb();
       const enrollmentCtx = await verifyStudentEnrollment(req, db as any, getAdminAuth(), targetCourseId);
       if (!enrollmentCtx.authorized) {
         return res.status(403).json({
@@ -835,10 +1574,15 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
         });
       }
 
-      let rawLinkOrCipher = String(encryptedZoomLink || zoomLink || '').trim();
+      let rawLinkOrCipher = String(encryptedZoomLink || '').trim();
+      if (!rawLinkOrCipher && enrollmentCtx.isAdminBypass && zoomLink) {
+        rawLinkOrCipher = String(zoomLink).trim();
+      }
       if (sessionId && typeof sessionId === 'string') {
+        const cleanSid = sessionId.trim();
         try {
-          const secSnap = await (db as any).collection('live_session_secrets').doc(sessionId.trim()).get();
+          const readDb = (adminDb || db) as any;
+          const secSnap = await readDb.collection('live_session_secrets').doc(cleanSid).get();
           if (secSnap?.exists) {
             const secData = secSnap.data() as Record<string, any>;
             if (secData?.courseId && secData.courseId !== targetCourseId) {
@@ -847,7 +1591,16 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
             rawLinkOrCipher = String(secData?.encryptedZoomLink || secData?.zoomLink || rawLinkOrCipher);
           }
         } catch {
-          // Proceed with verified encrypted payload when secret doc lookup is restricted to admin SDK
+          // Check server private live secret cache
+        }
+        if (!rawLinkOrCipher) {
+          const privSec = getPrivateLiveSecret(cleanSid);
+          if (privSec) {
+            if (privSec.courseId && privSec.courseId !== targetCourseId) {
+              return res.status(403).json({ error: 'Session course mismatch.' });
+            }
+            rawLinkOrCipher = privSec.encryptedZoomLink;
+          }
         }
       }
 

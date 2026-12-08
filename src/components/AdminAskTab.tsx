@@ -404,14 +404,18 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
               matchedKeyCourse?.title || k.courseTitle || subCourseTitles[0] || 'Course';
             const existing = studentContactMap.get(sKey);
             if (!existing) {
+              const canonicalConvId = subAdminSession.publicProfileId
+                ? `substudent_p__${subAdminSession.publicProfileId}__${rawUid}`
+                : `substudent__${subAdminSession.code}__${rawUid}`;
               studentContactMap.set(sKey, {
-                id: `substudent__${subAdminSession.code}__${rawUid}`,
+                id: canonicalConvId,
                 userId: rawUid,
                 userName: studentNameDisplay,
                 userEmail: k.claimedByEmail || '',
                 userAvatar: k.studentAvatar || '',
                 channelType: 'student_subadmin',
                 subAdminCode: subAdminSession.code,
+                ...(subAdminSession.publicProfileId ? { subAdminProfileId: subAdminSession.publicProfileId } : {}),
                 subAdminName: subAdminSession.name,
                 courseId: k.courseId || subCourseIds[0] || subAdminSession.courseId,
                 activeCourse: kCourseTitle,
@@ -773,13 +777,28 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
       } else if (isSubAdmin && subAdminSession) {
         const subCourseIds = getSubAdminCourseIds(subAdminSession);
         const subCourseTitles = getSubAdminCourseTitles(subAdminSession, courses);
+        const resolvedUserId =
+          targetConv?.userId || (selectedConvId.includes('__') ? selectedConvId.split('__').pop() || '' : selectedConvId);
         convPayload.channelType = 'student_subadmin';
         convPayload.subAdminCode = subAdminSession.code;
+        if (subAdminSession.publicProfileId) {
+          convPayload.subAdminProfileId = subAdminSession.publicProfileId;
+        }
         convPayload.subAdminName = subAdminSession.name;
         convPayload.courseId = targetConv?.courseId || subCourseIds[0] || subAdminSession.courseId || '';
         convPayload.activeCourse = targetConv?.activeCourse || subCourseTitles[0] || '';
-        convPayload.userId =
-          targetConv?.userId || (selectedConvId.includes('__') ? selectedConvId.split('__').pop() || '' : selectedConvId);
+        convPayload.userId = resolvedUserId;
+        if (targetConv?.ownerUid) {
+          convPayload.ownerUid = targetConv.ownerUid;
+        } else if (
+          resolvedUserId &&
+          !resolvedUserId.startsWith('email_') &&
+          !resolvedUserId.startsWith('dev_') &&
+          !resolvedUserId.startsWith('local_') &&
+          !resolvedUserId.startsWith('key_')
+        ) {
+          convPayload.ownerUid = resolvedUserId;
+        }
         convPayload.userName =
           targetConv?.userName && targetConv.userName !== 'Student Learner'
             ? targetConv.userName

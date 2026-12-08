@@ -65,6 +65,11 @@ async function buildRequestHeaders(): Promise<Record<string, string>> {
       headers['x-admin-session-id'] = adminSessionId;
     }
 
+    const subAdminToken = localStorage.getItem('clipzone_subadmin_token');
+    if (subAdminToken) {
+      headers['x-subadmin-token'] = subAdminToken;
+    }
+
     let subAdminCode = localStorage.getItem('clipzone_subadmin_code') || '';
     if (!subAdminCode) {
       const subSessRaw = localStorage.getItem('clipzone_sub_admin_session');

@@ -141,10 +141,9 @@
             "properties": {
               "title": { "type": "string" },
               "duration": { "type": "string" },
-              "videoUrl": { "type": "string" },
               "chapterTitle": { "type": "string" }
             },
-            "required": ["title", "duration", "videoUrl"]
+            "required": ["title", "duration"]
           }
         },
         "includeLive": { "type": "boolean" },
@@ -155,6 +154,43 @@
         "updatedAt": { "type": "number" }
       },
       "required": ["id", "title", "price", "amount", "message", "learn", "image", "videos"]
+    },
+    "CourseContent": {
+      "title": "CourseContent",
+      "description": "Protected course video URLs and PDF URLs served only to Main Admin, assigned Sub-Admin, or verified enrolled students",
+      "type": "object",
+      "properties": {
+        "courseId": { "type": "string" },
+        "videos": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "title": { "type": "string" },
+              "duration": { "type": "string" },
+              "videoUrl": { "type": "string" },
+              "chapterTitle": { "type": "string" }
+            },
+            "required": ["title", "duration", "videoUrl"]
+          }
+        },
+        "pdfs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": { "type": "string" },
+              "title": { "type": "string" },
+              "pdfUrl": { "type": "string" },
+              "chapterTitle": { "type": "string" },
+              "fileSize": { "type": "string" }
+            },
+            "required": ["id", "title", "pdfUrl"]
+          }
+        },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["courseId", "videos", "pdfs", "updatedAt"]
     },
     "UserProgress": {
       "title": "UserProgress",
@@ -423,7 +459,11 @@
     },
     "courses/{courseId}": {
       "schema": "Course",
-      "description": "Dynamic courses catalog"
+      "description": "Public dynamic courses catalog metadata (never stores paid video or PDF URLs)"
+    },
+    "course_contents/{courseId}": {
+      "schema": "CourseContent",
+      "description": "Protected paid video and PDF media URLs for each course (never listable)"
     },
     "user_progress/{userId}": {
       "schema": "UserProgress",

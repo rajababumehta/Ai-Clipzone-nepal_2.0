@@ -930,20 +930,19 @@ function normalizeServerCourseRecord(c, idx = 0) {
   const courseId = String(c?.id || `course-${idx}`);
   const compactVideos = Array.isArray(c?.videos)
     ? c.videos
-        .filter((v) => v && typeof v === 'object' && v.title && v.videoUrl)
+        .filter((v) => v && typeof v === 'object' && v.title)
         .map((v) => ({
           title: String(v.title),
           duration: v.duration ? String(v.duration) : '',
-          videoUrl: String(v.videoUrl),
           ...(v.chapterTitle ? { chapterTitle: String(v.chapterTitle) } : {}),
         }))
     : undefined;
   const compactPdfs = Array.isArray(c?.pdfs)
     ? c.pdfs
-        .filter((p) => p && typeof p === 'object' && p.title && p.url)
+        .filter((p) => p && typeof p === 'object' && p.title)
         .map((p) => ({
           title: String(p.title),
-          url: String(p.url),
+          ...(p.fileSize ? { fileSize: String(p.fileSize) } : {}),
           ...(p.chapterTitle ? { chapterTitle: String(p.chapterTitle) } : {}),
         }))
     : undefined;
@@ -1130,7 +1129,7 @@ export async function fetchPublicCatalogSnapshot() {
                   { fieldPath: 'publicProfileId' },
                 ],
               },
-              from: [{ collectionId: 'sub_admins' }],
+              from: [{ collectionId: 'sub_admin_profiles' }],
               where: {
                 fieldFilter: {
                   field: { fieldPath: 'status' },

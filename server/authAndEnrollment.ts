@@ -2,7 +2,7 @@ import type { Request, Response, NextFunction } from 'express';
 import type { Firestore } from 'firebase-admin/firestore';
 import type { Auth } from 'firebase-admin/auth';
 import { verifyFirebaseIdTokenViaRest } from './firestoreRest.ts';
-import { verifySignedAdminToken } from './liveCrypto.ts';
+import { verifySignedAdminToken, verifySignedSubAdminToken } from './liveCrypto.ts';
 import { readPrivateSubAdminsCache } from './localStore.ts';
 
 const ADMIN_EMAILS = new Set([
@@ -92,12 +92,37 @@ export function createRateLimiter(options: { windowMs: number; maxRequests: numb
   };
 }
 
-function getBearerToken(req: Request): string {
+export function getBearerToken(req: Request): string {
   const authHeader = req.headers.authorization || '';
   if (authHeader.startsWith('Bearer ')) {
     return authHeader.slice(7).trim();
   }
   return '';
+}
+
+export async function verifyCallerFirebaseUser(
+  req: Request,
+  adminAuth: Auth | null
+): Promise<{ uid: string; email?: string; name?: string; emailVerified?: boolean; isAnonymous?: boolean } | null> {
+  const idToken = getBearerToken(req);
+  if (!idToken) return null;
+  try {
+    const decoded = adminAuth
+      ? await adminAuth.verifyIdToken(idToken)
+      : await verifyFirebaseIdTokenViaRest(idToken);
+    if (!decoded?.uid) return null;
+    const signInProvider = String((decoded as any)?.firebase?.sign_in_provider || '').toLowerCase();
+    const emailVerified = (decoded as any)?.emailVerified === true || (decoded as any)?.email_verified === true;
+    return {
+      uid: decoded.uid,
+      email: decoded.email || undefined,
+      name: decoded.name || undefined,
+      emailVerified,
+      isAnonymous: signInProvider === 'anonymous',
+    };
+  } catch {
+    return null;
+  }
 }
 
 function parseActivationCodesHeader(req: Request): string[] {
@@ -137,37 +162,29 @@ export async function verifyAdminIdentity(
   adminAuth: Auth | null
 ): Promise<VerifiedAdminContext | null> {
   // 1. Check Firebase Auth ID token if supplied
-  const idToken = getBearerToken(req);
-  if (idToken) {
-    try {
-      const decoded = adminAuth
-        ? await adminAuth.verifyIdToken(idToken)
-        : await verifyFirebaseIdTokenViaRest(idToken);
-      const isEmailVerified = (decoded as any)?.emailVerified === true || (decoded as any)?.email_verified === true;
-      if (decoded?.email && isEmailVerified && isEmailMainAdmin(decoded.email)) {
+  const callerUser = await verifyCallerFirebaseUser(req, adminAuth);
+  if (callerUser) {
+    if (callerUser.email && callerUser.emailVerified && isEmailMainAdmin(callerUser.email)) {
+      return {
+        isAdmin: true,
+        role: 'main_admin',
+        uid: callerUser.uid,
+        name: callerUser.name || 'Main Admin',
+        email: callerUser.email,
+      };
+    }
+    if (callerUser.uid && !callerUser.isAnonymous) {
+      // Check /admins/{uid} collection only for non-anonymous authenticated accounts
+      const adminDoc = await db.collection('admins').doc(callerUser.uid).get().catch(() => null);
+      if (adminDoc?.exists) {
         return {
           isAdmin: true,
           role: 'main_admin',
-          uid: decoded.uid,
-          name: decoded.name || 'Main Admin',
-          email: decoded.email,
+          uid: callerUser.uid,
+          name: callerUser.name || 'Main Admin',
+          email: callerUser.email,
         };
       }
-      if (decoded?.uid) {
-        // Also check /admins/{uid} collection if present
-        const adminDoc = await db.collection('admins').doc(decoded.uid).get().catch(() => null);
-        if (adminDoc?.exists) {
-          return {
-            isAdmin: true,
-            role: 'main_admin',
-            uid: decoded.uid,
-            name: decoded.name || 'Main Admin',
-            email: decoded.email,
-          };
-        }
-      }
-    } catch {
-      // Fall through to session/sub-admin verification
     }
   }
 
@@ -211,9 +228,58 @@ export async function verifyAdminIdentity(
     }
   }
 
-  // 3. Check Course-Scoped Sub-Admin session against Firestore sub_admins/{code} or local private cache
+  // 3. Check signed Course-Scoped Sub-Admin token (x-subadmin-token)
+  const subAdminToken = String(req.headers['x-subadmin-token'] || '').trim();
+  if (subAdminToken) {
+    const verifiedSub = verifySignedSubAdminToken(subAdminToken, deviceId);
+    if (verifiedSub) {
+      let subData: Record<string, any> | null = null;
+      try {
+        const subSnap = await db.collection('sub_admins').doc(verifiedSub.code).get();
+        if (subSnap.exists) {
+          subData = subSnap.data() as Record<string, any>;
+        }
+      } catch {
+        // Fall through to private server cache
+      }
+      if (!subData) {
+        const cached = readPrivateSubAdminsCache().find((s) => s.code === verifiedSub.code);
+        if (cached) subData = cached;
+      }
+
+      if (subData && subData.status === 'disabled') {
+        return null;
+      }
+      if (subData?.activeDeviceId && deviceId && subData.activeDeviceId !== deviceId) {
+        return null;
+      }
+
+      const courseIds: string[] = [];
+      const sourceCourseIds = Array.isArray(subData?.courseIds) ? subData.courseIds : verifiedSub.courseIds;
+      sourceCourseIds.forEach((cid: unknown) => {
+        const s = String(cid || '').trim();
+        if (s && !courseIds.includes(s)) courseIds.push(s);
+      });
+      if (subData?.courseId) {
+        const s = String(subData.courseId).trim();
+        if (s && !courseIds.includes(s)) courseIds.push(s);
+      }
+
+      return {
+        isAdmin: true,
+        role: 'sub_admin',
+        uid: verifiedSub.code,
+        name: String(subData?.name || verifiedSub.name || 'Sub-Admin'),
+        subAdminCode: verifiedSub.code,
+        assignedCourseId: courseIds[0] || subData?.courseId,
+        assignedCourseIds: courseIds,
+      };
+    }
+  }
+
+  // 4. Legacy/test fallback: x-subadmin-code verified against active Firestore/cache record with strict non-empty activeDeviceId match
   const subAdminCode = String(req.headers['x-subadmin-code'] || '').trim().toUpperCase();
-  if (subAdminCode) {
+  if (subAdminCode && deviceId) {
     let subData: Record<string, any> | null = null;
     try {
       const subSnap = await db.collection('sub_admins').doc(subAdminCode).get();
@@ -234,7 +300,8 @@ export async function verifyAdminIdentity(
     if (
       subData &&
       subData.status === 'active' &&
-      (!subData.activeDeviceId || (deviceId && subData.activeDeviceId === deviceId))
+      Boolean(subData.activeDeviceId) &&
+      subData.activeDeviceId === deviceId
     ) {
       const courseIds: string[] = [];
       if (Array.isArray(subData.courseIds)) {

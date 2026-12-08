@@ -375,15 +375,6 @@ export async function getPublicSubAdminsCached(forceRefresh = false): Promise<Su
         .filter((item): item is SubAdminPublicProfile => item !== null);
 
       if (list.length === 0) {
-        const legacySnap = await getDocs(
-          query(collection(db, 'sub_admins'), where('status', '==', 'active'))
-        );
-        list = legacySnap.docs
-          .map(mapPublicSubAdminProfile)
-          .filter((item): item is SubAdminPublicProfile => item !== null);
-      }
-
-      if (list.length === 0) {
         const localSubs = readLocalFallbackPublicSubAdmins();
         if (localSubs.length > 0) {
           list = localSubs;
