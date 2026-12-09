@@ -107,9 +107,11 @@ export function buildPublicInstructors(
     const expandedIds = new Set(rawIds.flatMap(expandCourseIdAliases));
     const rawTitles = new Set(getSubAdminCourseTitles(sub, courses).map(normTitle).filter(Boolean));
 
-    const assignedCourses = courses.filter(
-      (c) => expandedIds.has(c.id) || (rawTitles.size > 0 && rawTitles.has(normTitle(c.title)))
-    );
+    const idMatchedCourses = courses.filter((c) => expandedIds.has(c.id));
+    const assignedCourses =
+      idMatchedCourses.length > 0 || rawIds.length > 0
+        ? idMatchedCourses
+        : courses.filter((c) => rawTitles.size > 0 && rawTitles.has(normTitle(c.title)));
     const resolvedIds = Array.from(
       new Set(courses.length > 0 ? assignedCourses.map((c) => c.id) : rawIds)
     );
@@ -260,10 +262,10 @@ export function findCourseInstructor(
   return null;
 }
 
-export function resolveCourseInstructor(
+export function resolveExplicitCourseInstructor(
   course: Course,
   instructors: PublicInstructorProfile[]
-): PublicInstructorProfile {
+): PublicInstructorProfile | null {
   const matched = findCourseInstructor(course, instructors);
   if (matched) return matched;
   if (course.instructorName && course.instructorName.trim()) {
@@ -281,5 +283,25 @@ export function resolveCourseInstructor(
       isFounder: false,
     };
   }
-  return instructors[0] || CORE_INSTRUCTORS[0];
+  return null;
+}
+
+export function resolveCourseInstructor(
+  course: Course,
+  instructors: PublicInstructorProfile[]
+): PublicInstructorProfile {
+  const explicit = resolveExplicitCourseInstructor(course, instructors);
+  if (explicit) return explicit;
+  return {
+    slug: 'hamro-lms',
+    name: 'Hamro LMS',
+    role: 'Course Instructor Team',
+    headline: `Instructor for ${course.title}`,
+    bio: `Verified instructors at Hamro LMS Nepal teach ${course.title} with structured modules and practical support.`,
+    expertise: course.learn?.slice(0, 4) || ['Digital Skills'],
+    avatarUrl: '/institute-logo.png',
+    languages: course.language ? [course.language] : ['English'],
+    courseIds: [course.id],
+    isFounder: false,
+  };
 }

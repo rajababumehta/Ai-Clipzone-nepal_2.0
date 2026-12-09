@@ -3404,7 +3404,7 @@ function findServerCourseInstructor(course, instructors) {
   if (byCourseId) return byCourseId;
   return null;
 }
-function resolveServerCourseInstructor(course, instructors) {
+function resolveServerExplicitCourseInstructor(course, instructors) {
   const matched = findServerCourseInstructor(course, instructors);
   if (matched) return matched;
   if (course.instructorName && String(course.instructorName).trim()) {
@@ -3422,8 +3422,23 @@ function resolveServerCourseInstructor(course, instructors) {
       isFounder: false
     };
   }
-  const safeList = Array.isArray(instructors) && instructors.length > 0 ? instructors : CORE_INSTRUCTORS;
-  return safeList[0] || CORE_INSTRUCTORS[0];
+  return null;
+}
+function resolveServerCourseInstructor(course, instructors) {
+  const explicit = resolveServerExplicitCourseInstructor(course, instructors);
+  if (explicit) return explicit;
+  return {
+    slug: "hamro-lms",
+    name: "Hamro LMS",
+    role: "Course Instructor Team",
+    headline: `Instructor for ${course.title}`,
+    bio: `Verified instructors at Hamro LMS teach ${course.title}.`,
+    avatarUrl: "/institute-logo.png",
+    languages: ["English"],
+    courseIds: [course.id],
+    expertise: Array.isArray(course.learn) ? course.learn.slice(0, 4) : ["Online Education"],
+    isFounder: false
+  };
 }
 function mergePublicInstructors(courses, subAdmins) {
   const bySlug = /* @__PURE__ */ new Map();
@@ -3468,9 +3483,8 @@ function mergePublicInstructors(courses, subAdmins) {
         ...sub.courseTitle ? [sub.courseTitle] : []
       ].map(normServerTitle).filter(Boolean)
     );
-    const assignedCourses = courses.filter(
-      (c) => expandedIds.has(c.id) || rawTitles.size > 0 && rawTitles.has(normServerTitle(c.title))
-    );
+    const idMatchedCourses = courses.filter((c) => expandedIds.has(c.id));
+    const assignedCourses = idMatchedCourses.length > 0 || rawIds.length > 0 ? idMatchedCourses : courses.filter((c) => rawTitles.size > 0 && rawTitles.has(normServerTitle(c.title)));
     const resolvedIds = Array.from(
       new Set(courses.length > 0 ? assignedCourses.map((c) => c.id) : rawIds)
     );
@@ -3768,12 +3782,35 @@ function readLocalSnapshotSafe() {
   }
   return null;
 }
+function readPrivateSubAdminsPublicFallbackSafe() {
+  const candidates = [
+    path3.join(process.cwd(), "data", "private-subadmins.json"),
+    "/tmp/hamrolms-private-subadmins.json"
+  ];
+  for (const filePath of candidates) {
+    try {
+      if (!fs3.existsSync(filePath)) continue;
+      const raw = fs3.readFileSync(filePath, "utf-8");
+      if (!raw.trim()) continue;
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return parsed.map(sanitizePublicSubAdminRecord).filter(Boolean);
+      }
+    } catch {
+    }
+  }
+  return [];
+}
 function sanitizePublicSubAdminRecord(item) {
   if (!item || item.status !== "active" || !item.name) return null;
-  const safeId = String(item.publicProfileId || item.id || slugifyText(item.name));
+  const rawId = String(item.id || "").trim();
+  const safeId = String(
+    item.publicProfileId || (rawId.startsWith("subprof_") ? rawId : item.code ? deriveServerSubAdminProfileId(item.code) : rawId) || slugifyText(item.name)
+  );
   const rawAvatar = item.avatarUrl ? String(item.avatarUrl) : void 0;
   return {
     id: safeId,
+    publicProfileId: safeId,
     name: String(item.name).trim(),
     courseId: String(item.courseId || ""),
     courseTitle: String(item.courseTitle || ""),
@@ -3962,7 +3999,9 @@ async function fetchPublicCatalogSnapshot() {
                   { fieldPath: "courseTitles" },
                   { fieldPath: "avatarUrl" },
                   { fieldPath: "status" },
-                  { fieldPath: "publicProfileId" }
+                  { fieldPath: "publicProfileId" },
+                  { fieldPath: "updatedAt" },
+                  { fieldPath: "createdAt" }
                 ]
               },
               from: [{ collectionId: "sub_admin_profiles" }],
@@ -4073,9 +4112,9 @@ async function fetchPublicCatalogSnapshot() {
             if (!row?.document?.fields) continue;
             const d = fromFirestoreDoc2(row.document);
             if (d.status !== "active" || !d.name) continue;
-            const rawDocId = String(row.document.name?.split("/").pop() || "");
+            const rawDocId = String(row.document.name?.split("/").pop() || "").trim();
             const safePublicId = String(
-              d.publicProfileId || deriveServerSubAdminProfileId(rawDocId) || slugifyText(d.name)
+              d.publicProfileId || (rawDocId.startsWith("subprof_") ? rawDocId : deriveServerSubAdminProfileId(rawDocId)) || slugifyText(d.name)
             );
             const subRecord = {
               id: safePublicId,
@@ -4086,12 +4125,23 @@ async function fetchPublicCatalogSnapshot() {
               courseIds: Array.isArray(d.courseIds) ? d.courseIds.map(String).filter(Boolean) : [],
               courseTitles: Array.isArray(d.courseTitles) ? d.courseTitles.map(String).filter(Boolean) : [],
               avatarUrl: d.avatarUrl ? String(d.avatarUrl) : void 0,
-              status: "active"
+              status: "active",
+              createdAt: typeof d.createdAt === "number" ? d.createdAt : 0,
+              updatedAt: typeof d.updatedAt === "number" ? d.updatedAt : 0
             };
             registerSubAdminMediaAssets(nextMediaReg, subRecord);
             liveSubs.push(sanitizePublicSubAdminRecord(subRecord));
           }
-          subAdmins = liveSubs.filter(Boolean);
+          const filteredLiveSubs = liveSubs.filter(Boolean).sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0));
+          if (filteredLiveSubs.length > 0) {
+            subAdmins = filteredLiveSubs;
+          } else if (subAdmins.length === 0) {
+            const privSubs = readPrivateSubAdminsPublicFallbackSafe();
+            if (privSubs.length > 0) {
+              for (const ps of privSubs) registerSubAdminMediaAssets(nextMediaReg, ps);
+              subAdmins = privSubs;
+            }
+          }
         }
       }
       liveFetched = coursesFetched && subAdminsFetched;
@@ -4425,8 +4475,13 @@ function toSanitizedPublicSubAdmin(item) {
   if (!item || item.status !== "active" || !item.name) return null;
   const courseIds = Array.isArray(item.courseIds) ? item.courseIds.map(String).filter(Boolean) : item.courseId ? [String(item.courseId)] : [];
   const courseTitles = Array.isArray(item.courseTitles) ? item.courseTitles.map(String).filter(Boolean) : item.courseTitle ? [String(item.courseTitle)] : [];
+  const rawId = String(item.id || "").trim();
+  const safeId = String(
+    item.publicProfileId || (rawId.startsWith("subprof_") ? rawId : deriveServerSubAdminProfileId2(item.code || rawId || item.name)) || rawId
+  );
   return {
-    id: String(item.publicProfileId || item.id || deriveServerSubAdminProfileId2(item.code || item.name) || ""),
+    id: safeId,
+    publicProfileId: safeId,
     name: String(item.name).trim(),
     courseId: String(item.courseId || courseIds[0] || ""),
     courseTitle: String(item.courseTitle || courseTitles[0] || ""),
@@ -5411,6 +5466,33 @@ function mountSharedApiMiddlewareAndRoutes(app2) {
       return res.status(500).json({ error: "Unable to list activation keys." });
     }
   });
+  app2.post("/api/admin/sub-admins/list", authLimiter, async (req, res) => {
+    try {
+      const db = getServerFirestoreForReq(req);
+      const adminDb = getAdminDb();
+      const adminCtx = await verifyAdminIdentity(req, db, getAdminAuth());
+      if (!adminCtx || adminCtx.role !== "main_admin") {
+        return res.status(403).json({ error: "Forbidden: Main Admin access required." });
+      }
+      const queryDb = adminDb || db;
+      const snap = await queryDb.collection("sub_admins").get().catch(() => null);
+      let subAdmins = [];
+      if (snap && Array.isArray(snap.docs)) {
+        subAdmins = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      } else if (snap && typeof snap.forEach === "function") {
+        snap.forEach((d) => subAdmins.push({ id: d.id, ...d.data() }));
+      }
+      if (subAdmins.length === 0) {
+        const cached = readPrivateSubAdminsCache();
+        if (cached.length > 0) subAdmins = cached;
+      }
+      subAdmins.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+      res.setHeader("Cache-Control", "no-store");
+      return res.json({ ok: true, subAdmins });
+    } catch {
+      return res.status(500).json({ error: "Unable to list Sub-Admins." });
+    }
+  });
   app2.post("/api/admin/mutate", authLimiter, async (req, res) => {
     try {
       const db = getServerFirestoreForReq(req);
@@ -5556,6 +5638,9 @@ function mountSharedApiMiddlewareAndRoutes(app2) {
           courseId: String(data.courseId || ""),
           encryptedZoomLink: String(data.encryptedZoomLink)
         });
+      }
+      if (["courses", "sub_admin_profiles", "system", "live_sessions"].includes(colName)) {
+        invalidateCatalogCache();
       }
       return res.json({ ok: true });
     } catch (err) {

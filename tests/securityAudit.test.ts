@@ -5,6 +5,12 @@ import path from 'node:path';
 import http from 'node:http';
 import vercelHandler from '../server/vercelApp.ts';
 import { createSignedAdminToken, createSignedSubAdminToken, sanitizeHttpUrl } from '../server/liveCrypto.ts';
+import {
+  buildPublicInstructors,
+  resolveCourseInstructor,
+  resolveExplicitCourseInstructor,
+} from '../src/data/instructors.ts';
+import { deriveSubAdminProfileId, subAdminHasCourse, toPublicSubAdmins } from '../src/utils/subAdminCourses.ts';
 
 let server: http.Server;
 let baseUrl = '';
@@ -256,4 +262,72 @@ test('/api/live-encrypt requires admin/sub-admin auth and blocks SSRF URLs', asy
   assert.equal(validRes.status, 200);
   const validJson = (await validRes.json()) as any;
   assert.ok(String(validJson.encryptedZoomLink || '').startsWith('enc_v1:'));
+});
+
+test('Instructor resolution prioritizes assigned Sub-Admin, prevents cross-course title hijack, and never misattributes unmatched courses to Rajababu Mehta', () => {
+  const courses: any[] = [
+    {
+      id: 'course-physics-12',
+      title: 'NEB Class 12 Course',
+      price: 'Rs. 499',
+      amount: 499,
+      instructorName: 'Stale Name',
+      instructorSlug: 'stale-name',
+      learn: ['Physics'],
+      image: '/institute-logo.png',
+      videos: [],
+      pdfs: [],
+    },
+    {
+      id: 'course-social-12',
+      title: 'NEB Class 12 Course',
+      price: 'Rs. 499',
+      amount: 499,
+      learn: ['Social'],
+      image: '/institute-logo.png',
+      videos: [],
+      pdfs: [],
+    },
+    {
+      id: 'course-unassigned',
+      title: 'Unassigned Workshop',
+      price: 'Rs. 299',
+      amount: 299,
+      learn: ['Design'],
+      image: '/institute-logo.png',
+      videos: [],
+      pdfs: [],
+    },
+  ];
+
+  const profId = deriveSubAdminProfileId('SUB-PHY1');
+  const publicSubs = toPublicSubAdmins([
+    {
+      id: profId,
+      publicProfileId: profId,
+      name: 'Upahar Rijal',
+      courseId: 'course-physics-12',
+      courseIds: ['course-physics-12'],
+      courseTitle: 'NEB Class 12 Course',
+      courseTitles: ['NEB Class 12 Course'],
+      status: 'active',
+    },
+  ]);
+
+  assert.equal(publicSubs[0].id, profId);
+  assert.equal(subAdminHasCourse(publicSubs[0], 'course-physics-12', 'NEB Class 12 Course'), true);
+  assert.equal(subAdminHasCourse(publicSubs[0], 'course-social-12', 'NEB Class 12 Course'), false);
+
+  const instructors = buildPublicInstructors(courses, publicSubs);
+  const resolvedPhysics = resolveExplicitCourseInstructor(courses[0], instructors);
+  assert.equal(resolvedPhysics?.name, 'Upahar Rijal');
+
+  // Duplicate course title on a different courseId must NOT hijack instructor, and unmatched course must NOT show Rajababu Mehta
+  const resolvedSocial = resolveExplicitCourseInstructor(courses[1], instructors);
+  assert.equal(resolvedSocial, null);
+
+  const resolvedUnassignedExplicit = resolveExplicitCourseInstructor(courses[2], instructors);
+  assert.equal(resolvedUnassignedExplicit, null);
+  const resolvedUnassignedSchema = resolveCourseInstructor(courses[2], instructors);
+  assert.equal(resolvedUnassignedSchema.name, 'Hamro LMS');
 });

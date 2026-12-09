@@ -326,6 +326,8 @@ async function fetchRestActiveSubAdminsSafe(
               { fieldPath: 'avatarUrl' },
               { fieldPath: 'status' },
               { fieldPath: 'publicProfileId' },
+              { fieldPath: 'updatedAt' },
+              { fieldPath: 'createdAt' },
             ],
           },
           from: [{ collectionId: 'sub_admin_profiles' }],
@@ -351,8 +353,11 @@ async function fetchRestActiveSubAdminsSafe(
       if (!row?.document?.fields) continue;
       const d = decodeFirestoreDocItem(row.document);
       if (d.status !== 'active' || !d.name) continue;
+      const rawDocId = String(d.id || '').trim();
       const safeId = String(
-        d.publicProfileId || deriveClientSubAdminProfileId(d.id) || String(d.name).trim()
+        d.publicProfileId ||
+          (rawDocId.startsWith('subprof_') ? rawDocId : deriveClientSubAdminProfileId(rawDocId)) ||
+          String(d.name).trim()
       );
       // Public-safe fields only (never expose secret `code` or `activeDeviceId` from public bootstrap)
       subs.push({
@@ -365,8 +370,11 @@ async function fetchRestActiveSubAdminsSafe(
         courseTitles: Array.isArray(d.courseTitles) ? d.courseTitles.map(String).filter(Boolean) : [],
         avatarUrl: d.avatarUrl ? String(d.avatarUrl) : undefined,
         status: 'active',
+        createdAt: typeof d.createdAt === 'number' ? d.createdAt : 0,
+        updatedAt: typeof d.updatedAt === 'number' ? d.updatedAt : 0,
       });
     }
+    subs.sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0));
     return subs;
   } catch {
     return null;

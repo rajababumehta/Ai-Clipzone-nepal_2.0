@@ -50,7 +50,17 @@ export function subAdminHasCourse(
 ): boolean {
   if (!sub) return false;
   const ids = getSubAdminCourseIds(sub);
-  if (courseId && ids.includes(courseId)) return true;
+  if (courseId) {
+    const expanded = new Set<string>([courseId]);
+    if (courseId === 'al-master-class-course-by-al-clipzone') {
+      expanded.add('Ai master class course by Ai clipzone');
+    } else if (courseId === 'Ai master class course by Ai clipzone') {
+      expanded.add('al-master-class-course-by-al-clipzone');
+    }
+    if (ids.some((id) => expanded.has(id))) return true;
+    // When explicit courseIds are assigned and none matched courseId, do not let a duplicate title hijack another course
+    if (ids.length > 0) return false;
+  }
 
   if (courseTitle) {
     const norm = (val: string) => val.replace(/\s+/g, ' ').trim().toLowerCase();

@@ -88,7 +88,7 @@ import {
 } from './firebase';
 import { VerifiedBadge } from './components/VerifiedBadge';
 import type { SaveLiveSessionInput } from './components/LiveSessionsPanel';
-import { BUILTIN_SUB_ADMIN_INSTRUCTORS, buildPublicInstructors, findCourseInstructor, resolveCourseInstructor } from './data/instructors';
+import { BUILTIN_SUB_ADMIN_INSTRUCTORS, buildPublicInstructors, findCourseInstructor, resolveCourseInstructor, resolveExplicitCourseInstructor } from './data/instructors';
 import { getLocaleDict } from './utils/i18n';
 import { AppView, parsePathnameToRoute, buildLocalizedPath, getCourseSlug, findCourseBySlug, slugifyText } from './utils/seoRouting';
 import { generateDynamicPageMetadata, injectDynamicPageMetadata } from './utils/seoMeta';
@@ -265,8 +265,17 @@ function toPublicSubAdmins(list: any[]): SubAdminAccount[] {
   const out: SubAdminAccount[] = [];
   for (const item of list) {
     if (!item || item.status !== 'active' || !item.name) continue;
+    const rawId = String(item.id || '').trim();
+    const publicProfileId = item.publicProfileId
+      ? String(item.publicProfileId)
+      : rawId.startsWith('subprof_')
+      ? rawId
+      : item.code
+      ? deriveSubAdminProfileId(String(item.code))
+      : rawId;
     out.push({
-      id: String(item.id || ''),
+      id: publicProfileId || rawId,
+      publicProfileId: publicProfileId || undefined,
       code: '',
       name: String(item.name),
       courseId: String(item.courseId || ''),
@@ -275,7 +284,8 @@ function toPublicSubAdmins(list: any[]): SubAdminAccount[] {
       courseTitles: Array.isArray(item.courseTitles) ? item.courseTitles.map(String).filter(Boolean) : [],
       avatarUrl: item.avatarUrl ? String(item.avatarUrl) : undefined,
       status: 'active',
-      createdAt: 0,
+      createdAt: typeof item.createdAt === 'number' ? item.createdAt : 0,
+      updatedAt: typeof item.updatedAt === 'number' ? item.updatedAt : 0,
     });
   }
   return out;
@@ -3315,17 +3325,75 @@ export default function App() {
       });
     }
 
+    const backfillPublicProfilesFromSubAdmins = async (list: SubAdminAccount[]) => {
+      if (!list || list.length === 0 || isFirestoreQuotaCooldownActive()) return;
+      try {
+        let existingById = new Map<string, any>();
+        if (canListenDirect) {
+          const existingSnap = await getDocs(collection(db, 'sub_admin_profiles')).catch(() => null);
+          if (existingSnap) {
+            existingSnap.forEach((d) => existingById.set(d.id, d.data()));
+          }
+        }
+        const now = Date.now();
+        for (const sub of list) {
+          if (!sub?.code || !sub?.name) continue;
+          const profileId = sub.publicProfileId || deriveSubAdminProfileId(sub.code);
+          if (!profileId) continue;
+          const courseIds = getSubAdminCourseIds(sub);
+          const courseTitles = getSubAdminCourseTitles(sub);
+          const payload = cleanUndefined({
+            id: profileId,
+            publicProfileId: profileId,
+            name: sub.name.trim(),
+            courseId: String(sub.courseId || courseIds[0] || ''),
+            courseTitle: String(sub.courseTitle || courseTitles[0] || ''),
+            courseIds,
+            courseTitles,
+            ...(sub.avatarUrl ? { avatarUrl: sub.avatarUrl } : {}),
+            status: sub.status === 'disabled' ? 'disabled' : 'active',
+            createdAt: typeof sub.createdAt === 'number' ? sub.createdAt : now,
+            updatedAt: typeof sub.updatedAt === 'number' ? sub.updatedAt : now,
+          });
+          const cur = existingById.get(profileId);
+          const needsWrite =
+            !cur ||
+            cur.publicProfileId !== profileId ||
+            cur.name !== payload.name ||
+            cur.status !== payload.status ||
+            cur.courseId !== payload.courseId ||
+            JSON.stringify(cur.courseIds || []) !== JSON.stringify(payload.courseIds || []) ||
+            JSON.stringify(cur.courseTitles || []) !== JSON.stringify(payload.courseTitles || []) ||
+            (payload.avatarUrl || '') !== (cur.avatarUrl || '');
+          if (!needsWrite) continue;
+
+          if (canListenDirect) {
+            await setDoc(doc(db, 'sub_admin_profiles', profileId), payload, { merge: true }).catch(() => {
+              void serverAdminMutate('set', 'sub_admin_profiles', profileId, payload, true).catch(() => {});
+            });
+          } else {
+            await serverAdminMutate('set', 'sub_admin_profiles', profileId, payload, true).catch(() => {});
+          }
+        }
+      } catch {}
+    };
+
     let unsubSubAdmins: (() => void) | null = null;
     if (mainAdminActive) {
       if (canListenDirect) {
+        let didInitialBackfill = false;
         unsubSubAdmins = onSnapshot(collection(db, 'sub_admins'), (snapshot) => {
           if (snapshot.metadata?.fromCache && (typeof navigator === 'undefined' || navigator.onLine)) return;
           const list: SubAdminAccount[] = [];
           snapshot.forEach((docSnap) => {
             list.push({ id: docSnap.id, ...(docSnap.data() as Omit<SubAdminAccount, 'id'>) });
           });
-          list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-          syncSubAdminStateAndCaches(list, false);
+          list.sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0));
+          syncSubAdminStateAndCaches(list, !didInitialBackfill);
+          if (!didInitialBackfill && list.length > 0) {
+            didInitialBackfill = true;
+            void backfillPublicProfilesFromSubAdmins(list);
+          }
         }, (err: any) => {
           if (err?.code === 'permission-denied') {
             setIsSubAdminsResolved(true);
@@ -3337,7 +3405,26 @@ export default function App() {
           }
         });
       } else {
-        setIsSubAdminsResolved(true);
+        void (async () => {
+          try {
+            const headers = await buildAdminRequestHeaders();
+            const res = await fetch('/api/admin/sub-admins/list', { method: 'POST', headers });
+            if (res.ok) {
+              const json = await res.json().catch(() => null);
+              if (Array.isArray(json?.subAdmins)) {
+                const list = (json.subAdmins as SubAdminAccount[]).sort(
+                  (a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0)
+                );
+                syncSubAdminStateAndCaches(list, true);
+                if (list.length > 0) {
+                  void backfillPublicProfilesFromSubAdmins(list);
+                }
+                return;
+              }
+            }
+          } catch {}
+          setIsSubAdminsResolved(true);
+        })();
       }
     } else if (subAdminSession?.code) {
       const myDeviceId = getOrCreateDeviceId();
@@ -4125,7 +4212,9 @@ export default function App() {
       baseCourses: Course[],
       affectedCourseIds?: string[]
     ) => {
-      const activeSubs = nextSubAdmins.filter((s) => s.status === 'active' && s.name?.trim());
+      const activeSubs = nextSubAdmins
+        .filter((s) => s.status === 'active' && s.name?.trim())
+        .sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0));
       const now = Date.now();
       let changed = false;
       const changedCourses: Course[] = [];
@@ -4284,6 +4373,7 @@ export default function App() {
     if (!isFirestoreQuotaCooldownActive()) {
       const profilePayload = {
         id: profileId,
+        publicProfileId: profileId,
         name: cleanName,
         courseId: primaryCourse.id,
         courseTitle: primaryCourse.title,
@@ -4393,6 +4483,7 @@ export default function App() {
     if (!isFirestoreQuotaCooldownActive()) {
       const profilePayload = {
         id: profileId,
+        publicProfileId: profileId,
         name: subAdmin.name,
         courseId: subAdmin.courseId || '',
         courseTitle: subAdmin.courseTitle || '',
@@ -4455,6 +4546,7 @@ export default function App() {
       const profileId = subAdmin.publicProfileId || deriveSubAdminProfileId(subAdmin.code);
       const profilePayload = {
         id: profileId,
+        publicProfileId: profileId,
         name: subAdmin.name,
         courseId: subAdmin.courseId || '',
         courseTitle: subAdmin.courseTitle || '',
@@ -4556,12 +4648,14 @@ export default function App() {
         if (profileId) {
           setDoc(doc(db, 'sub_admin_profiles', profileId), {
             id: profileId,
+            publicProfileId: profileId,
             name: subAdmin.name,
             ...updateFields,
             status: subAdmin.status || 'active',
           }, { merge: true }).catch(() => {
             void serverAdminMutate('set', 'sub_admin_profiles', profileId, {
               id: profileId,
+              publicProfileId: profileId,
               name: subAdmin.name,
               ...updateFields,
               status: subAdmin.status || 'active',
@@ -4577,6 +4671,7 @@ export default function App() {
             if (profileId) {
               await serverAdminMutate('set', 'sub_admin_profiles', profileId, {
                 id: profileId,
+                publicProfileId: profileId,
                 name: subAdmin.name,
                 ...updateFields,
                 status: subAdmin.status || 'active',
@@ -4596,6 +4691,14 @@ export default function App() {
       'success'
     );
   };
+
+  // Keep Main Admin courses' instructorName/instructorSlug synchronized once both subAdminList & courses finish loading
+  useEffect(() => {
+    const mainAdminActive = Boolean(isAdminActivated || isFirebaseUserAdmin(currentUser?.email));
+    if (!mainAdminActive || subAdminList.length === 0 || courses.length === 0) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+    syncCourseInstructorsForSubAdminUpdate(subAdminList, courses);
+  }, [isAdminActivated, currentUser?.email, subAdminList, courses, syncCourseInstructorsForSubAdminUpdate]);
 
   const handleDeleteSubAdmin = async (code: string) => {
     if (!isMainAdmin) {
@@ -7122,7 +7225,82 @@ export default function App() {
       }
     }
 
-    // Bind Sub-Admin (= Course Instructor) right after course is saved
+    // Bind Sub-Admin (= Course Instructor) right after course is saved, and detach any previous Sub-Admin if reassigned
+    const targetOwnerCode = wantsNewSubAdmin
+      ? newSubCodePrepared
+      : assignedExistingSubAdmin
+      ? assignedExistingSubAdmin.code
+      : '';
+    if (isMainAdmin && targetOwnerCode) {
+      const previousOwners = subAdminList.filter(
+        (s) => s.code !== targetOwnerCode && getSubAdminCourseIds(s).includes(finalId)
+      );
+      if (previousOwners.length > 0) {
+        const nowDetach = Date.now();
+        const detachedCodes = new Set(previousOwners.map((p) => p.code));
+        const nextSubListAfterDetach = subAdminList.map((s) => {
+          if (!detachedCodes.has(s.code)) return s;
+          const remainingIds = getSubAdminCourseIds(s).filter((cid) => cid !== finalId);
+          const remainingTitles = remainingIds
+            .map((cid) => updatedCoursesList.find((c) => c.id === cid)?.title || '')
+            .filter(Boolean);
+          return {
+            ...s,
+            courseId: remainingIds[0] || '',
+            courseTitle: remainingTitles[0] || '',
+            courseIds: remainingIds,
+            courseTitles: remainingTitles,
+            updatedAt: nowDetach,
+          };
+        });
+        syncSubAdminStateAndCaches(nextSubListAfterDetach, true);
+        if (!isFirestoreQuotaCooldownActive()) {
+          for (const prevOwner of previousOwners) {
+            const updatedPrev = nextSubListAfterDetach.find((s) => s.code === prevOwner.code);
+            if (!updatedPrev) continue;
+            const prevFields = {
+              courseId: updatedPrev.courseId || '',
+              courseTitle: updatedPrev.courseTitle || '',
+              courseIds: updatedPrev.courseIds || [],
+              courseTitles: updatedPrev.courseTitles || [],
+              updatedAt: nowDetach,
+            };
+            const prevProfId = updatedPrev.publicProfileId || deriveSubAdminProfileId(updatedPrev.code);
+            updateDoc(doc(db, 'sub_admins', updatedPrev.code), prevFields).catch(() => {
+              void serverAdminMutate('update', 'sub_admins', updatedPrev.code, prevFields, true).catch(() => {});
+            });
+            if (prevProfId) {
+              setDoc(
+                doc(db, 'sub_admin_profiles', prevProfId),
+                {
+                  id: prevProfId,
+                  publicProfileId: prevProfId,
+                  name: updatedPrev.name,
+                  ...prevFields,
+                  status: updatedPrev.status || 'active',
+                },
+                { merge: true }
+              ).catch(() => {
+                void serverAdminMutate(
+                  'set',
+                  'sub_admin_profiles',
+                  prevProfId,
+                  {
+                    id: prevProfId,
+                    publicProfileId: prevProfId,
+                    name: updatedPrev.name,
+                    ...prevFields,
+                    status: updatedPrev.status || 'active',
+                  },
+                  true
+                ).catch(() => {});
+              });
+            }
+          }
+        }
+      }
+    }
+
     let createdOrAssignedSubLabel = '';
     if (isMainAdmin && wantsNewSubAdmin && newSubNameClean) {
       const createdSub = await handleCreateSubAdmin(
@@ -8185,7 +8363,7 @@ export default function App() {
               );
             }
             const matchedInstructor = findCourseInstructor(targetCourse, publicInstructors);
-            const instructor = matchedInstructor || (isSubAdminsResolved ? resolveCourseInstructor(targetCourse, publicInstructors) : null);
+            const instructor = matchedInstructor || (isSubAdminsResolved ? resolveExplicitCourseInstructor(targetCourse, publicInstructors) : null);
             return (
               <Suspense fallback={<div className="min-h-[40vh]" />}>
                 <CourseDetailView
@@ -9741,7 +9919,7 @@ export default function App() {
                         </h2>
                         {(() => {
                           const matchedInst = findCourseInstructor(course, publicInstructors);
-                          const courseInst = matchedInst || (isSubAdminsResolved ? resolveCourseInstructor(course, publicInstructors) : null);
+                          const courseInst = matchedInst || (isSubAdminsResolved ? resolveExplicitCourseInstructor(course, publicInstructors) : null);
                           if (!courseInst) {
                             if (!isSubAdminsResolved) {
                               return <div className="mt-2 h-5 w-40 bg-zinc-900 rounded animate-pulse" aria-hidden="true" />;
@@ -10494,7 +10672,7 @@ export default function App() {
                 </h3>
                 {(() => {
                   const matchedModalInst = findCourseInstructor(selectedCourse, publicInstructors);
-                  const modalInst = matchedModalInst || (isSubAdminsResolved ? resolveCourseInstructor(selectedCourse, publicInstructors) : null);
+                  const modalInst = matchedModalInst || (isSubAdminsResolved ? resolveExplicitCourseInstructor(selectedCourse, publicInstructors) : null);
                   if (!modalInst) return null;
                   return (
                     <div className="mt-2 flex items-center gap-2 text-xs text-zinc-400 text-left">

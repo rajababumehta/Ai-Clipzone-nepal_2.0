@@ -463,7 +463,7 @@ function findServerCourseInstructor(course, instructors) {
   return null;
 }
 
-function resolveServerCourseInstructor(course, instructors) {
+function resolveServerExplicitCourseInstructor(course, instructors) {
   const matched = findServerCourseInstructor(course, instructors);
   if (matched) return matched;
   if (course.instructorName && String(course.instructorName).trim()) {
@@ -481,8 +481,24 @@ function resolveServerCourseInstructor(course, instructors) {
       isFounder: false,
     };
   }
-  const safeList = Array.isArray(instructors) && instructors.length > 0 ? instructors : CORE_INSTRUCTORS;
-  return safeList[0] || CORE_INSTRUCTORS[0];
+  return null;
+}
+
+function resolveServerCourseInstructor(course, instructors) {
+  const explicit = resolveServerExplicitCourseInstructor(course, instructors);
+  if (explicit) return explicit;
+  return {
+    slug: 'hamro-lms',
+    name: 'Hamro LMS',
+    role: 'Course Instructor Team',
+    headline: `Instructor for ${course.title}`,
+    bio: `Verified instructors at Hamro LMS teach ${course.title}.`,
+    avatarUrl: '/institute-logo.png',
+    languages: ['English'],
+    courseIds: [course.id],
+    expertise: Array.isArray(course.learn) ? course.learn.slice(0, 4) : ['Online Education'],
+    isFounder: false,
+  };
 }
 
 function mergePublicInstructors(courses, subAdmins) {
@@ -534,9 +550,11 @@ function mergePublicInstructors(courses, subAdmins) {
         .map(normServerTitle)
         .filter(Boolean)
     );
-    const assignedCourses = courses.filter(
-      (c) => expandedIds.has(c.id) || (rawTitles.size > 0 && rawTitles.has(normServerTitle(c.title)))
-    );
+    const idMatchedCourses = courses.filter((c) => expandedIds.has(c.id));
+    const assignedCourses =
+      idMatchedCourses.length > 0 || rawIds.length > 0
+        ? idMatchedCourses
+        : courses.filter((c) => rawTitles.size > 0 && rawTitles.has(normServerTitle(c.title)));
     const resolvedIds = Array.from(
       new Set(courses.length > 0 ? assignedCourses.map((c) => c.id) : rawIds)
     );
@@ -891,12 +909,43 @@ function readLocalSnapshotSafe() {
   return null;
 }
 
+function readPrivateSubAdminsPublicFallbackSafe() {
+  const candidates = [
+    path.join(process.cwd(), 'data', 'private-subadmins.json'),
+    '/tmp/hamrolms-private-subadmins.json',
+  ];
+  for (const filePath of candidates) {
+    try {
+      if (!fs.existsSync(filePath)) continue;
+      const raw = fs.readFileSync(filePath, 'utf-8');
+      if (!raw.trim()) continue;
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return parsed.map(sanitizePublicSubAdminRecord).filter(Boolean);
+      }
+    } catch {
+      // ignore invalid file
+    }
+  }
+  return [];
+}
+
 function sanitizePublicSubAdminRecord(item) {
   if (!item || item.status !== 'active' || !item.name) return null;
-  const safeId = String(item.publicProfileId || item.id || slugifyText(item.name));
+  const rawId = String(item.id || '').trim();
+  const safeId = String(
+    item.publicProfileId ||
+      (rawId.startsWith('subprof_')
+        ? rawId
+        : item.code
+        ? deriveServerSubAdminProfileId(item.code)
+        : rawId) ||
+      slugifyText(item.name)
+  );
   const rawAvatar = item.avatarUrl ? String(item.avatarUrl) : undefined;
   return {
     id: safeId,
+    publicProfileId: safeId,
     name: String(item.name).trim(),
     courseId: String(item.courseId || ''),
     courseTitle: String(item.courseTitle || ''),
@@ -1127,6 +1176,8 @@ export async function fetchPublicCatalogSnapshot() {
                   { fieldPath: 'avatarUrl' },
                   { fieldPath: 'status' },
                   { fieldPath: 'publicProfileId' },
+                  { fieldPath: 'updatedAt' },
+                  { fieldPath: 'createdAt' },
                 ],
               },
               from: [{ collectionId: 'sub_admin_profiles' }],
@@ -1272,9 +1323,13 @@ export async function fetchPublicCatalogSnapshot() {
             if (!row?.document?.fields) continue;
             const d = fromFirestoreDoc(row.document);
             if (d.status !== 'active' || !d.name) continue;
-            const rawDocId = String(row.document.name?.split('/').pop() || '');
+            const rawDocId = String(row.document.name?.split('/').pop() || '').trim();
             const safePublicId = String(
-              d.publicProfileId || deriveServerSubAdminProfileId(rawDocId) || slugifyText(d.name)
+              d.publicProfileId ||
+                (rawDocId.startsWith('subprof_')
+                  ? rawDocId
+                  : deriveServerSubAdminProfileId(rawDocId)) ||
+                slugifyText(d.name)
             );
             const subRecord = {
               id: safePublicId,
@@ -1286,11 +1341,25 @@ export async function fetchPublicCatalogSnapshot() {
               courseTitles: Array.isArray(d.courseTitles) ? d.courseTitles.map(String).filter(Boolean) : [],
               avatarUrl: d.avatarUrl ? String(d.avatarUrl) : undefined,
               status: 'active',
+              createdAt: typeof d.createdAt === 'number' ? d.createdAt : 0,
+              updatedAt: typeof d.updatedAt === 'number' ? d.updatedAt : 0,
             };
             registerSubAdminMediaAssets(nextMediaReg, subRecord);
             liveSubs.push(sanitizePublicSubAdminRecord(subRecord));
           }
-          subAdmins = liveSubs.filter(Boolean);
+          const filteredLiveSubs = liveSubs
+            .filter(Boolean)
+            .sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0));
+          if (filteredLiveSubs.length > 0) {
+            subAdmins = filteredLiveSubs;
+          } else if (subAdmins.length === 0) {
+            // Public fallback strictly strips secret fields when sub_admin_profiles has not yet been backfilled
+            const privSubs = readPrivateSubAdminsPublicFallbackSafe();
+            if (privSubs.length > 0) {
+              for (const ps of privSubs) registerSubAdminMediaAssets(nextMediaReg, ps);
+              subAdmins = privSubs;
+            }
+          }
         }
       }
       liveFetched = coursesFetched && subAdminsFetched;
@@ -2093,7 +2162,7 @@ export async function injectRouteSeoMeta(html, pathname, origin = DEFAULT_PUBLIC
       const cImg = resolveBrowserImgSrc(c.image, `/api/media/course/${encodeURIComponent(c.id)}`);
       const matchedCourseInst = findServerCourseInstructor(c, instructors);
       const resolvedCourseInst =
-        matchedCourseInst || (subAdminsResolved ? resolveServerCourseInstructor(c, instructors) : null);
+        matchedCourseInst || (subAdminsResolved ? resolveServerExplicitCourseInstructor(c, instructors) : null);
       const instName = resolvedCourseInst?.name || c.instructorName || '';
       const instAvatarRaw = resolvedCourseInst?.avatarUrl || '/institute-logo-512.webp';
       const instAvatar = resolveBrowserImgSrc(
@@ -2178,7 +2247,7 @@ export async function injectRouteSeoMeta(html, pathname, origin = DEFAULT_PUBLIC
     if (targetCourse) {
       const matchedTargetInst = findServerCourseInstructor(targetCourse, instructors);
       const resolvedTargetInst =
-        matchedTargetInst || (subAdminsResolved ? resolveServerCourseInstructor(targetCourse, instructors) : null);
+        matchedTargetInst || (subAdminsResolved ? resolveServerExplicitCourseInstructor(targetCourse, instructors) : null);
       const displayTargetInstName = resolvedTargetInst?.name || targetCourse.instructorName;
       const priceText = targetCourse.isFree || targetCourse.amount === 0 ? 'FREE' : targetCourse.price || 'Available';
       const learnItems = Array.isArray(targetCourse.learn)

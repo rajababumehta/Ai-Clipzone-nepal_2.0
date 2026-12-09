@@ -102,8 +102,17 @@ function toSanitizedPublicSubAdmin(item: any) {
     : item.courseTitle
     ? [String(item.courseTitle)]
     : [];
+  const rawId = String(item.id || '').trim();
+  const safeId = String(
+    item.publicProfileId ||
+      (rawId.startsWith('subprof_')
+        ? rawId
+        : deriveServerSubAdminProfileId(item.code || rawId || item.name)) ||
+      rawId
+  );
   return {
-    id: String(item.publicProfileId || item.id || deriveServerSubAdminProfileId(item.code || item.name) || ''),
+    id: safeId,
+    publicProfileId: safeId,
     name: String(item.name).trim(),
     courseId: String(item.courseId || courseIds[0] || ''),
     courseTitle: String(item.courseTitle || courseTitles[0] || ''),
@@ -1312,6 +1321,35 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
     }
   });
 
+  // Main-Admin-only server endpoint to list sub_admins (supports secret-code admin login without Google)
+  app.post('/api/admin/sub-admins/list', authLimiter, async (req, res) => {
+    try {
+      const db = getServerFirestoreForReq(req);
+      const adminDb = getAdminDb();
+      const adminCtx = await verifyAdminIdentity(req, db as any, getAdminAuth());
+      if (!adminCtx || adminCtx.role !== 'main_admin') {
+        return res.status(403).json({ error: 'Forbidden: Main Admin access required.' });
+      }
+      const queryDb = (adminDb || db) as any;
+      const snap = await queryDb.collection('sub_admins').get().catch(() => null);
+      let subAdmins: any[] = [];
+      if (snap && Array.isArray(snap.docs)) {
+        subAdmins = snap.docs.map((d: any) => ({ id: d.id, ...d.data() }));
+      } else if (snap && typeof snap.forEach === 'function') {
+        snap.forEach((d: any) => subAdmins.push({ id: d.id, ...d.data() }));
+      }
+      if (subAdmins.length === 0) {
+        const cached = readPrivateSubAdminsCache();
+        if (cached.length > 0) subAdmins = cached;
+      }
+      subAdmins.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+      res.setHeader('Cache-Control', 'no-store');
+      return res.json({ ok: true, subAdmins });
+    } catch {
+      return res.status(500).json({ error: 'Unable to list Sub-Admins.' });
+    }
+  });
+
   app.post('/api/admin/mutate', authLimiter, async (req, res) => {
     try {
       const db = getServerFirestoreForReq(req);
@@ -1467,6 +1505,9 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
           courseId: String(data.courseId || ''),
           encryptedZoomLink: String(data.encryptedZoomLink),
         });
+      }
+      if (['courses', 'sub_admin_profiles', 'system', 'live_sessions'].includes(colName)) {
+        invalidateCatalogCache();
       }
 
       return res.json({ ok: true });
