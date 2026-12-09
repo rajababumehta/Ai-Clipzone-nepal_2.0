@@ -3256,7 +3256,7 @@ var CORE_INSTRUCTORS = [
       "Visual Storytelling & Explainers",
       "Digital Product Architecture"
     ],
-    avatarUrl: "/institute-logo.png",
+    avatarUrl: "/institute-logo-512.webp",
     location: "Birgunj, Nepal",
     languages: ["English"],
     courseIds: [
@@ -3415,7 +3415,7 @@ function resolveServerExplicitCourseInstructor(course, instructors) {
       role: "Course Instructor",
       headline: `Instructor for ${course.title}`,
       bio: `${cleanName} teaches ${course.title} on Hamro LMS.`,
-      avatarUrl: "/institute-logo.png",
+      avatarUrl: "/institute-logo-512.webp",
       languages: ["English"],
       courseIds: [course.id],
       expertise: Array.isArray(course.learn) ? course.learn.slice(0, 4) : ["Online Education"],
@@ -3433,7 +3433,7 @@ function resolveServerCourseInstructor(course, instructors) {
     role: "Course Instructor Team",
     headline: `Instructor for ${course.title}`,
     bio: `Verified instructors at Hamro LMS teach ${course.title}.`,
-    avatarUrl: "/institute-logo.png",
+    avatarUrl: "/institute-logo-512.webp",
     languages: ["English"],
     courseIds: [course.id],
     expertise: Array.isArray(course.learn) ? course.learn.slice(0, 4) : ["Online Education"],
@@ -3534,7 +3534,7 @@ function mergePublicInstructors(courses, subAdmins) {
       role: "Course Instructor & Mentor",
       headline: assignedCourses.length > 1 ? `Course Instructor for ${assignedCourses.length} Courses on Hamro LMS Nepal` : primaryCourse ? `Course Instructor for ${primaryCourse.title}` : sub.courseTitle ? `Course Instructor for ${sub.courseTitle}` : "Verified Course Instructor on Hamro LMS Nepal",
       bio: assignedCourses.length > 1 ? `${cleanName} is the Course Instructor for ${assignedCourses.length} courses on Hamro LMS Nepal, supporting students with practical feedback, project reviews, and course guidance.` : primaryCourse ? `${cleanName} is the Course Instructor for ${primaryCourse.title} on Hamro LMS Nepal, supporting students with practical feedback, project reviews, and course guidance.` : `${cleanName} teaches practical lessons and mentors students on Hamro LMS Nepal.`,
-      avatarUrl: sub.avatarUrl || "/institute-logo.png",
+      avatarUrl: sub.avatarUrl || "/institute-logo-512.webp",
       languages: ["English"],
       courseIds,
       expertise: combinedLearn.length > 0 ? combinedLearn : ["Online Education", "Digital Skills"],
@@ -3556,7 +3556,7 @@ function mergePublicInstructors(courses, subAdmins) {
           role: "Course Instructor",
           headline: `Instructor for ${c.title}`,
           bio: `${String(c.instructorName).trim()} teaches ${c.title} on Hamro LMS.`,
-          avatarUrl: "/institute-logo.png",
+          avatarUrl: "/institute-logo-512.webp",
           languages: c.language && !/nepali|hindi/i.test(c.language) ? [c.language] : ["English"],
           courseIds: [c.id],
           expertise: Array.isArray(c.learn) ? c.learn.slice(0, 4) : ["Online Education"],
@@ -3727,11 +3727,9 @@ async function resolvePublicMediaAsset(kind, key = "") {
   };
   let found = lookup(cachedMediaRegistry);
   if (found) return found;
-  await fetchPublicCatalogSnapshot().catch(() => null);
-  found = lookup(cachedMediaRegistry);
-  if (found) return found;
-  const localSnap = readLocalSnapshotSafe();
-  if (localSnap && typeof localSnap === "object") {
+  const lookupLocalSnap = () => {
+    const localSnap = readLocalSnapshotSafe();
+    if (!localSnap || typeof localSnap !== "object") return "";
     const fallbackReg = createEmptyMediaRegistry();
     registerSiteSettingsMediaAssets(fallbackReg, localSnap.siteSettings);
     for (const c of Array.isArray(localSnap.courses) ? localSnap.courses : []) {
@@ -3740,7 +3738,107 @@ async function resolvePublicMediaAsset(kind, key = "") {
     for (const s of Array.isArray(localSnap.subAdmins) ? localSnap.subAdmins : []) {
       registerSubAdminMediaAssets(fallbackReg, s);
     }
-    found = lookup(fallbackReg);
+    return lookup(fallbackReg);
+  };
+  let directCourseDocFound = false;
+  if (Date.now() >= quotaBlockedUntil) {
+    const baseUrl = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/${FIREBASE_DATABASE_ID}/documents`;
+    try {
+      if (kind === "logo" || kind === "site-cert") {
+        const siteJson = await fetchJsonWithTimeout(`${baseUrl}/system/site_settings`, {}, 4500);
+        if (siteJson?.fields) {
+          registerSiteSettingsMediaAssets(cachedMediaRegistry, fromFirestoreDoc2(siteJson));
+          found = lookup(cachedMediaRegistry);
+          if (found) return found;
+        }
+      } else if ((kind === "course" || kind === "course-qr") && candidateKeys.length > 0) {
+        const courseDocCandidates = Array.from(
+          new Set(candidateKeys.flatMap((k) => [k, ...expandServerCourseIdAliases(k)]))
+        ).slice(0, 4);
+        for (const cid of courseDocCandidates) {
+          const docJson = await fetchJsonWithTimeout(`${baseUrl}/courses/${encodeURIComponent(cid)}`, {}, 4500);
+          if (docJson?.fields) {
+            directCourseDocFound = true;
+            const parsedDoc = fromFirestoreDoc2(docJson);
+            const resolvedDocId = String(docJson?.name?.split("/").pop() || parsedDoc.id || cid);
+            registerCourseMediaAssets(cachedMediaRegistry, parsedDoc, resolvedDocId);
+            found = lookup(cachedMediaRegistry);
+            if (found) return found;
+            break;
+          }
+        }
+      } else if (kind === "subadmin" && candidateKeys.length > 0) {
+        for (const k of candidateKeys) {
+          if (k.startsWith("subprof_")) {
+            const profJson = await fetchJsonWithTimeout(`${baseUrl}/sub_admin_profiles/${encodeURIComponent(k)}`, {}, 4500);
+            if (profJson?.fields) {
+              const parsedProf = fromFirestoreDoc2(profJson);
+              registerSubAdminMediaAssets(cachedMediaRegistry, {
+                ...parsedProf,
+                id: k,
+                publicProfileId: parsedProf.publicProfileId || k
+              });
+              found = lookup(cachedMediaRegistry);
+              if (found) return found;
+            }
+          }
+        }
+        const subProfilesJson = await fetchJsonWithTimeout(`${baseUrl}:runQuery`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            structuredQuery: {
+              select: {
+                fields: [
+                  { fieldPath: "name" },
+                  { fieldPath: "publicProfileId" },
+                  { fieldPath: "avatarUrl" },
+                  { fieldPath: "status" }
+                ]
+              },
+              from: [{ collectionId: "sub_admin_profiles" }],
+              where: {
+                fieldFilter: {
+                  field: { fieldPath: "status" },
+                  op: "EQUAL",
+                  value: { stringValue: "active" }
+                }
+              }
+            }
+          })
+        }, 5e3);
+        if (Array.isArray(subProfilesJson)) {
+          for (const row of subProfilesJson) {
+            if (!row?.document?.fields) continue;
+            const d = fromFirestoreDoc2(row.document);
+            if (d.status !== "active" || !d.name) continue;
+            const rawDocId = String(row.document.name?.split("/").pop() || "").trim();
+            const safePublicId = String(
+              d.publicProfileId || (rawDocId.startsWith("subprof_") ? rawDocId : deriveServerSubAdminProfileId(rawDocId)) || slugifyText(d.name)
+            );
+            registerSubAdminMediaAssets(cachedMediaRegistry, {
+              ...d,
+              id: safePublicId,
+              publicProfileId: safePublicId
+            });
+          }
+          found = lookup(cachedMediaRegistry);
+          if (found) return found;
+        }
+        for (const ps of readPrivateSubAdminsPublicFallbackSafe()) {
+          registerSubAdminMediaAssets(cachedMediaRegistry, ps);
+        }
+        found = lookup(cachedMediaRegistry);
+        if (found) return found;
+      }
+    } catch {
+    }
+  }
+  found = lookupLocalSnap();
+  if (found) return found;
+  if (kind === "course" && !directCourseDocFound || kind === "course-qr" && !directCourseDocFound) {
+    await fetchPublicCatalogSnapshot().catch(() => null);
+    found = lookup(cachedMediaRegistry);
     if (found) return found;
   }
   return "";
@@ -3872,7 +3970,7 @@ function normalizeServerCourseRecord(c, idx = 0) {
     ...compactVideos ? { videos: compactVideos } : {},
     ...compactPdfs ? { pdfs: compactPdfs } : {},
     ...compactPaymentConfig ? { paymentConfig: compactPaymentConfig } : {},
-    image: c?.image ? compactMediaField(String(c.image), `/api/media/course/${encodeURIComponent(courseId)}`) : "/institute-logo.png",
+    image: c?.image ? compactMediaField(String(c.image), `/api/media/course/${encodeURIComponent(courseId)}`) : "/institute-logo-512.webp",
     updatedAt: c?.updatedAt || void 0
   };
 }
@@ -4382,7 +4480,7 @@ async function generateLlmsDocument(origin = DEFAULT_PUBLIC_ORIGIN, isFull = fal
     return buildLlmsTxtFromCatalog(origin, SEED_COURSES, CORE_INSTRUCTORS, isFull);
   }
 }
-function resolveAbsImg(img, origin, fallbackPath = "/institute-logo.png") {
+function resolveAbsImg(img, origin, fallbackPath = "/institute-logo-512.webp") {
   const cleanOrigin = String(origin || DEFAULT_PUBLIC_ORIGIN).replace(/\/+$/, "");
   const raw = String(img || "").trim();
   if (!raw || /^data:/i.test(raw)) return `${cleanOrigin}${fallbackPath}`;
@@ -4758,12 +4856,12 @@ function mountSharedApiMiddlewareAndRoutes(app2) {
       }
       const buffer = Buffer.from(dataMatch[2].replace(/\s+/g, ""), "base64");
       res.setHeader("Content-Type", contentType);
-      res.setHeader("Cache-Control", "public, max-age=300, s-maxage=600, stale-while-revalidate=3600");
+      res.setHeader("Cache-Control", "public, max-age=300, s-maxage=3600, stale-while-revalidate=86400");
       res.setHeader("X-Content-Type-Options", "nosniff");
       return res.status(200).send(buffer);
     }
     if (/^https?:\/\//i.test(clean) || clean.startsWith("/") && !clean.startsWith("//")) {
-      res.setHeader("Cache-Control", "public, max-age=120");
+      res.setHeader("Cache-Control", "public, max-age=300, s-maxage=3600, stale-while-revalidate=86400");
       return res.redirect(302, clean);
     }
     return res.redirect(302, fallbackPath);
@@ -4797,9 +4895,9 @@ function mountSharedApiMiddlewareAndRoutes(app2) {
     try {
       const courseId = safeDecodeParam(req.params.courseId);
       const raw = await resolvePublicMediaAsset("course", courseId);
-      return sendMediaAssetOrFallback(res, raw, "/institute-logo.png");
+      return sendMediaAssetOrFallback(res, raw, "/institute-logo-512.webp");
     } catch {
-      return res.redirect(302, "/institute-logo.png");
+      return res.redirect(302, "/institute-logo-512.webp");
     }
   });
   app2.get("/api/media/course-qr/:courseId", async (req, res) => {
@@ -4809,7 +4907,7 @@ function mountSharedApiMiddlewareAndRoutes(app2) {
       if (!raw) {
         return res.status(404).end();
       }
-      return sendMediaAssetOrFallback(res, raw, "/institute-logo.png");
+      return sendMediaAssetOrFallback(res, raw, "/institute-logo-512.webp");
     } catch {
       return res.status(404).end();
     }

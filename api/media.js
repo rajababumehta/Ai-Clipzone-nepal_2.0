@@ -50,7 +50,7 @@ function parseMediaTarget(req) {
   };
 }
 
-function sendRedirect(res, location, cacheHeader = 'public, max-age=120') {
+function sendRedirect(res, location, cacheHeader = 'public, max-age=300, s-maxage=3600, stale-while-revalidate=86400') {
   res.statusCode = 302;
   res.setHeader('Location', location);
   res.setHeader('Cache-Control', cacheHeader);
@@ -60,10 +60,8 @@ function sendRedirect(res, location, cacheHeader = 'public, max-age=120') {
 export default async function handler(req, res) {
   const { kind, id } = parseMediaTarget(req);
   const fallbackPath =
-    kind === 'subadmin'
+    kind === 'subadmin' || kind === 'course'
       ? '/institute-logo-512.webp'
-      : kind === 'course'
-      ? '/institute-logo.png'
       : kind === 'course-qr'
       ? ''
       : '/logo.webp';
@@ -97,14 +95,14 @@ export default async function handler(req, res) {
       res.statusCode = 200;
       res.setHeader('Content-Type', contentType);
       res.setHeader('Content-Length', String(buffer.length));
-      res.setHeader('Cache-Control', 'public, max-age=300, s-maxage=600, stale-while-revalidate=86400');
+      res.setHeader('Cache-Control', 'public, max-age=300, s-maxage=3600, stale-while-revalidate=86400');
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.end(buffer);
       return;
     }
 
     if (/^https?:\/\//i.test(clean) || (clean.startsWith('/') && !clean.startsWith('//'))) {
-      return sendRedirect(res, clean, 'public, max-age=300, s-maxage=600');
+      return sendRedirect(res, clean, 'public, max-age=300, s-maxage=3600, stale-while-revalidate=86400');
     }
 
     if (!fallbackPath) {

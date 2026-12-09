@@ -653,21 +653,20 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
         setStudentMessages(loadedMsgs);
 
         const activeSubKey = activeStudentTarget ? getSubProfileKey(activeStudentTarget.subAdmin) : '';
-        const currentUnread = activeSubKey ? (studentConvMetaMap[activeSubKey]?.unreadUserCount || 0) : 0;
+        const activeConvMeta = activeSubKey ? studentConvMetaMap[activeSubKey] : undefined;
+        const currentUnread = activeConvMeta?.unreadUserCount || 0;
 
-        if (seenRefs.length > 0 || currentUnread > 0) {
+        if (seenRefs.length > 0 || (activeConvMeta && currentUnread > 0)) {
           const batch = writeBatch(db);
           const nowSeen = Date.now();
           seenRefs.slice(0, 400).forEach((ref) => {
             batch.update(ref, { isSeen: true, status: 'seen', seenAt: nowSeen });
           });
-          batch.set(
-            doc(db, 'support_conversations', studentConvId),
-            { unreadUserCount: 0 },
-            { merge: true }
-          );
+          if (activeConvMeta || currentUnread > 0) {
+            batch.update(doc(db, 'support_conversations', studentConvId), { unreadUserCount: 0 });
+          }
           batch.commit().catch(() => {});
-          if (activeSubKey) {
+          if (activeSubKey && activeConvMeta) {
             setStudentConvMetaMap((prev) =>
               prev[activeSubKey]
                 ? { ...prev, [activeSubKey]: { ...prev[activeSubKey], unreadUserCount: 0 } }

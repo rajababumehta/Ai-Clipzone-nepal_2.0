@@ -16,7 +16,7 @@ export const CORE_INSTRUCTORS: PublicInstructorProfile[] = [
       'Visual Storytelling & Explainers',
       'Digital Product Architecture',
     ],
-    avatarUrl: '/institute-logo.png',
+    avatarUrl: '/institute-logo-512.webp',
     location: 'Birgunj, Nepal',
     languages: ['English'],
     courseIds: [
@@ -157,7 +157,7 @@ export function buildPublicInstructors(
           existing.courseIds.push(cid);
         }
       });
-      if (sub.avatarUrl && (!existing.avatarUrl || existing.avatarUrl === '/institute-logo.png')) {
+      if (sub.avatarUrl && (!existing.avatarUrl || existing.avatarUrl === '/institute-logo.png' || existing.avatarUrl === '/institute-logo-512.webp')) {
         existing.avatarUrl = sub.avatarUrl;
       }
       return;
@@ -192,7 +192,7 @@ export function buildPublicInstructors(
           ? `${cleanName} is the Course Instructor for ${primaryCourse.title} on Hamro LMS Nepal, supporting students with practical feedback, project reviews, and course guidance.`
           : `${cleanName} teaches and mentors learners on Hamro LMS Nepal with practical feedback, project reviews, and course guidance.`,
       expertise: combinedLearn.length > 0 ? combinedLearn : ['Digital Skills', 'Mentorship'],
-      avatarUrl: sub.avatarUrl || '/institute-logo.png',
+      avatarUrl: sub.avatarUrl || '/institute-logo-512.webp',
       languages: primaryCourse?.language ? [primaryCourse.language] : ['English'],
       courseIds,
       isFounder: false,
@@ -216,7 +216,7 @@ export function buildPublicInstructors(
           headline: `Instructor for ${c.title}`,
           bio: `${c.instructorName.trim()} leads ${c.title} on Hamro LMS Nepal with structured lessons and practical assignments.`,
           expertise: c.learn?.slice(0, 4) || ['Online Education'],
-          avatarUrl: '/institute-logo.png',
+          avatarUrl: '/institute-logo-512.webp',
           languages: c.language ? [c.language] : ['English'],
           courseIds: [c.id],
           isFounder: false,
@@ -277,7 +277,7 @@ export function resolveExplicitCourseInstructor(
       headline: `Instructor for ${course.title}`,
       bio: `${cleanName} teaches ${course.title} on Hamro LMS Nepal.`,
       expertise: course.learn?.slice(0, 4) || ['Digital Skills'],
-      avatarUrl: '/institute-logo.png',
+      avatarUrl: '/institute-logo-512.webp',
       languages: course.language ? [course.language] : ['English'],
       courseIds: [course.id],
       isFounder: false,
@@ -299,7 +299,7 @@ export function resolveCourseInstructor(
     headline: `Instructor for ${course.title}`,
     bio: `Verified instructors at Hamro LMS Nepal teach ${course.title} with structured modules and practical support.`,
     expertise: course.learn?.slice(0, 4) || ['Digital Skills'],
-    avatarUrl: '/institute-logo.png',
+    avatarUrl: '/institute-logo-512.webp',
     languages: course.language ? [course.language] : ['English'],
     courseIds: [course.id],
     isFounder: false,

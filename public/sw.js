@@ -1,9 +1,10 @@
 // HamroLms - High-Speed PWA Service Worker
-const CACHE_NAME = 'hamrolms-pwa-v44';
+const CACHE_NAME = 'hamrolms-pwa-v45';
 const STATIC_ASSETS = [
   '/manifest.json',
-  '/logo.png',
-  '/institute-logo.png',
+  '/logo.webp',
+  '/institute-logo.webp',
+  '/institute-logo-512.webp',
   '/pwa-icon.svg',
   '/pwa-48x48.png',
   '/pwa-72x72.png',
@@ -60,7 +61,8 @@ self.addEventListener('fetch', (event) => {
   if (!url.protocol.startsWith('http')) return;
   if (url.origin !== location.origin) return;
   if (url.hostname === 'localhost' || url.hostname === '127.0.0.1' || url.hostname.startsWith('ais-dev-')) return;
-  if (url.pathname.startsWith('/api/')) return;
+  const isPublicMediaApi = url.pathname.startsWith('/api/media/');
+  if (url.pathname.startsWith('/api/') && !isPublicMediaApi) return;
   if (
     url.pathname.startsWith('/@') ||
     url.pathname.startsWith('/src/') ||
@@ -71,6 +73,35 @@ self.addEventListener('fetch', (event) => {
     return;
   }
   if (url.pathname.endsWith('sw.js') || url.pathname.endsWith('firebase-messaging-sw.js')) return;
+
+  if (isPublicMediaApi) {
+    event.respondWith(
+      caches.open(CACHE_NAME).then(async (cache) => {
+        const cachedResponse = await cache.match(event.request);
+        const fetchAndCache = fetch(event.request)
+          .then((networkResponse) => {
+            const contentType = (networkResponse.headers.get('content-type') || '').toLowerCase();
+            if (
+              networkResponse &&
+              networkResponse.status === 200 &&
+              !networkResponse.redirected &&
+              contentType.startsWith('image/')
+            ) {
+              cache.put(event.request, networkResponse.clone());
+            }
+            return networkResponse;
+          })
+          .catch(() => cachedResponse || Response.error());
+
+        if (cachedResponse) {
+          event.waitUntil(fetchAndCache.catch(() => {}));
+          return cachedResponse;
+        }
+        return fetchAndCache;
+      })
+    );
+    return;
+  }
 
   // A. HTML Page Navigation requests (Network-First so new builds never get stuck on old HTML)
   const isNavigation =

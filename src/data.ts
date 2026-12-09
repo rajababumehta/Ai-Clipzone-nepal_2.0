@@ -12,19 +12,20 @@ export const DEFAULT_PAYMENT_CONFIG: PaymentQrConfig = {
 };
 
 export const cleanLegacyLogoUrl = (url?: string): string => {
-  if (!url || typeof url !== 'string') return '/logo.png';
+  if (!url || typeof url !== 'string') return '/logo.webp';
   const trimmed = url.trim();
   if (
     !trimmed ||
     trimmed === 'null' ||
     trimmed === 'undefined' ||
+    trimmed === '/logo.png' ||
     trimmed.includes('blogger.googleusercontent.com') ||
     trimmed.includes('IMG_20260817') ||
     trimmed.includes('AVvXsE') ||
     trimmed.includes('12844.png') ||
     trimmed.includes('30142.png')
   ) {
-    return '/logo.png';
+    return '/logo.webp';
   }
   return trimmed;
 };
@@ -44,7 +45,7 @@ export const DEFAULT_SITE_SETTINGS: SiteSettingsConfig = {
   siteTitle: "Hamro LMS – Online Courses & Learning Platform in Nepal",
   siteTagline: "Nepal's Online Learning Platform & Multi-Instructor LMS",
   instituteName: "Hamro LMS",
-  instituteLogoUrl: "/logo.png",
+  instituteLogoUrl: "/logo.webp",
   noticeBannerText: "🎉 New AI Tools & YouTube Blueprint Masterclasses Live! 50% Early Bird Discount.",
   showNoticeBanner: false,
   supportEmail: "support.hamrolms@gmail.com",

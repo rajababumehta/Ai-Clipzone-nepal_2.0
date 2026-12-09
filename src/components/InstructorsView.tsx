@@ -62,10 +62,18 @@ export const InstructorsView: React.FC<InstructorsViewProps> = ({
         <header className="bg-zinc-950 border border-zinc-800 rounded-3xl p-6 sm:p-8 shadow-2xl space-y-6">
           <div className="flex flex-col sm:flex-row sm:items-center gap-5">
             <img
-              src={selectedInstructor.avatarUrl || '/institute-logo.png'}
+              src={selectedInstructor.avatarUrl || '/institute-logo-512.webp'}
               alt={`${selectedInstructor.name} – ${selectedInstructor.role}`}
               loading="eager"
               decoding="async"
+              referrerPolicy="no-referrer"
+              onError={(e) => {
+                const img = e.currentTarget as HTMLImageElement;
+                if (!img.dataset.fbApplied) {
+                  img.dataset.fbApplied = '1';
+                  img.src = '/institute-logo-512.webp';
+                }
+              }}
               className="w-20 h-20 sm:w-24 sm:h-24 rounded-3xl object-cover border border-zinc-800 bg-black shrink-0"
             />
             <div className="space-y-1.5">
@@ -148,11 +156,18 @@ export const InstructorsView: React.FC<InstructorsViewProps> = ({
                   >
                     <div className="aspect-video bg-black overflow-hidden">
                       <img
-                        src={course.image || '/institute-logo.png'}
+                        src={course.image || '/institute-logo-512.webp'}
                         alt={`${course.title} taught by ${selectedInstructor.name}`}
                         loading="lazy"
                         decoding="async"
                         referrerPolicy="no-referrer"
+                        onError={(e) => {
+                          const img = e.currentTarget as HTMLImageElement;
+                          if (!img.dataset.fbApplied) {
+                            img.dataset.fbApplied = '1';
+                            img.src = '/institute-logo-512.webp';
+                          }
+                        }}
                         className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                       />
                     </div>
@@ -233,10 +248,18 @@ export const InstructorsView: React.FC<InstructorsViewProps> = ({
             <div className="space-y-4">
               <div className="flex items-center gap-4">
                 <img
-                  src={inst.avatarUrl || '/institute-logo.png'}
+                  src={inst.avatarUrl || '/institute-logo-512.webp'}
                   alt={`${inst.name} – Instructor on Hamro LMS Nepal`}
                   loading="lazy"
                   decoding="async"
+                  referrerPolicy="no-referrer"
+                  onError={(e) => {
+                    const img = e.currentTarget as HTMLImageElement;
+                    if (!img.dataset.fbApplied) {
+                      img.dataset.fbApplied = '1';
+                      img.src = '/institute-logo-512.webp';
+                    }
+                  }}
                   className="w-16 h-16 rounded-2xl object-cover border border-zinc-800 bg-black shrink-0"
                 />
                 <div className="min-w-0">

@@ -458,12 +458,12 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
       }
       const buffer = Buffer.from(dataMatch[2].replace(/\s+/g, ''), 'base64');
       res.setHeader('Content-Type', contentType);
-      res.setHeader('Cache-Control', 'public, max-age=300, s-maxage=600, stale-while-revalidate=3600');
+      res.setHeader('Cache-Control', 'public, max-age=300, s-maxage=3600, stale-while-revalidate=86400');
       res.setHeader('X-Content-Type-Options', 'nosniff');
       return res.status(200).send(buffer);
     }
     if (/^https?:\/\//i.test(clean) || (clean.startsWith('/') && !clean.startsWith('//'))) {
-      res.setHeader('Cache-Control', 'public, max-age=120');
+      res.setHeader('Cache-Control', 'public, max-age=300, s-maxage=3600, stale-while-revalidate=86400');
       return res.redirect(302, clean);
     }
     return res.redirect(302, fallbackPath);
@@ -501,9 +501,9 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
     try {
       const courseId = safeDecodeParam(req.params.courseId);
       const raw = await resolvePublicMediaAsset('course', courseId);
-      return sendMediaAssetOrFallback(res, raw, '/institute-logo.png');
+      return sendMediaAssetOrFallback(res, raw, '/institute-logo-512.webp');
     } catch {
-      return res.redirect(302, '/institute-logo.png');
+      return res.redirect(302, '/institute-logo-512.webp');
     }
   });
 
@@ -514,7 +514,7 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
       if (!raw) {
         return res.status(404).end();
       }
-      return sendMediaAssetOrFallback(res, raw, '/institute-logo.png');
+      return sendMediaAssetOrFallback(res, raw, '/institute-logo-512.webp');
     } catch {
       return res.status(404).end();
     }

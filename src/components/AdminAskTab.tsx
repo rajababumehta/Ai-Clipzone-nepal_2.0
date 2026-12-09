@@ -901,6 +901,7 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
         <img
           src={src || officialLogoUrl}
           alt={conv.userName}
+          referrerPolicy="no-referrer"
           onClick={
             clickable && src
               ? () => setLightboxImage({ url: src || officialLogoUrl, name: conv.userName })
@@ -908,8 +909,9 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
           }
           onError={(e) => {
             const img = e.currentTarget as HTMLImageElement;
-            if (isSubMainRow && !img.src.includes('/logo.png')) {
-              img.src = '/logo.png';
+            if (isSubMainRow && !img.dataset.fbApplied) {
+              img.dataset.fbApplied = '1';
+              img.src = '/logo.webp';
             } else {
               img.style.display = 'none';
             }

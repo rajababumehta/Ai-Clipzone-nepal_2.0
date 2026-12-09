@@ -859,7 +859,7 @@ export default function App() {
     const deviceId = getOrCreateDeviceId();
     const idToken = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : '';
 
-    // 1. Persist permanently on every active key via authenticated server API (fallback to direct updateDoc)
+    // 1. Persist permanently on every active key via authenticated server API
     activeCodes.forEach((code) => {
       if (!code) return;
       if (idToken) {
@@ -873,10 +873,6 @@ export default function App() {
           body: JSON.stringify({ code, deviceId, studentAvatar: cleanAvatar }),
         }).catch(() => {});
       }
-      updateDoc(doc(db, 'activation_keys', code), {
-        studentAvatar: cleanAvatar,
-        studentAvatarUpdatedAt: Date.now()
-      }).catch(() => {});
     });
 
     setUserActivationKeys((prev) => {
@@ -1837,7 +1833,7 @@ export default function App() {
     let cancelled = false;
     const timer = window.setTimeout(() => {
       if (cancelled || isFirestoreQuotaCooldownActive()) return;
-      const liveQuery = query(collection(db, 'live_sessions'), orderBy('createdAt', 'desc'));
+      const liveQuery = query(collection(db, 'live_sessions'), orderBy('createdAt', 'desc'), limit(50));
       unsubscribe = onSnapshot(liveQuery, (snapshot) => {
         if (snapshot.metadata?.fromCache && (typeof navigator === 'undefined' || navigator.onLine)) {
           return;
@@ -1885,7 +1881,11 @@ export default function App() {
     };
     setRawNotifications((prev) => [newNotif, ...prev.filter((n) => n.id !== newNotif.id)]);
     try {
-      await setDoc(notifRef, newNotif);
+      if (hasVerifiedFirebaseAdminSession()) {
+        await setDoc(notifRef, newNotif);
+      } else {
+        await serverAdminMutate('set', 'notifications', notifRef.id, newNotif, true);
+      }
       showToast('📢 Notification broadcast sent to all users!', 'success');
     } catch (e) {
       if (isFirestoreQuotaError(e)) {
@@ -1912,7 +1912,11 @@ export default function App() {
     }
     setRawNotifications((prev) => prev.filter((n) => n.id !== id));
     try {
-      await deleteDoc(doc(db, 'notifications', id));
+      if (hasVerifiedFirebaseAdminSession()) {
+        await deleteDoc(doc(db, 'notifications', id));
+      } else {
+        await serverAdminMutate('delete', 'notifications', id);
+      }
       showToast('Notification removed successfully.', 'info');
     } catch (e) {
       if (isFirestoreQuotaError(e)) {
@@ -2731,7 +2735,7 @@ export default function App() {
                 }
                 showToast(`Session ended on this device! Code ${code} is active on another device.`, 'error');
               } else {
-                // Same student re-opening or refreshed browser: re-sync deviceId to this active device
+                // Same student re-opening or refreshed browser: re-sync deviceId via verified server endpoint only
                 if (auth.currentUser) {
                   auth.currentUser.getIdToken().then((t) => {
                     fetch('/api/activation-keys/sync-device', {
@@ -2741,7 +2745,6 @@ export default function App() {
                     }).catch(() => {});
                   }).catch(() => {});
                 }
-                updateDoc(doc(db, 'activation_keys', code), { activeDeviceId: deviceId }).catch(() => {});
               }
             }
           }
@@ -2823,7 +2826,6 @@ export default function App() {
                       }).catch(() => {});
                     }).catch(() => {});
                   }
-                  updateDoc(doc(db, 'activation_keys', kCode), { status: 'expired' }).catch(() => {});
                 }
               });
 
@@ -2943,17 +2945,14 @@ export default function App() {
             const isKeyExpired = data.status === 'expired' || (keyExpiresAt > 0 && Date.now() > keyExpiresAt);
 
             if (isKeyExpired) {
-              if (data.status !== 'expired') {
-                if (auth.currentUser) {
-                  auth.currentUser.getIdToken().then((t) => {
-                    fetch('/api/activation-keys/sync-device', {
-                      method: 'POST',
-                      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${t}` },
-                      body: JSON.stringify({ code, markExpired: true }),
-                    }).catch(() => {});
+              if (data.status !== 'expired' && auth.currentUser) {
+                auth.currentUser.getIdToken().then((t) => {
+                  fetch('/api/activation-keys/sync-device', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${t}` },
+                    body: JSON.stringify({ code, markExpired: true }),
                   }).catch(() => {});
-                }
-                updateDoc(doc(db, 'activation_keys', code), { status: 'expired' }).catch(() => {});
+                }).catch(() => {});
               }
               verifiedKeys.push({ id: keySnap.id, code: keySnap.id, ...data, isExpired: true, expiresAt: keyExpiresAt, status: 'expired' });
               continue; // Exclude expired course from verifiedCourseIds
@@ -2976,7 +2975,6 @@ export default function App() {
                   }).catch(() => {});
                 }).catch(() => {});
               }
-              updateDoc(doc(db, 'activation_keys', code), { activeDeviceId: deviceId }).catch(() => {});
             } else if (!data.activeDeviceId) {
               if (auth.currentUser) {
                 auth.currentUser.getIdToken().then((t) => {
@@ -2987,7 +2985,6 @@ export default function App() {
                   }).catch(() => {});
                 }).catch(() => {});
               }
-              updateDoc(doc(db, 'activation_keys', code), { activeDeviceId: deviceId }).catch(() => {});
             }
 
             // Check if key belongs to another original account (secondary login)
@@ -3084,21 +3081,14 @@ export default function App() {
             const keyOwnerUid = k.originalOwnerUid || k.claimedByUid;
             const isSec = Boolean(keyOwnerUid && currentUid && keyOwnerUid !== currentUid && k.status === 'used');
             const kCode = k.code || k.id;
-            if (!isSec && !k.studentAvatar && kCode) {
-              if (auth.currentUser) {
-                auth.currentUser.getIdToken().then((t) => {
-                  fetch('/api/activation-keys/sync-device', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${t}` },
-                    body: JSON.stringify({ code: kCode, studentAvatar: localSavedAvatar }),
-                  }).catch(() => {});
+            if (!isSec && !k.studentAvatar && kCode && auth.currentUser) {
+              auth.currentUser.getIdToken().then((t) => {
+                fetch('/api/activation-keys/sync-device', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${t}` },
+                  body: JSON.stringify({ code: kCode, studentAvatar: localSavedAvatar }),
                 }).catch(() => {});
-              }
-              setDoc(
-                doc(db, 'activation_keys', kCode),
-                { studentAvatar: localSavedAvatar, studentAvatarUpdatedAt: Date.now() },
-                { merge: true }
-              ).catch(() => {});
+              }).catch(() => {});
             }
           });
         }
@@ -3143,6 +3133,16 @@ export default function App() {
       return !fbUser.isAnonymous && Boolean(fbUser.emailVerified);
     }
     return false;
+  };
+
+  const hasVerifiedFirebaseAdminSession = (): boolean => {
+    const fbUser = auth.currentUser;
+    return Boolean(fbUser && !fbUser.isAnonymous && isFirebaseUserAdmin(fbUser.email));
+  };
+
+  const canDirectCourseClientWrite = (): boolean => {
+    if (isMainAdmin) return hasVerifiedFirebaseAdminSession();
+    return Boolean(isSubAdmin && auth.currentUser);
   };
 
   // Fetch keys for Admin (all keys) or Sub-Admin (strictly scoped to assigned courseIds)
@@ -3642,9 +3642,6 @@ export default function App() {
           body: JSON.stringify({ codes: Array.from(codesToRelease), deviceId, logoutOnly: true }),
         }).catch(() => {});
       }
-      for (const code of codesToRelease) {
-        updateDoc(doc(db, 'activation_keys', code), { activeDeviceId: '' }).catch(() => {});
-      }
 
       try {
         const adminCache = JSON.parse(localStorage.getItem('clipzone_admin_keys_cache') || '[]');
@@ -3699,7 +3696,7 @@ export default function App() {
         }
       }
 
-      if (releasedCodes.length === 0) {
+      if (releasedCodes.length === 0 && hasVerifiedFirebaseAdminSession()) {
         for (const code of candidateCodes) {
           try {
             const keyDocSnap = await getDoc(doc(db, 'activation_keys', code));
@@ -4267,17 +4264,21 @@ export default function App() {
             instructorSlug: c.instructorSlug ?? null,
             updatedAt: now,
           });
-          setDoc(
-            doc(db, 'courses', c.id),
-            patchPayload,
-            { merge: true }
-          ).catch(() => {
+          if (hasVerifiedFirebaseAdminSession()) {
+            setDoc(
+              doc(db, 'courses', c.id),
+              patchPayload,
+              { merge: true }
+            ).catch(() => {
+              void serverAdminMutate('set', 'courses', c.id, patchPayload, true).catch(() => {});
+            });
+          } else {
             void serverAdminMutate('set', 'courses', c.id, patchPayload, true).catch(() => {});
-          });
+          }
         });
       }
     },
-    [syncLocalCatalogToServer]
+    [syncLocalCatalogToServer, serverAdminMutate]
   );
 
   // MAIN ADMIN ONLY: SUB-ADMIN CRUD HANDLERS
@@ -4335,7 +4336,7 @@ export default function App() {
       return null;
     }
 
-    if (!isFirestoreQuotaCooldownActive()) {
+    if (!isFirestoreQuotaCooldownActive() && hasVerifiedFirebaseAdminSession()) {
       try {
         const [existingSubSnap, existingKeySnap] = await Promise.all([
           getDoc(doc(db, 'sub_admins', finalCode)).catch(() => null),
@@ -4384,36 +4385,43 @@ export default function App() {
         updatedAt: Date.now(),
       };
       try {
-        await setDoc(doc(db, 'sub_admins', finalCode), newSubAdmin);
-        if (profileId) {
-          setDoc(doc(db, 'sub_admin_profiles', profileId), profilePayload, { merge: true }).catch(() => {
-            void serverAdminMutate('set', 'sub_admin_profiles', profileId, profilePayload, true).catch(() => {});
-          });
-        }
-        if (cleanAvatarUrl) {
-          const subNow = Date.now();
-          const safeSubAvatar = cleanAvatarUrl.length <= 200000 ? cleanAvatarUrl : '';
-          const convPayload = {
-            id: `subadmin_main__${finalCode}`,
-            channelType: 'subadmin_mainadmin',
-            subAdminCode: finalCode,
-            subAdminName: cleanName,
-            userId: finalCode,
-            userName: cleanName,
-            ...(safeSubAvatar ? { userAvatar: safeSubAvatar } : {}),
-            courseId: primaryCourse.id,
-            activeCourse: assignedCourseTitles.join(', '),
-            lastMessage: 'No messages yet',
-            lastMessageAt: subNow,
-            lastSender: 'system',
-            unreadAdminCount: 0,
-            unreadUserCount: 0,
-            createdAt: subNow,
-            updatedAt: subNow,
-          };
-          setDoc(doc(db, 'support_conversations', `subadmin_main__${finalCode}`), convPayload, { merge: true }).catch(() => {
-            void serverAdminMutate('set', 'support_conversations', `subadmin_main__${finalCode}`, convPayload, true).catch(() => {});
-          });
+        if (hasVerifiedFirebaseAdminSession()) {
+          await setDoc(doc(db, 'sub_admins', finalCode), newSubAdmin);
+          if (profileId) {
+            setDoc(doc(db, 'sub_admin_profiles', profileId), profilePayload, { merge: true }).catch(() => {
+              void serverAdminMutate('set', 'sub_admin_profiles', profileId, profilePayload, true).catch(() => {});
+            });
+          }
+          if (cleanAvatarUrl) {
+            const subNow = Date.now();
+            const safeSubAvatar = cleanAvatarUrl.length <= 200000 ? cleanAvatarUrl : '';
+            const convPayload = {
+              id: `subadmin_main__${finalCode}`,
+              channelType: 'subadmin_mainadmin',
+              subAdminCode: finalCode,
+              subAdminName: cleanName,
+              userId: finalCode,
+              userName: cleanName,
+              ...(safeSubAvatar ? { userAvatar: safeSubAvatar } : {}),
+              courseId: primaryCourse.id,
+              activeCourse: assignedCourseTitles.join(', '),
+              lastMessage: 'No messages yet',
+              lastMessageAt: subNow,
+              lastSender: 'system',
+              unreadAdminCount: 0,
+              unreadUserCount: 0,
+              createdAt: subNow,
+              updatedAt: subNow,
+            };
+            setDoc(doc(db, 'support_conversations', `subadmin_main__${finalCode}`), convPayload, { merge: true }).catch(() => {
+              void serverAdminMutate('set', 'support_conversations', `subadmin_main__${finalCode}`, convPayload, true).catch(() => {});
+            });
+          }
+        } else {
+          await serverAdminMutate('set', 'sub_admins', finalCode, newSubAdmin, true);
+          if (profileId) {
+            await serverAdminMutate('set', 'sub_admin_profiles', profileId, profilePayload, true).catch(() => {});
+          }
         }
       } catch (err) {
         if (isFirestoreQuotaError(err)) {
@@ -4494,22 +4502,29 @@ export default function App() {
         updatedAt: now,
       };
       try {
-        await updateDoc(doc(db, 'sub_admins', subAdmin.code), {
-          avatarUrl: cleanAvatar,
-          updatedAt: now,
-        });
-        if (profileId) {
-          setDoc(doc(db, 'sub_admin_profiles', profileId), profilePayload, { merge: true }).catch(() => {
-            void serverAdminMutate('set', 'sub_admin_profiles', profileId, { avatarUrl: cleanAvatar, updatedAt: now }, true).catch(() => {});
+        if (hasVerifiedFirebaseAdminSession()) {
+          await updateDoc(doc(db, 'sub_admins', subAdmin.code), {
+            avatarUrl: cleanAvatar,
+            updatedAt: now,
           });
+          if (profileId) {
+            setDoc(doc(db, 'sub_admin_profiles', profileId), profilePayload, { merge: true }).catch(() => {
+              void serverAdminMutate('set', 'sub_admin_profiles', profileId, { avatarUrl: cleanAvatar, updatedAt: now }, true).catch(() => {});
+            });
+          }
+          const mainConvRef = doc(db, 'support_conversations', `subadmin_main__${subAdmin.code}`);
+          updateDoc(mainConvRef, {
+            subAdminName: subAdmin.name,
+            userName: subAdmin.name,
+            userAvatar: safeConvAvatar,
+            updatedAt: now,
+          }).catch(() => {});
+        } else {
+          await serverAdminMutate('update', 'sub_admins', subAdmin.code, { avatarUrl: cleanAvatar, updatedAt: now }, true);
+          if (profileId) {
+            await serverAdminMutate('set', 'sub_admin_profiles', profileId, { avatarUrl: cleanAvatar, updatedAt: now }, true).catch(() => {});
+          }
         }
-        const mainConvRef = doc(db, 'support_conversations', `subadmin_main__${subAdmin.code}`);
-        updateDoc(mainConvRef, {
-          subAdminName: subAdmin.name,
-          userName: subAdmin.name,
-          userAvatar: safeConvAvatar,
-          updatedAt: now,
-        }).catch(() => {});
       } catch (err) {
         if (isFirestoreQuotaError(err)) {
           markFirestoreQuotaExceeded();
@@ -4556,14 +4571,21 @@ export default function App() {
         updatedAt: now,
       };
       try {
-        await updateDoc(doc(db, 'sub_admins', subAdmin.code), {
-          status: nextStatus,
-          updatedAt: now,
-        });
-        if (profileId) {
-          setDoc(doc(db, 'sub_admin_profiles', profileId), profilePayload, { merge: true }).catch(() => {
-            void serverAdminMutate('set', 'sub_admin_profiles', profileId, profilePayload, true).catch(() => {});
+        if (hasVerifiedFirebaseAdminSession()) {
+          await updateDoc(doc(db, 'sub_admins', subAdmin.code), {
+            status: nextStatus,
+            updatedAt: now,
           });
+          if (profileId) {
+            setDoc(doc(db, 'sub_admin_profiles', profileId), profilePayload, { merge: true }).catch(() => {
+              void serverAdminMutate('set', 'sub_admin_profiles', profileId, profilePayload, true).catch(() => {});
+            });
+          }
+        } else {
+          await serverAdminMutate('update', 'sub_admins', subAdmin.code, { status: nextStatus, updatedAt: now }, true);
+          if (profileId) {
+            await serverAdminMutate('set', 'sub_admin_profiles', profileId, profilePayload, true).catch(() => {});
+          }
         }
       } catch (err) {
         if (isFirestoreQuotaError(err)) {
@@ -4644,23 +4666,36 @@ export default function App() {
         updatedAt: now,
       };
       try {
-        await updateDoc(doc(db, 'sub_admins', subAdmin.code), updateFields);
-        if (profileId) {
-          setDoc(doc(db, 'sub_admin_profiles', profileId), {
-            id: profileId,
-            publicProfileId: profileId,
-            name: subAdmin.name,
-            ...updateFields,
-            status: subAdmin.status || 'active',
-          }, { merge: true }).catch(() => {
-            void serverAdminMutate('set', 'sub_admin_profiles', profileId, {
+        if (hasVerifiedFirebaseAdminSession()) {
+          await updateDoc(doc(db, 'sub_admins', subAdmin.code), updateFields);
+          if (profileId) {
+            setDoc(doc(db, 'sub_admin_profiles', profileId), {
+              id: profileId,
+              publicProfileId: profileId,
+              name: subAdmin.name,
+              ...updateFields,
+              status: subAdmin.status || 'active',
+            }, { merge: true }).catch(() => {
+              void serverAdminMutate('set', 'sub_admin_profiles', profileId, {
+                id: profileId,
+                publicProfileId: profileId,
+                name: subAdmin.name,
+                ...updateFields,
+                status: subAdmin.status || 'active',
+              }, true).catch(() => {});
+            });
+          }
+        } else {
+          await serverAdminMutate('update', 'sub_admins', subAdmin.code, updateFields, true);
+          if (profileId) {
+            await serverAdminMutate('set', 'sub_admin_profiles', profileId, {
               id: profileId,
               publicProfileId: profileId,
               name: subAdmin.name,
               ...updateFields,
               status: subAdmin.status || 'active',
             }, true).catch(() => {});
-          });
+          }
         }
       } catch (err) {
         if (isFirestoreQuotaError(err)) {
@@ -4716,11 +4751,18 @@ export default function App() {
     if (!isFirestoreQuotaCooldownActive()) {
       const profileId = deriveSubAdminProfileId(code);
       try {
-        await deleteDoc(doc(db, 'sub_admins', code));
-        if (profileId) {
-          deleteDoc(doc(db, 'sub_admin_profiles', profileId)).catch(() => {
-            void serverAdminMutate('delete', 'sub_admin_profiles', profileId).catch(() => {});
-          });
+        if (hasVerifiedFirebaseAdminSession()) {
+          await deleteDoc(doc(db, 'sub_admins', code));
+          if (profileId) {
+            deleteDoc(doc(db, 'sub_admin_profiles', profileId)).catch(() => {
+              void serverAdminMutate('delete', 'sub_admin_profiles', profileId).catch(() => {});
+            });
+          }
+        } else {
+          await serverAdminMutate('delete', 'sub_admins', code);
+          if (profileId) {
+            await serverAdminMutate('delete', 'sub_admin_profiles', profileId).catch(() => {});
+          }
         }
       } catch (err) {
         if (isFirestoreQuotaError(err)) {
@@ -4757,7 +4799,11 @@ export default function App() {
     void syncLocalCatalogToServer({ paymentQr: persistConfig });
     if (isFirestoreQuotaCooldownActive()) return;
     try {
-      await setDoc(doc(db, 'system', 'payment_qr'), persistConfig);
+      if (hasVerifiedFirebaseAdminSession()) {
+        await setDoc(doc(db, 'system', 'payment_qr'), persistConfig);
+      } else {
+        await serverAdminMutate('set', 'system', 'payment_qr', persistConfig as any, true);
+      }
     } catch (err) {
       if (isFirestoreQuotaError(err)) {
         markFirestoreQuotaExceeded();
@@ -4784,7 +4830,11 @@ export default function App() {
     if (isFirestoreQuotaCooldownActive()) return;
     const faqPayload = { items: newFaqs, updatedAt: Date.now() };
     try {
-      await setDoc(doc(db, 'system', 'faqs'), faqPayload);
+      if (hasVerifiedFirebaseAdminSession()) {
+        await setDoc(doc(db, 'system', 'faqs'), faqPayload);
+      } else {
+        await serverAdminMutate('set', 'system', 'faqs', faqPayload, true);
+      }
     } catch (err) {
       if (isFirestoreQuotaError(err)) {
         markFirestoreQuotaExceeded();
@@ -4834,7 +4884,11 @@ export default function App() {
     void syncLocalCatalogToServer({ siteSettings: cleanedSettings });
     if (isFirestoreQuotaCooldownActive()) return;
     try {
-      await setDoc(doc(db, 'system', 'site_settings'), cleanedSettings);
+      if (hasVerifiedFirebaseAdminSession()) {
+        await setDoc(doc(db, 'system', 'site_settings'), cleanedSettings);
+      } else {
+        await serverAdminMutate('set', 'system', 'site_settings', cleanedSettings, true);
+      }
     } catch (err) {
       if (isFirestoreQuotaError(err)) {
         markFirestoreQuotaExceeded();
@@ -4955,8 +5009,13 @@ export default function App() {
       updatedAt: Date.now(),
     };
     try {
-      await setDoc(doc(db, 'courses', safeCourse.id), cleaned, { merge: true });
-      await setDoc(doc(db, 'course_contents', safeCourse.id), contentPayload, { merge: true });
+      if (canDirectCourseClientWrite()) {
+        await setDoc(doc(db, 'courses', safeCourse.id), cleaned, { merge: true });
+        await setDoc(doc(db, 'course_contents', safeCourse.id), contentPayload, { merge: true });
+      } else {
+        await serverAdminMutate('set', 'courses', safeCourse.id, cleaned, true);
+        await serverAdminMutate('set', 'course_contents', safeCourse.id, contentPayload, true);
+      }
     } catch (err) {
       if (isFirestoreQuotaError(err)) {
         markFirestoreQuotaExceeded();
@@ -5140,14 +5199,23 @@ export default function App() {
     }
 
     try {
-      const batch = writeBatch(db);
       const now = Date.now();
-      normalized.forEach((c, idx) => {
-        if (previousCourses[idx]?.id !== c.id || previousCourses[idx]?.order !== idx) {
-          batch.set(doc(db, 'courses', c.id), { order: idx, updatedAt: now }, { merge: true });
+      if (hasVerifiedFirebaseAdminSession()) {
+        const batch = writeBatch(db);
+        normalized.forEach((c, idx) => {
+          if (previousCourses[idx]?.id !== c.id || previousCourses[idx]?.order !== idx) {
+            batch.set(doc(db, 'courses', c.id), { order: idx, updatedAt: now }, { merge: true });
+          }
+        });
+        await batch.commit();
+      } else {
+        for (let idx = 0; idx < normalized.length; idx++) {
+          const c = normalized[idx];
+          if (previousCourses[idx]?.id !== c.id || previousCourses[idx]?.order !== idx) {
+            await serverAdminMutate('set', 'courses', c.id, { order: idx, updatedAt: now }, true);
+          }
         }
-      });
-      await batch.commit();
+      }
       showToast(
         direction === 'up'
           ? `⬆️ Moved "${movedCourse.title}" up to #${targetIndex + 1}!`
@@ -5220,18 +5288,20 @@ export default function App() {
 
     // 1. Delete document from Firestore or verified server admin API
     try {
-      await deleteDoc(doc(db, 'activation_keys', code));
-      
-      // Cleanup any secondary matching documents
-      try {
-        const qSnap = await getDocs(query(collection(db, 'activation_keys'), where('code', '==', code)));
-        for (const d of qSnap.docs) {
-          if (d.id !== code) {
-            await deleteDoc(doc(db, 'activation_keys', d.id));
+      if (canDirectCourseClientWrite()) {
+        await deleteDoc(doc(db, 'activation_keys', code));
+        try {
+          const qSnap = await getDocs(query(collection(db, 'activation_keys'), where('code', '==', code)));
+          for (const d of qSnap.docs) {
+            if (d.id !== code) {
+              await deleteDoc(doc(db, 'activation_keys', d.id));
+            }
           }
+        } catch (qErr) {
+          console.warn('Additional key cleanup query:', qErr);
         }
-      } catch (qErr) {
-        console.warn('Additional key cleanup query:', qErr);
+      } else {
+        await serverAdminMutate('delete', 'activation_keys', code);
       }
 
       showToast(`Secret code ${code} permanently deleted from database.`, 'success');
@@ -5323,10 +5393,17 @@ export default function App() {
     }
     const logoutTime = Date.now();
     try {
-      await updateDoc(doc(db, 'activation_keys', code), {
-        activeDeviceId: '',
-        forceLogoutAt: logoutTime
-      });
+      if (canDirectCourseClientWrite()) {
+        await updateDoc(doc(db, 'activation_keys', code), {
+          activeDeviceId: '',
+          forceLogoutAt: logoutTime
+        });
+      } else {
+        await serverAdminMutate('update', 'activation_keys', code, {
+          activeDeviceId: '',
+          forceLogoutAt: logoutTime
+        });
+      }
       showToast(`User session logged out for code ${code}! 🚪`, 'success');
     } catch (err) {
       try {
@@ -5384,11 +5461,19 @@ export default function App() {
     }
     const expireTime = Date.now();
     try {
-      await updateDoc(doc(db, 'activation_keys', code), {
-        status: 'expired',
-        isExpired: true,
-        expiresAt: expireTime
-      });
+      if (canDirectCourseClientWrite()) {
+        await updateDoc(doc(db, 'activation_keys', code), {
+          status: 'expired',
+          isExpired: true,
+          expiresAt: expireTime
+        });
+      } else {
+        await serverAdminMutate('update', 'activation_keys', code, {
+          status: 'expired',
+          isExpired: true,
+          expiresAt: expireTime
+        });
+      }
       showToast(`Key ${code} marked as EXPIRED! ⏰`, 'success');
     } catch (err) {
       try {
@@ -5470,18 +5555,33 @@ export default function App() {
       const resetTime = Date.now();
 
       // 1. Reset active devices and claimed user status on all activation keys in Firestore
-      try {
-        const keysSnap = await getDocs(collection(db, 'activation_keys'));
-        for (const kDoc of keysSnap.docs) {
-          const kData = kDoc.data();
-          if (kData.activeDeviceId || kData.claimedByUid) {
-            await updateDoc(doc(db, 'activation_keys', kDoc.id), {
-              activeDeviceId: '',
-              claimedByUid: ''
-            }).catch(() => serverAdminMutate('update', 'activation_keys', kDoc.id, { activeDeviceId: '', claimedByUid: '' }).catch(() => {}));
+      if (hasVerifiedFirebaseAdminSession()) {
+        try {
+          const keysSnap = await getDocs(collection(db, 'activation_keys'));
+          for (const kDoc of keysSnap.docs) {
+            const kData = kDoc.data();
+            if (kData.activeDeviceId || kData.claimedByUid) {
+              await updateDoc(doc(db, 'activation_keys', kDoc.id), {
+                activeDeviceId: '',
+                claimedByUid: ''
+              }).catch(() => serverAdminMutate('update', 'activation_keys', kDoc.id, { activeDeviceId: '', claimedByUid: '' }).catch(() => {}));
+            }
           }
+        } catch {
+          try {
+            const headers = await buildAdminRequestHeaders();
+            const listRes = await fetch('/api/admin/keys/list', { method: 'POST', headers });
+            const listJson = await listRes.json().catch(() => null);
+            if (listRes.ok && Array.isArray(listJson?.keys)) {
+              for (const k of listJson.keys) {
+                if (k.activeDeviceId || k.claimedByUid) {
+                  await serverAdminMutate('update', 'activation_keys', k.code || k.id, { activeDeviceId: '', claimedByUid: '' }).catch(() => {});
+                }
+              }
+            }
+          } catch {}
         }
-      } catch {
+      } else {
         try {
           const headers = await buildAdminRequestHeaders();
           const listRes = await fetch('/api/admin/keys/list', { method: 'POST', headers });
@@ -5497,10 +5597,14 @@ export default function App() {
       }
 
       // 2. Set global session reset timestamp in system config
-      await setDoc(doc(db, 'system', 'config'), {
-        global_session_reset_at: resetTime,
-        courses_seeded: true
-      }, { merge: true }).catch(() => serverAdminMutate('set', 'system', 'config', { global_session_reset_at: resetTime, courses_seeded: true }, true).catch(() => {}));
+      if (hasVerifiedFirebaseAdminSession()) {
+        await setDoc(doc(db, 'system', 'config'), {
+          global_session_reset_at: resetTime,
+          courses_seeded: true
+        }, { merge: true }).catch(() => serverAdminMutate('set', 'system', 'config', { global_session_reset_at: resetTime, courses_seeded: true }, true).catch(() => {}));
+      } else {
+        await serverAdminMutate('set', 'system', 'config', { global_session_reset_at: resetTime, courses_seeded: true }, true).catch(() => {});
+      }
 
       // Save acknowledged reset time for current admin device
       localStorage.setItem('clipzone_last_session_reset', String(resetTime));
@@ -5689,6 +5793,7 @@ export default function App() {
   };
   // QR modal state
   const [showQrModal, setShowQrModal] = useState(false);
+  const [qrModalImgFailed, setQrModalImgFailed] = useState(false);
   // Quick Code Activation Modal State for Students
   const [showCodeInputModal, setShowCodeInputModal] = useState(false);
   // User navigation menu state
@@ -6307,8 +6412,13 @@ export default function App() {
     };
 
     try {
-      await setDoc(sessionRef, sessionPayload);
-      await setDoc(doc(db, 'live_session_secrets', sessionId), secretDocPayload);
+      if (canDirectCourseClientWrite()) {
+        await setDoc(sessionRef, sessionPayload);
+        await setDoc(doc(db, 'live_session_secrets', sessionId), secretDocPayload);
+      } else {
+        await serverAdminMutate('set', 'live_sessions', sessionId, sessionPayload, true);
+        await serverAdminMutate('set', 'live_session_secrets', sessionId, secretDocPayload, true);
+      }
 
       if (data.notifyStudents) {
         const notifRef = doc(collection(db, 'notifications'));
@@ -6325,9 +6435,13 @@ export default function App() {
           author: data.hostName,
           createdAt: now
         });
-        await setDoc(notifRef, liveNotif).catch(() => {
-          void serverAdminMutate('set', 'notifications', notifRef.id, liveNotif, true).catch(() => {});
-        });
+        if (hasVerifiedFirebaseAdminSession()) {
+          await setDoc(notifRef, liveNotif).catch(() => {
+            void serverAdminMutate('set', 'notifications', notifRef.id, liveNotif, true).catch(() => {});
+          });
+        } else {
+          await serverAdminMutate('set', 'notifications', notifRef.id, liveNotif, true).catch(() => {});
+        }
       }
 
       showToast(
@@ -6376,8 +6490,13 @@ export default function App() {
       return;
     }
     try {
-      await deleteDoc(doc(db, 'live_sessions', sessionId));
-      await deleteDoc(doc(db, 'live_session_secrets', sessionId)).catch(() => {});
+      if (canDirectCourseClientWrite()) {
+        await deleteDoc(doc(db, 'live_sessions', sessionId));
+        await deleteDoc(doc(db, 'live_session_secrets', sessionId)).catch(() => {});
+      } else {
+        await serverAdminMutate('delete', 'live_sessions', sessionId);
+        await serverAdminMutate('delete', 'live_session_secrets', sessionId).catch(() => {});
+      }
       showToast('Live session removed.', 'info');
     } catch (err) {
       if (isFirestoreQuotaError(err)) {
@@ -6417,10 +6536,14 @@ export default function App() {
       return;
     }
     try {
-      await updateDoc(doc(db, 'live_sessions', session.id), {
-        status: nextStatus,
-        updatedAt: now
-      });
+      if (canDirectCourseClientWrite()) {
+        await updateDoc(doc(db, 'live_sessions', session.id), {
+          status: nextStatus,
+          updatedAt: now
+        });
+      } else {
+        await serverAdminMutate('update', 'live_sessions', session.id, { status: nextStatus, updatedAt: now, courseId: session.courseId });
+      }
       showToast(
         nextStatus === 'live' ? '🟢 Session is now LIVE!' : nextStatus === 'ended' ? 'Session ended.' : 'Session updated.',
         'info'
@@ -7196,13 +7319,24 @@ export default function App() {
     let firestoreSavedOk = isFirestoreQuotaCooldownActive();
     if (!isFirestoreQuotaCooldownActive()) {
       try {
-        await setDoc(doc(db, 'courses', finalId), cleanedCourse);
-        await setDoc(doc(db, 'course_contents', finalId), contentPayload, { merge: true });
-        firestoreSavedOk = true;
-        try {
-          await setDoc(doc(db, 'system', 'config'), { courses_seeded: true }, { merge: true });
-        } catch (e) {
-          console.warn('Config set error:', e);
+        if (canDirectCourseClientWrite()) {
+          await setDoc(doc(db, 'courses', finalId), cleanedCourse);
+          await setDoc(doc(db, 'course_contents', finalId), contentPayload, { merge: true });
+          firestoreSavedOk = true;
+          if (hasVerifiedFirebaseAdminSession()) {
+            try {
+              await setDoc(doc(db, 'system', 'config'), { courses_seeded: true }, { merge: true });
+            } catch (e) {
+              console.warn('Config set error:', e);
+            }
+          }
+        } else {
+          await serverAdminMutate('set', 'courses', finalId, cleanedCourse, true);
+          await serverAdminMutate('set', 'course_contents', finalId, contentPayload, true);
+          if (isMainAdmin) {
+            await serverAdminMutate('set', 'system', 'config', { courses_seeded: true }, true).catch(() => {});
+          }
+          firestoreSavedOk = true;
         }
       } catch (err) {
         if (isFirestoreQuotaError(err)) {
@@ -7266,21 +7400,40 @@ export default function App() {
               updatedAt: nowDetach,
             };
             const prevProfId = updatedPrev.publicProfileId || deriveSubAdminProfileId(updatedPrev.code);
-            updateDoc(doc(db, 'sub_admins', updatedPrev.code), prevFields).catch(() => {
+            if (hasVerifiedFirebaseAdminSession()) {
+              updateDoc(doc(db, 'sub_admins', updatedPrev.code), prevFields).catch(() => {
+                void serverAdminMutate('update', 'sub_admins', updatedPrev.code, prevFields, true).catch(() => {});
+              });
+              if (prevProfId) {
+                setDoc(
+                  doc(db, 'sub_admin_profiles', prevProfId),
+                  {
+                    id: prevProfId,
+                    publicProfileId: prevProfId,
+                    name: updatedPrev.name,
+                    ...prevFields,
+                    status: updatedPrev.status || 'active',
+                  },
+                  { merge: true }
+                ).catch(() => {
+                  void serverAdminMutate(
+                    'set',
+                    'sub_admin_profiles',
+                    prevProfId,
+                    {
+                      id: prevProfId,
+                      publicProfileId: prevProfId,
+                      name: updatedPrev.name,
+                      ...prevFields,
+                      status: updatedPrev.status || 'active',
+                    },
+                    true
+                  ).catch(() => {});
+                });
+              }
+            } else {
               void serverAdminMutate('update', 'sub_admins', updatedPrev.code, prevFields, true).catch(() => {});
-            });
-            if (prevProfId) {
-              setDoc(
-                doc(db, 'sub_admin_profiles', prevProfId),
-                {
-                  id: prevProfId,
-                  publicProfileId: prevProfId,
-                  name: updatedPrev.name,
-                  ...prevFields,
-                  status: updatedPrev.status || 'active',
-                },
-                { merge: true }
-              ).catch(() => {
+              if (prevProfId) {
                 void serverAdminMutate(
                   'set',
                   'sub_admin_profiles',
@@ -7294,7 +7447,7 @@ export default function App() {
                   },
                   true
                 ).catch(() => {});
-              });
+              }
             }
           }
         }
@@ -7407,41 +7560,47 @@ export default function App() {
     }
 
     try {
-      // 5. Delete course doc & private course_contents permanently from Firestore
-      await deleteDoc(doc(db, 'courses', courseId));
-      await deleteDoc(doc(db, 'course_contents', courseId)).catch(() => {});
-      
-      // 6. Delete any secret activation keys created for this course
-      try {
-        const keysQuery = query(collection(db, 'activation_keys'), where('courseId', '==', courseId));
-        const keysSnap = await getDocs(keysQuery);
-        for (const kDoc of keysSnap.docs) {
-          await deleteDoc(doc(db, 'activation_keys', kDoc.id));
-        }
-      } catch (keyErr) {
-        console.warn('Keys cleanup error on course delete:', keyErr);
-      }
+      if (hasVerifiedFirebaseAdminSession()) {
+        // 5. Delete course doc & private course_contents permanently from Firestore
+        await deleteDoc(doc(db, 'courses', courseId));
+        await deleteDoc(doc(db, 'course_contents', courseId)).catch(() => {});
 
-      // 6b. Delete live sessions associated with this course
-      try {
-        const liveQ = query(collection(db, 'live_sessions'), where('courseId', '==', courseId));
-        const liveSnap = await getDocs(liveQ);
-        for (const lDoc of liveSnap.docs) {
-          await deleteDoc(doc(db, 'live_sessions', lDoc.id));
-          await deleteDoc(doc(db, 'live_session_secrets', lDoc.id)).catch(() => {});
+        // 6. Delete any secret activation keys created for this course
+        try {
+          const keysQuery = query(collection(db, 'activation_keys'), where('courseId', '==', courseId));
+          const keysSnap = await getDocs(keysQuery);
+          for (const kDoc of keysSnap.docs) {
+            await deleteDoc(doc(db, 'activation_keys', kDoc.id));
+          }
+        } catch (keyErr) {
+          console.warn('Keys cleanup error on course delete:', keyErr);
         }
-      } catch (liveErr) {
-        console.warn('Live sessions cleanup error on course delete:', liveErr);
-      }
 
-      // 7. Persist deleted courseId in system config so it is permanently blacklisted across all devices & sessions
-      try {
-        await setDoc(doc(db, 'system', 'config'), {
-          courses_seeded: true,
-          deletedCourseIds: arrayUnion(courseId)
-        }, { merge: true });
-      } catch (e) {
-        console.warn('Config deleted ids set error:', e);
+        // 6b. Delete live sessions associated with this course
+        try {
+          const liveQ = query(collection(db, 'live_sessions'), where('courseId', '==', courseId));
+          const liveSnap = await getDocs(liveQ);
+          for (const lDoc of liveSnap.docs) {
+            await deleteDoc(doc(db, 'live_sessions', lDoc.id));
+            await deleteDoc(doc(db, 'live_session_secrets', lDoc.id)).catch(() => {});
+          }
+        } catch (liveErr) {
+          console.warn('Live sessions cleanup error on course delete:', liveErr);
+        }
+
+        // 7. Persist deleted courseId in system config so it is permanently blacklisted across all devices & sessions
+        try {
+          await setDoc(doc(db, 'system', 'config'), {
+            courses_seeded: true,
+            deletedCourseIds: arrayUnion(courseId)
+          }, { merge: true });
+        } catch (e) {
+          console.warn('Config deleted ids set error:', e);
+        }
+      } else {
+        await serverAdminMutate('delete', 'courses', courseId);
+        await serverAdminMutate('delete', 'course_contents', courseId).catch(() => {});
+        await serverAdminMutate('set', 'system', 'config', { courses_seeded: true, deletedCourseIds: localDeleted }, true).catch(() => {});
       }
 
       showToast('Course permanently deleted!', 'success');
@@ -7561,45 +7720,53 @@ export default function App() {
     }
 
     try {
-      // 5. Delete course documents & course_contents permanently from Firestore using writeBatch
-      const batch = writeBatch(db);
-      for (const id of courseIds) {
-        batch.delete(doc(db, 'courses', id));
-        batch.delete(doc(db, 'course_contents', id));
-      }
-      await batch.commit();
-
-      // 6. Delete any secret activation keys and live sessions created for these courses
-      for (const id of courseIds) {
-        try {
-          const keysQuery = query(collection(db, 'activation_keys'), where('courseId', '==', id));
-          const keysSnap = await getDocs(keysQuery);
-          for (const kDoc of keysSnap.docs) {
-            await deleteDoc(doc(db, 'activation_keys', kDoc.id));
-          }
-        } catch (keyErr) {
-          console.warn('Keys cleanup error on batch delete:', keyErr);
+      if (hasVerifiedFirebaseAdminSession()) {
+        // 5. Delete course documents & course_contents permanently from Firestore using writeBatch
+        const batch = writeBatch(db);
+        for (const id of courseIds) {
+          batch.delete(doc(db, 'courses', id));
+          batch.delete(doc(db, 'course_contents', id));
         }
-        try {
-          const liveQ = query(collection(db, 'live_sessions'), where('courseId', '==', id));
-          const liveSnap = await getDocs(liveQ);
-          for (const lDoc of liveSnap.docs) {
-            await deleteDoc(doc(db, 'live_sessions', lDoc.id));
-            await deleteDoc(doc(db, 'live_session_secrets', lDoc.id)).catch(() => {});
-          }
-        } catch (liveErr) {
-          console.warn('Live sessions cleanup error on batch delete:', liveErr);
-        }
-      }
+        await batch.commit();
 
-      // 7. Persist deleted courseIds in system config so it is permanently blacklisted
-      try {
-        await setDoc(doc(db, 'system', 'config'), {
-          courses_seeded: true,
-          deletedCourseIds: arrayUnion(...courseIds)
-        }, { merge: true });
-      } catch (e) {
-        console.warn('Config deleted ids set error:', e);
+        // 6. Delete any secret activation keys and live sessions created for these courses
+        for (const id of courseIds) {
+          try {
+            const keysQuery = query(collection(db, 'activation_keys'), where('courseId', '==', id));
+            const keysSnap = await getDocs(keysQuery);
+            for (const kDoc of keysSnap.docs) {
+              await deleteDoc(doc(db, 'activation_keys', kDoc.id));
+            }
+          } catch (keyErr) {
+            console.warn('Keys cleanup error on batch delete:', keyErr);
+          }
+          try {
+            const liveQ = query(collection(db, 'live_sessions'), where('courseId', '==', id));
+            const liveSnap = await getDocs(liveQ);
+            for (const lDoc of liveSnap.docs) {
+              await deleteDoc(doc(db, 'live_sessions', lDoc.id));
+              await deleteDoc(doc(db, 'live_session_secrets', lDoc.id)).catch(() => {});
+            }
+          } catch (liveErr) {
+            console.warn('Live sessions cleanup error on batch delete:', liveErr);
+          }
+        }
+
+        // 7. Persist deleted courseIds in system config so it is permanently blacklisted
+        try {
+          await setDoc(doc(db, 'system', 'config'), {
+            courses_seeded: true,
+            deletedCourseIds: arrayUnion(...courseIds)
+          }, { merge: true });
+        } catch (e) {
+          console.warn('Config deleted ids set error:', e);
+        }
+      } else {
+        for (const id of courseIds) {
+          await serverAdminMutate('delete', 'courses', id);
+          await serverAdminMutate('delete', 'course_contents', id).catch(() => {});
+        }
+        await serverAdminMutate('set', 'system', 'config', { courses_seeded: true, deletedCourseIds: newBlacklist }, true).catch(() => {});
       }
 
       showToast(`${courseIds.length} courses deleted successfully!`, 'success');
@@ -7692,10 +7859,14 @@ export default function App() {
     };
   }, [paymentConfig]);
 
+  useEffect(() => {
+    setQrModalImgFailed(false);
+  }, [showQrModal, selectedCourse?.id]);
+
   // Render QR Code inside canvas once QR modal opens (respecting per-course payment override)
   useEffect(() => {
     const effPayment = getEffectivePaymentConfig(selectedCourse);
-    if (!showQrModal || !selectedCourse || !qrCanvasRef.current || effPayment.qrImageUrl) {
+    if (!showQrModal || !selectedCourse || !qrCanvasRef.current || (effPayment.qrImageUrl && !qrModalImgFailed)) {
       return;
     }
     let cancelled = false;
@@ -7733,7 +7904,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [showQrModal, selectedCourse, getEffectivePaymentConfig]);
+  }, [showQrModal, selectedCourse, getEffectivePaymentConfig, qrModalImgFailed]);
 
   // Toggle single FAQ accordion
   const toggleFaq = (index: number) => {
@@ -7902,12 +8073,14 @@ export default function App() {
                   height={42}
                   decoding="async"
                   fetchPriority="high"
+                  referrerPolicy="no-referrer"
                   className="h-7.5 sm:h-9.5 md:h-10.5 w-auto max-w-[78px] sm:max-w-[135px] md:max-w-[165px] object-contain shrink-0 filter drop-shadow-md"
                   loading="eager"
                   onError={(e) => {
                     const img = e.currentTarget as HTMLImageElement;
-                    if (!img.src.includes('/logo.png')) {
-                      img.src = '/logo.png';
+                    if (!img.dataset.fbApplied) {
+                      img.dataset.fbApplied = '1';
+                      img.src = '/logo.webp';
                     }
                   }}
                 />
@@ -8000,7 +8173,19 @@ export default function App() {
                             >
                               <div className="w-10 h-10 rounded-lg overflow-hidden bg-black shrink-0 border border-zinc-800">
                                 {c.image ? (
-                                  <img src={c.image} alt={c.title} className="w-full h-full object-cover" />
+                                  <img
+                                    src={c.image}
+                                    alt={c.title}
+                                    referrerPolicy="no-referrer"
+                                    onError={(e) => {
+                                      const img = e.currentTarget as HTMLImageElement;
+                                      if (!img.dataset.fbApplied) {
+                                        img.dataset.fbApplied = '1';
+                                        img.src = '/institute-logo-512.webp';
+                                      }
+                                    }}
+                                    className="w-full h-full object-cover"
+                                  />
                                 ) : (
                                   <div className="w-full h-full flex items-center justify-center text-xs">🎓</div>
                                 )}
@@ -8064,7 +8249,15 @@ export default function App() {
                     <User className="w-4 h-4 text-zinc-500 animate-pulse" />
                   ) : isAccessVerified && hasStudentProfile && userAvatar ? (
                     userAvatar.startsWith('http') || userAvatar.startsWith('data:') ? (
-                      <img src={userAvatar} alt="Avatar" className="w-full h-full object-cover rounded-full" />
+                      <img
+                        src={userAvatar}
+                        alt="Avatar"
+                        referrerPolicy="no-referrer"
+                        onError={(e) => {
+                          e.currentTarget.style.display = 'none';
+                        }}
+                        className="w-full h-full object-cover rounded-full"
+                      />
                     ) : (
                       <span className="text-base select-none">{userAvatar}</span>
                     )
@@ -8606,6 +8799,14 @@ export default function App() {
                             <img
                               src={userAvatar}
                               alt="Profile"
+                              referrerPolicy="no-referrer"
+                              onError={(e) => {
+                                const img = e.currentTarget as HTMLImageElement;
+                                if (!img.dataset.fbApplied) {
+                                  img.dataset.fbApplied = '1';
+                                  img.src = '/institute-logo-512.webp';
+                                }
+                              }}
                               className="w-full h-full object-cover"
                             />
                           ) : (
@@ -8740,7 +8941,19 @@ export default function App() {
                               <div className="flex items-center gap-3.5 min-w-0">
                                 <div className="w-14 h-14 rounded-xl overflow-hidden shrink-0 bg-zinc-900 border border-zinc-800">
                                   {course.image ? (
-                                    <img src={course.image} alt={cleanTitle} className="w-full h-full object-cover" />
+                                    <img
+                                      src={course.image}
+                                      alt={cleanTitle}
+                                      referrerPolicy="no-referrer"
+                                      onError={(e) => {
+                                        const img = e.currentTarget as HTMLImageElement;
+                                        if (!img.dataset.fbApplied) {
+                                          img.dataset.fbApplied = '1';
+                                          img.src = '/institute-logo-512.webp';
+                                        }
+                                      }}
+                                      className="w-full h-full object-cover"
+                                    />
                                   ) : (
                                     <div className="w-full h-full flex items-center justify-center text-lg">🎓</div>
                                   )}
@@ -9884,7 +10097,7 @@ export default function App() {
                       className="block relative aspect-video overflow-hidden bg-black cursor-pointer"
                     >
                       <img 
-                        src={course.image || '/institute-logo.png'} 
+                        src={course.image || '/institute-logo-512.webp'} 
                         alt={`${course.title} – Online Course on HamroLms`}
                         width={1280}
                         height={720}
@@ -9896,7 +10109,7 @@ export default function App() {
                           const img = e.currentTarget as HTMLImageElement;
                           if (!img.dataset.fbApplied) {
                             img.dataset.fbApplied = '1';
-                            img.src = '/institute-logo.png';
+                            img.src = '/institute-logo-512.webp';
                           }
                         }}
                         className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
@@ -9935,6 +10148,7 @@ export default function App() {
                                 height={20}
                                 loading="lazy"
                                 decoding="async"
+                                referrerPolicy="no-referrer"
                                 onError={(e) => {
                                   const img = e.currentTarget as HTMLImageElement;
                                   if (!img.dataset.fbApplied) {
@@ -10683,6 +10897,7 @@ export default function App() {
                         height={20}
                         loading="lazy"
                         decoding="async"
+                        referrerPolicy="no-referrer"
                         onError={(e) => {
                           const img = e.currentTarget as HTMLImageElement;
                           if (!img.dataset.fbApplied) {
@@ -10806,11 +11021,13 @@ export default function App() {
 
               {/* QR Canvas / Custom Image Container */}
               <div className="my-5 p-4 bg-zinc-950 border border-zinc-800 rounded-2xl w-full shadow-inner text-center">
-                {effectivePayment.qrImageUrl ? (
+                {effectivePayment.qrImageUrl && !qrModalImgFailed ? (
                   <div className="flex flex-col items-center">
                     <img 
                       src={effectivePayment.qrImageUrl} 
                       alt="Payment QR Code" 
+                      referrerPolicy="no-referrer"
+                      onError={() => setQrModalImgFailed(true)}
                       className="max-h-64 w-auto rounded-xl shadow-md border border-zinc-700 object-contain mx-auto"
                     />
                   </div>
@@ -11618,8 +11835,16 @@ export default function App() {
                           {pickedExistingSub && (
                             <div className="flex items-center gap-2.5 bg-zinc-950 border border-purple-500/30 rounded-xl p-2.5">
                               <img
-                                src={pickedExistingSub.avatarUrl || '/institute-logo.png'}
+                                src={pickedExistingSub.avatarUrl || '/institute-logo-512.webp'}
                                 alt={pickedExistingSub.name}
+                                referrerPolicy="no-referrer"
+                                onError={(e) => {
+                                  const img = e.currentTarget as HTMLImageElement;
+                                  if (!img.dataset.fbApplied) {
+                                    img.dataset.fbApplied = '1';
+                                    img.src = '/institute-logo-512.webp';
+                                  }
+                                }}
                                 className="w-8 h-8 rounded-full object-cover border border-zinc-700 bg-black shrink-0"
                               />
                               <div className="min-w-0">
@@ -11679,8 +11904,16 @@ export default function App() {
                             />
                             <div className="flex items-center gap-3">
                               <img
-                                src={courseNewSubAdminAvatar || '/institute-logo.png'}
+                                src={courseNewSubAdminAvatar || '/institute-logo-512.webp'}
                                 alt="Instructor preview"
+                                referrerPolicy="no-referrer"
+                                onError={(e) => {
+                                  const img = e.currentTarget as HTMLImageElement;
+                                  if (!img.dataset.fbApplied) {
+                                    img.dataset.fbApplied = '1';
+                                    img.src = '/institute-logo-512.webp';
+                                  }
+                                }}
                                 className="w-10 h-10 rounded-full object-cover border border-zinc-700 bg-black shrink-0"
                               />
                               <button
@@ -11841,6 +12074,13 @@ export default function App() {
                           src={formImage}
                           alt="Course thumbnail preview"
                           referrerPolicy="no-referrer"
+                          onError={(e) => {
+                            const img = e.currentTarget as HTMLImageElement;
+                            if (!img.dataset.fbApplied) {
+                              img.dataset.fbApplied = '1';
+                              img.src = '/institute-logo-512.webp';
+                            }
+                          }}
                           className="w-full h-full object-cover"
                         />
                       </div>
@@ -12578,11 +12818,13 @@ export default function App() {
                   <img 
                     src={resolveOptimizedLogoUrl(siteSettings.instituteLogoUrl)} 
                     alt={siteSettings.instituteName || "App Logo"} 
+                    referrerPolicy="no-referrer"
                     className="w-full h-full object-contain" 
                     onError={(e) => {
                       const img = e.currentTarget as HTMLImageElement;
-                      if (!img.src.includes('/logo.png')) {
-                        img.src = '/logo.png';
+                      if (!img.dataset.fbApplied) {
+                        img.dataset.fbApplied = '1';
+                        img.src = '/logo.webp';
                       }
                     }}
                   />
@@ -12609,11 +12851,13 @@ export default function App() {
                     <img 
                       src={resolveOptimizedLogoUrl(siteSettings.instituteLogoUrl)} 
                       alt={siteSettings.instituteName || "App Logo"} 
+                      referrerPolicy="no-referrer"
                       className="w-full h-full object-contain" 
                       onError={(e) => {
                         const img = e.currentTarget as HTMLImageElement;
-                        if (!img.src.includes('/logo.png')) {
-                          img.src = '/logo.png';
+                        if (!img.dataset.fbApplied) {
+                          img.dataset.fbApplied = '1';
+                          img.src = '/logo.webp';
                         }
                       }}
                     />
@@ -12951,7 +13195,15 @@ export default function App() {
           >
             {isAccessVerified && hasStudentProfile && userAvatar ? (
               userAvatar.startsWith('http') || userAvatar.startsWith('data:') ? (
-                <img src={userAvatar} alt="Avatar" className="w-5 h-5 mb-0.5 md:mb-0 rounded-full object-cover ring-1 ring-blue-400 shrink-0" />
+                <img
+                  src={userAvatar}
+                  alt="Avatar"
+                  referrerPolicy="no-referrer"
+                  onError={(e) => {
+                    e.currentTarget.style.display = 'none';
+                  }}
+                  className="w-5 h-5 mb-0.5 md:mb-0 rounded-full object-cover ring-1 ring-blue-400 shrink-0"
+                />
               ) : (
                 <span className="w-5 h-5 mb-0.5 md:mb-0 flex items-center justify-center text-sm shrink-0">{userAvatar}</span>
               )

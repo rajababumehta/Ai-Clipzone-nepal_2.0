@@ -112,7 +112,7 @@ export const CORE_INSTRUCTORS = [
       'Visual Storytelling & Explainers',
       'Digital Product Architecture',
     ],
-    avatarUrl: '/institute-logo.png',
+    avatarUrl: '/institute-logo-512.webp',
     location: 'Birgunj, Nepal',
     languages: ['English'],
     courseIds: [
@@ -474,7 +474,7 @@ function resolveServerExplicitCourseInstructor(course, instructors) {
       role: 'Course Instructor',
       headline: `Instructor for ${course.title}`,
       bio: `${cleanName} teaches ${course.title} on Hamro LMS.`,
-      avatarUrl: '/institute-logo.png',
+      avatarUrl: '/institute-logo-512.webp',
       languages: ['English'],
       courseIds: [course.id],
       expertise: Array.isArray(course.learn) ? course.learn.slice(0, 4) : ['Online Education'],
@@ -493,7 +493,7 @@ function resolveServerCourseInstructor(course, instructors) {
     role: 'Course Instructor Team',
     headline: `Instructor for ${course.title}`,
     bio: `Verified instructors at Hamro LMS teach ${course.title}.`,
-    avatarUrl: '/institute-logo.png',
+    avatarUrl: '/institute-logo-512.webp',
     languages: ['English'],
     courseIds: [course.id],
     expertise: Array.isArray(course.learn) ? course.learn.slice(0, 4) : ['Online Education'],
@@ -632,7 +632,7 @@ function mergePublicInstructors(courses, subAdmins) {
           : primaryCourse
           ? `${cleanName} is the Course Instructor for ${primaryCourse.title} on Hamro LMS Nepal, supporting students with practical feedback, project reviews, and course guidance.`
           : `${cleanName} teaches practical lessons and mentors students on Hamro LMS Nepal.`,
-      avatarUrl: sub.avatarUrl || '/institute-logo.png',
+      avatarUrl: sub.avatarUrl || '/institute-logo-512.webp',
       languages: ['English'],
       courseIds,
       expertise: combinedLearn.length > 0 ? combinedLearn : ['Online Education', 'Digital Skills'],
@@ -655,7 +655,7 @@ function mergePublicInstructors(courses, subAdmins) {
           role: 'Course Instructor',
           headline: `Instructor for ${c.title}`,
           bio: `${String(c.instructorName).trim()} teaches ${c.title} on Hamro LMS.`,
-          avatarUrl: '/institute-logo.png',
+          avatarUrl: '/institute-logo-512.webp',
           languages:
             c.language && !/nepali|hindi/i.test(c.language) ? [c.language] : ['English'],
           courseIds: [c.id],
@@ -847,12 +847,9 @@ export async function resolvePublicMediaAsset(kind, key = '') {
   let found = lookup(cachedMediaRegistry);
   if (found) return found;
 
-  await fetchPublicCatalogSnapshot().catch(() => null);
-  found = lookup(cachedMediaRegistry);
-  if (found) return found;
-
-  const localSnap = readLocalSnapshotSafe();
-  if (localSnap && typeof localSnap === 'object') {
+  const lookupLocalSnap = () => {
+    const localSnap = readLocalSnapshotSafe();
+    if (!localSnap || typeof localSnap !== 'object') return '';
     const fallbackReg = createEmptyMediaRegistry();
     registerSiteSettingsMediaAssets(fallbackReg, localSnap.siteSettings);
     for (const c of Array.isArray(localSnap.courses) ? localSnap.courses : []) {
@@ -861,7 +858,114 @@ export async function resolvePublicMediaAsset(kind, key = '') {
     for (const s of Array.isArray(localSnap.subAdmins) ? localSnap.subAdmins : []) {
       registerSubAdminMediaAssets(fallbackReg, s);
     }
-    found = lookup(fallbackReg);
+    return lookup(fallbackReg);
+  };
+
+  let directCourseDocFound = false;
+
+  if (Date.now() >= quotaBlockedUntil) {
+    const baseUrl = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/${FIREBASE_DATABASE_ID}/documents`;
+    try {
+      if (kind === 'logo' || kind === 'site-cert') {
+        const siteJson = await fetchJsonWithTimeout(`${baseUrl}/system/site_settings`, {}, 4500);
+        if (siteJson?.fields) {
+          registerSiteSettingsMediaAssets(cachedMediaRegistry, fromFirestoreDoc(siteJson));
+          found = lookup(cachedMediaRegistry);
+          if (found) return found;
+        }
+      } else if ((kind === 'course' || kind === 'course-qr') && candidateKeys.length > 0) {
+        const courseDocCandidates = Array.from(
+          new Set(candidateKeys.flatMap((k) => [k, ...expandServerCourseIdAliases(k)]))
+        ).slice(0, 4);
+        for (const cid of courseDocCandidates) {
+          const docJson = await fetchJsonWithTimeout(`${baseUrl}/courses/${encodeURIComponent(cid)}`, {}, 4500);
+          if (docJson?.fields) {
+            directCourseDocFound = true;
+            const parsedDoc = fromFirestoreDoc(docJson);
+            const resolvedDocId = String(docJson?.name?.split('/').pop() || parsedDoc.id || cid);
+            registerCourseMediaAssets(cachedMediaRegistry, parsedDoc, resolvedDocId);
+            found = lookup(cachedMediaRegistry);
+            if (found) return found;
+            break;
+          }
+        }
+      } else if (kind === 'subadmin' && candidateKeys.length > 0) {
+        for (const k of candidateKeys) {
+          if (k.startsWith('subprof_')) {
+            const profJson = await fetchJsonWithTimeout(`${baseUrl}/sub_admin_profiles/${encodeURIComponent(k)}`, {}, 4500);
+            if (profJson?.fields) {
+              const parsedProf = fromFirestoreDoc(profJson);
+              registerSubAdminMediaAssets(cachedMediaRegistry, {
+                ...parsedProf,
+                id: k,
+                publicProfileId: parsedProf.publicProfileId || k,
+              });
+              found = lookup(cachedMediaRegistry);
+              if (found) return found;
+            }
+          }
+        }
+        const subProfilesJson = await fetchJsonWithTimeout(`${baseUrl}:runQuery`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            structuredQuery: {
+              select: {
+                fields: [
+                  { fieldPath: 'name' },
+                  { fieldPath: 'publicProfileId' },
+                  { fieldPath: 'avatarUrl' },
+                  { fieldPath: 'status' },
+                ],
+              },
+              from: [{ collectionId: 'sub_admin_profiles' }],
+              where: {
+                fieldFilter: {
+                  field: { fieldPath: 'status' },
+                  op: 'EQUAL',
+                  value: { stringValue: 'active' },
+                },
+              },
+            },
+          }),
+        }, 5000);
+        if (Array.isArray(subProfilesJson)) {
+          for (const row of subProfilesJson) {
+            if (!row?.document?.fields) continue;
+            const d = fromFirestoreDoc(row.document);
+            if (d.status !== 'active' || !d.name) continue;
+            const rawDocId = String(row.document.name?.split('/').pop() || '').trim();
+            const safePublicId = String(
+              d.publicProfileId ||
+                (rawDocId.startsWith('subprof_') ? rawDocId : deriveServerSubAdminProfileId(rawDocId)) ||
+                slugifyText(d.name)
+            );
+            registerSubAdminMediaAssets(cachedMediaRegistry, {
+              ...d,
+              id: safePublicId,
+              publicProfileId: safePublicId,
+            });
+          }
+          found = lookup(cachedMediaRegistry);
+          if (found) return found;
+        }
+        for (const ps of readPrivateSubAdminsPublicFallbackSafe()) {
+          registerSubAdminMediaAssets(cachedMediaRegistry, ps);
+        }
+        found = lookup(cachedMediaRegistry);
+        if (found) return found;
+      }
+    } catch {
+      // Fall through to local snapshot / full catalog fallback
+    }
+  }
+
+  found = lookupLocalSnap();
+  if (found) return found;
+
+  if ((kind === 'course' && !directCourseDocFound) || (kind === 'course-qr' && !directCourseDocFound)) {
+    await fetchPublicCatalogSnapshot().catch(() => null);
+    found = lookup(cachedMediaRegistry);
     if (found) return found;
   }
 
@@ -1027,7 +1131,7 @@ function normalizeServerCourseRecord(c, idx = 0) {
     ...(compactPaymentConfig ? { paymentConfig: compactPaymentConfig } : {}),
     image: c?.image
       ? compactMediaField(String(c.image), `/api/media/course/${encodeURIComponent(courseId)}`)
-      : '/institute-logo.png',
+      : '/institute-logo-512.webp',
     updatedAt: c?.updatedAt || undefined,
   };
 }
@@ -1641,7 +1745,7 @@ function clampSeoText(text, maxLen) {
   return `${(lastSpace > Math.floor(maxLen * 0.6) ? sliced.slice(0, lastSpace) : sliced).trim()}…`;
 }
 
-function resolveAbsImg(img, origin, fallbackPath = '/institute-logo.png') {
+function resolveAbsImg(img, origin, fallbackPath = '/institute-logo-512.webp') {
   const cleanOrigin = String(origin || DEFAULT_PUBLIC_ORIGIN).replace(/\/+$/, '');
   const raw = String(img || '').trim();
   if (!raw || /^data:/i.test(raw)) return `${cleanOrigin}${fallbackPath}`;
@@ -1649,7 +1753,7 @@ function resolveAbsImg(img, origin, fallbackPath = '/institute-logo.png') {
   return `${cleanOrigin}${raw.startsWith('/') ? raw : `/${raw}`}`;
 }
 
-function resolveBrowserImgSrc(img, fallbackPath = '/institute-logo.png') {
+function resolveBrowserImgSrc(img, fallbackPath = '/institute-logo-512.webp') {
   const raw = String(img || '').trim();
   if (!raw || /^data:/i.test(raw)) return fallbackPath;
   if (/^https?:\/\//i.test(raw)) return raw;
@@ -2132,7 +2236,7 @@ export async function injectRouteSeoMeta(html, pathname, origin = DEFAULT_PUBLIC
       ${noticeBannerHtml}
       <div style="max-width:1600px;margin:0 auto;padding:0 12px;height:48px;display:flex;align-items:center;justify-content:space-between;gap:12px;position:relative;">
         <a href="/" aria-label="Hamro LMS - Home" style="display:flex;align-items:center;text-decoration:none;flex-shrink:0;">
-          <img src="${escapeHtmlAttr(ssrLogoSrc)}" alt="${brandName}" width="120" height="36" style="height:34px;width:auto;max-width:135px;object-fit:contain;display:block;" />
+          <img src="${escapeHtmlAttr(ssrLogoSrc)}" alt="${brandName}" width="120" height="36" referrerpolicy="no-referrer" onerror="if(!this.dataset.fb){this.dataset.fb='1';this.src='/logo.webp';}" style="height:34px;width:auto;max-width:135px;object-fit:contain;display:block;" />
         </a>
         <div style="flex:1;max-width:370px;margin:0 auto;">
           <div style="width:100%;height:30px;padding:0 12px 0 32px;background:#18181b;border:1px solid rgba(63,63,70,0.8);border-radius:9999px;display:flex;align-items:center;color:#a1a1aa;font-size:12px;overflow:hidden;white-space:nowrap;">
@@ -2185,14 +2289,14 @@ export async function injectRouteSeoMeta(html, pathname, origin = DEFAULT_PUBLIC
       return `<article style="position:relative;background:#09090b;border:1px solid #27272a;border-radius:20px;overflow:hidden;display:flex;flex-direction:column;box-shadow:0 20px 30px -15px rgba(0,0,0,0.85);">
         ${popularBadgeHtml}
         <a href="${escapeHtmlAttr(cHref)}" style="display:block;position:relative;aspect-ratio:16/9;background:#000;overflow:hidden;">
-          <img src="${escapeHtmlAttr(cImg)}" alt="${escapeHtmlAttr(c.title)} – Online Course on HamroLms" width="1280" height="720" loading="${idx > 1 ? 'lazy' : 'eager'}" decoding="async" referrerpolicy="no-referrer" style="width:100%;height:100%;object-fit:cover;display:block;" />
+          <img src="${escapeHtmlAttr(cImg)}" alt="${escapeHtmlAttr(c.title)} – Online Course on HamroLms" width="1280" height="720" loading="${idx > 1 ? 'lazy' : 'eager'}" decoding="async" referrerpolicy="no-referrer" onerror="if(!this.dataset.fb){this.dataset.fb='1';this.src='/institute-logo-512.webp';}" style="width:100%;height:100%;object-fit:cover;display:block;" />
         </a>
         <div style="padding:20px;display:flex;flex-direction:column;flex-grow:1;justify-content:space-between;text-align:left;">
           <div>
             <a href="${escapeHtmlAttr(cHref)}" style="text-decoration:none;color:inherit;display:block;">
               <h2 style="margin:0;font-size:20px;font-weight:800;color:#ffffff;line-height:1.3;">${escapeHtmlAttr(c.title)}</h2>
             </a>
-            ${instName ? `<div style="margin-top:8px;display:flex;align-items:center;gap:8px;font-size:12px;color:#a1a1aa;"><img src="${escapeHtmlAttr(instAvatar)}" alt="${escapeHtmlAttr(instName)}" width="20" height="20" style="width:20px;height:20px;border-radius:9999px;object-fit:cover;border:1px solid #3f3f46;background:#000;" /><span>Instructor: <strong style="color:#e4e4e7;">${escapeHtmlAttr(instName)}</strong></span></div>` : ''}
+            ${instName ? `<div style="margin-top:8px;display:flex;align-items:center;gap:8px;font-size:12px;color:#a1a1aa;"><img src="${escapeHtmlAttr(instAvatar)}" alt="${escapeHtmlAttr(instName)}" width="20" height="20" referrerpolicy="no-referrer" onerror="if(!this.dataset.fb){this.dataset.fb='1';this.src='/institute-logo-512.webp';}" style="width:20px;height:20px;border-radius:9999px;object-fit:cover;border:1px solid #3f3f46;background:#000;" /><span>Instructor: <strong style="color:#e4e4e7;">${escapeHtmlAttr(instName)}</strong></span></div>` : ''}
             <div style="margin-top:12px;font-size:24px;font-weight:900;color:#34d399;">${escapeHtmlAttr(priceText)}</div>
             ${c.includeCertificate !== false ? `<div style="margin-top:10px;"><span style="display:inline-block;background:rgba(23,37,84,0.6);color:#93c5fd;font-size:11px;font-weight:700;padding:4px 10px;border-radius:10px;border:1px solid rgba(59,130,246,0.3);">Certificate</span></div>` : ''}
             ${learnListHtml}
@@ -2255,7 +2359,7 @@ export async function injectRouteSeoMeta(html, pathname, origin = DEFAULT_PUBLIC
         : '';
       ssrMainInnerHtml = `
         <article style="max-width:880px;margin:12px auto;background:#09090b;border:1px solid #27272a;border-radius:24px;padding:24px;">
-          <img src="${escapeHtmlAttr(resolveBrowserImgSrc(targetCourse.image, `/api/media/course/${encodeURIComponent(targetCourse.id)}`))}" alt="${escapeHtmlAttr(targetCourse.title)}" width="1280" height="720" style="width:100%;height:auto;border-radius:16px;display:block;margin-bottom:16px;" />
+          <img src="${escapeHtmlAttr(resolveBrowserImgSrc(targetCourse.image, `/api/media/course/${encodeURIComponent(targetCourse.id)}`))}" alt="${escapeHtmlAttr(targetCourse.title)}" width="1280" height="720" referrerpolicy="no-referrer" onerror="if(!this.dataset.fb){this.dataset.fb='1';this.src='/institute-logo-512.webp';}" style="width:100%;height:auto;border-radius:16px;display:block;margin-bottom:16px;" />
           <h1 style="margin:0 0 8px 0;font-size:24px;font-weight:800;color:#fff;">${escapeHtmlAttr(targetCourse.title)}</h1>
           <p style="margin:0 0 12px 0;color:#a1a1aa;font-size:14px;">${escapeHtmlAttr(priceText)}${displayTargetInstName ? ` • Instructor: ${escapeHtmlAttr(displayTargetInstName)}` : ''}</p>
           <p style="margin:0;color:#d4d4d8;font-size:14px;line-height:1.6;">${escapeHtmlAttr(targetCourse.overview || description)}</p>

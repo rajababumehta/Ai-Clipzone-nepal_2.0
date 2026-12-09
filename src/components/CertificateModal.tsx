@@ -612,9 +612,13 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
     studentPhoto && (studentPhoto.startsWith('data:') || studentPhoto.startsWith('http'))
   );
 
-  // Only show custom uploaded image if admin uploaded something other than generic /logo.png
+  // Only show custom uploaded image if admin uploaded something other than generic /logo.png or /logo.webp
   const hasCustomAdminLogo = Boolean(
-    embeddedLogo && logoUrl && logoUrl.trim() && !logoUrl.trim().endsWith('/logo.png')
+    embeddedLogo &&
+      logoUrl &&
+      logoUrl.trim() &&
+      !logoUrl.trim().endsWith('/logo.png') &&
+      !logoUrl.trim().endsWith('/logo.webp')
   );
 
   return (

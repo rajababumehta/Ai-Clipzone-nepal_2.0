@@ -49,13 +49,14 @@ export const PwaDownloadAdModal: React.FC<PwaDownloadAdModalProps> = ({
               <div className="flex items-center gap-3.5 pr-8">
                 <div className="w-14 h-14 rounded-2xl bg-black border border-zinc-700/80 p-1.5 flex items-center justify-center shrink-0 shadow-lg overflow-hidden">
                   <img
-                    src={logoUrl || '/logo.png'}
+                    src={logoUrl || '/logo.webp'}
                     alt={`${appName} App Icon`}
                     className="w-full h-full object-contain"
                     onError={(e) => {
                       const img = e.currentTarget;
-                      if (!img.src.includes('/logo.png')) {
-                        img.src = '/logo.png';
+                      if (!img.dataset.fbApplied) {
+                        img.dataset.fbApplied = '1';
+                        img.src = '/logo.webp';
                       }
                     }}
                   />

@@ -112,11 +112,18 @@ export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
       <header className="bg-zinc-950 border border-zinc-800 rounded-3xl overflow-hidden shadow-2xl grid grid-cols-1 lg:grid-cols-12">
         <div className="lg:col-span-5 relative aspect-video lg:aspect-auto bg-black border-b lg:border-b-0 lg:border-r border-zinc-800">
           <img
-            src={course.image || '/institute-logo.png'}
+            src={course.image || '/institute-logo-512.webp'}
             alt={`${course.title} – Online course cover on Hamro LMS Nepal`}
             loading="eager"
             decoding="async"
             referrerPolicy="no-referrer"
+            onError={(e) => {
+              const img = e.currentTarget as HTMLImageElement;
+              if (!img.dataset.fbApplied) {
+                img.dataset.fbApplied = '1';
+                img.src = '/institute-logo-512.webp';
+              }
+            }}
             className="w-full h-full object-cover"
           />
           {course.isPopular && (
@@ -351,10 +358,18 @@ export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
               </h2>
               <div className="flex items-center gap-3">
                 <img
-                  src={instructor.avatarUrl || '/institute-logo.png'}
+                  src={instructor.avatarUrl || '/institute-logo-512.webp'}
                   alt={`${instructor.name} – ${instructor.role}`}
                   loading="lazy"
                   decoding="async"
+                  referrerPolicy="no-referrer"
+                  onError={(e) => {
+                    const img = e.currentTarget as HTMLImageElement;
+                    if (!img.dataset.fbApplied) {
+                      img.dataset.fbApplied = '1';
+                      img.src = '/institute-logo-512.webp';
+                    }
+                  }}
                   className="w-12 h-12 rounded-2xl object-cover border border-zinc-800 bg-black shrink-0"
                 />
                 <div className="min-w-0">

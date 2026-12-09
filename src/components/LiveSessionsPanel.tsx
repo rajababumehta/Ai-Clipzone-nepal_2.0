@@ -357,10 +357,15 @@ export const LiveSessionsPanel: React.FC<LiveSessionsPanelProps> = ({
       } catch {}
 
       let encryptedZoomLink = '';
-      const secretSnap = await getDoc(doc(db, 'live_session_secrets', session.id)).catch(() => null);
-      if (secretSnap?.exists()) {
-        const sData = secretSnap.data() || {};
-        if (sData.encryptedZoomLink) encryptedZoomLink = String(sData.encryptedZoomLink);
+      const canClientReadSecret = Boolean(
+        auth.currentUser && (!auth.currentUser.isAnonymous || adminRole === 'sub_admin')
+      );
+      if (canClientReadSecret) {
+        const secretSnap = await getDoc(doc(db, 'live_session_secrets', session.id)).catch(() => null);
+        if (secretSnap?.exists()) {
+          const sData = secretSnap.data() || {};
+          if (sData.encryptedZoomLink) encryptedZoomLink = String(sData.encryptedZoomLink);
+        }
       }
 
       const decResp = await fetch('/api/live-decrypt-admin', {

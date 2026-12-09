@@ -291,7 +291,19 @@ export const AdminSubAdminsTab: React.FC<AdminSubAdminsTabProps> = ({
             <div className="flex items-center gap-2.5">
               <div className="w-11 h-11 rounded-full bg-slate-200 border border-slate-300 overflow-hidden flex items-center justify-center shrink-0">
                 {avatarInput ? (
-                  <img src={avatarInput} alt="Preview" className="w-full h-full object-cover" />
+                  <img
+                    src={avatarInput}
+                    alt="Preview"
+                    referrerPolicy="no-referrer"
+                    onError={(e) => {
+                      const img = e.currentTarget as HTMLImageElement;
+                      if (!img.dataset.fbApplied) {
+                        img.dataset.fbApplied = '1';
+                        img.src = '/institute-logo-512.webp';
+                      }
+                    }}
+                    className="w-full h-full object-cover"
+                  />
                 ) : (
                   <Camera className="w-4 h-4 text-slate-500" />
                 )}
@@ -424,6 +436,14 @@ export const AdminSubAdminsTab: React.FC<AdminSubAdminsTabProps> = ({
                             <img
                               src={sa.avatarUrl}
                               alt={sa.name}
+                              referrerPolicy="no-referrer"
+                              onError={(e) => {
+                                const img = e.currentTarget as HTMLImageElement;
+                                if (!img.dataset.fbApplied) {
+                                  img.dataset.fbApplied = '1';
+                                  img.src = '/institute-logo-512.webp';
+                                }
+                              }}
                               className="w-full h-full object-cover"
                             />
                           ) : (
@@ -456,8 +476,12 @@ export const AdminSubAdminsTab: React.FC<AdminSubAdminsTabProps> = ({
                             <button
                               type="button"
                               onClick={async () => {
-                                await navigator.clipboard.writeText(sa.code);
-                                showToast(`Copied Sub-Admin Code: ${sa.code} 📋`, 'info');
+                                try {
+                                  await navigator.clipboard.writeText(sa.code);
+                                  showToast(`Copied Sub-Admin Code: ${sa.code} 📋`, 'info');
+                                } catch {
+                                  showToast('Copy failed — please copy manually', 'error');
+                                }
                               }}
                               className="text-purple-700 hover:text-purple-900 bg-purple-50 hover:bg-purple-100 border border-purple-200 px-2 py-0.5 rounded-lg text-[10px] font-extrabold transition flex items-center gap-1 cursor-pointer"
                             >
@@ -469,8 +493,12 @@ export const AdminSubAdminsTab: React.FC<AdminSubAdminsTabProps> = ({
                               onClick={async () => {
                                 const coursesLabel = saCourseTitles.join(', ') || sa.courseTitle;
                                 const guide = `🛡️ Sub-Admin Access\nName: ${sa.name}\nAssigned Courses (${saCourseIds.length}): ${coursesLabel}\nLogin Code: ${sa.code}\n\nHow to open:\n1) Go to Profile / Course on the website, enter "${sa.code}" in the Secret Code box, and click Activate.\n2) Once logged in, click the Logo at the top to open your courses dashboard directly.`;
-                                await navigator.clipboard.writeText(guide);
-                                showToast(`Sub-Admin login instructions copied! 📋`, 'success');
+                                try {
+                                  await navigator.clipboard.writeText(guide);
+                                  showToast(`Sub-Admin login instructions copied! 📋`, 'success');
+                                } catch {
+                                  showToast('Copy failed — please copy manually', 'error');
+                                }
                               }}
                               className="text-blue-700 hover:text-blue-900 bg-blue-50 hover:bg-blue-100 border border-blue-200 px-2 py-0.5 rounded-lg text-[10px] font-extrabold transition cursor-pointer"
                             >
