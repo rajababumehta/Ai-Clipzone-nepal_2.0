@@ -49,13 +49,13 @@ export function isAnonymousAuthRestrictedError(err: unknown): boolean {
 
 export function formatAuthInitFailureMessage(
   err: unknown,
-  options?: { needsAdminSetup?: boolean }
+  options?: { needsAdminSetup?: boolean; context?: 'student' | 'admin' }
 ): string {
   if (isAnonymousAuthRestrictedError(err)) {
-    if (options?.needsAdminSetup) {
+    if (options?.context === 'admin' || options?.needsAdminSetup) {
       return 'Admin secret is not set on this server and Firebase Anonymous Sign-In is disabled. Use Admin Login → Sign in with Google Admin, or enable Anonymous Sign-In in Firebase Console.';
     }
-    return 'Firebase Anonymous Sign-In is disabled in this project. Enable Anonymous under Firebase Console → Authentication → Sign-in method, or use Admin Login with Google.';
+    return 'Google Sign-In is required to unlock your course (Anonymous Sign-In is disabled). Click "Continue with Google" below to sign in and activate your code.';
   }
   return 'Authentication initialization failed. Please check your internet connection or refresh and try again.';
 }

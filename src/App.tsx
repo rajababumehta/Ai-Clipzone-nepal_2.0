@@ -592,6 +592,8 @@ export default function App() {
   const [showAdminLoginModal, setShowAdminLoginModal] = useState(false);
   const [adminCodeInput, setAdminCodeInput] = useState('');
   const [isVerifyingAdminLogin, setIsVerifyingAdminLogin] = useState(false);
+  const [needsStudentGoogleSignIn, setNeedsStudentGoogleSignIn] = useState(false);
+  const [isStudentGoogleSigningIn, setIsStudentGoogleSigningIn] = useState(false);
   const [isAdminActivated, setIsAdminActivated] = useState(() => {
     const hasFlag = localStorage.getItem('clipzone_admin_activated') === 'true';
     const hasSessionId = !!localStorage.getItem('clipzone_admin_session_id');
@@ -2426,6 +2428,7 @@ export default function App() {
         if (!isMounted) return;
         if (user) {
           setCurrentUser(user);
+          setNeedsStudentGoogleSignIn(false);
           if (lastFetchedAuthUidRef.current !== user.uid) {
             lastFetchedAuthUidRef.current = user.uid;
             await fetchUserActiveKeys(user);
@@ -3615,6 +3618,7 @@ export default function App() {
     setUserAvatar('');
 
     setCurrentUser(null);
+    setNeedsStudentGoogleSignIn(false);
     setUserActivationKeys([]);
     setActiveCourseIds([]);
     setSelectedClassroomCourseId('');
@@ -3862,87 +3866,16 @@ export default function App() {
     }
   };
 
-  // ACTIVATE / CLAIM SECRET KEY (Server-Verified)
-  const handleClaimActivationCode = async (e: FormEvent): Promise<boolean> => {
-    e.preventDefault();
-    const rawInput = activationCodeInput;
-    const rawNormalized = normalizeAdminSecretInput(rawInput);
-    const cleanCode = extractAndCleanCode(rawInput);
-    if (!cleanCode && !rawNormalized) {
-      showToast('Please enter a secret activation code.', 'error');
-      return false;
-    }
-
-    const looksLikeStudentKey = /^(CLIP|AICLIP)-[A-Z0-9]+$/i.test(cleanCode);
-    const looksLikeSubAdminCode = /^SUB-[A-Z0-9-]+$/i.test(cleanCode || rawNormalized);
-
-    setIsActivating(true);
+  // Claim a student activation key using an already-authenticated Firebase user session
+  const claimStudentKeyWithSession = async (
+    cleanCode: string,
+    activeUserOverride?: any
+  ): Promise<boolean> => {
     try {
-      // 1. Check if code is a Main Admin secret (preserve full raw string; never truncate CLIPZONE/CLIP- prefixes)
-      let adminAttempt: Awaited<ReturnType<typeof handleActivateAdminSession>> | null = null;
-      if (!looksLikeStudentKey && !looksLikeSubAdminCode) {
-        adminAttempt = await handleActivateAdminSession(rawNormalized);
-        if (adminAttempt.ok) {
-          setActivationCodeInput('');
-          setShowCodeInputModal(false);
-          setShowProfileModal(false);
-          setAdminInitialTab('keys');
-          setShowAdminDashboard(true);
-          showToast('⚡ Admin Mode activated successfully! 👑 (Single Device Locked)', 'success');
-          return true;
-        }
-        if (adminAttempt.serverError) {
-          showToast(adminAttempt.error || 'Unable to reach verification server.', 'error');
-          return false;
-        }
-      }
-
-      // 2. Check if code belongs to a Course Sub-Admin via server API
-      if (!looksLikeStudentKey) {
-        const subResult = await tryActivateSubAdminByCode(rawInput);
-        if (subResult.status === 'disabled') {
-          return false;
-        }
-        if (subResult.status === 'activated') {
-          setActivationCodeInput('');
-          setShowCodeInputModal(false);
-          setShowProfileModal(false);
-          setAdminInitialTab('courses');
-          setShowAdminDashboard(true);
-          showToast('🛡️ Sub-Admin Mode activated! Click the Logo anytime to open your course dashboard.', 'success');
-          return true;
-        }
-        if (subResult.status === 'server_error') {
-          showToast(subResult.error || 'Unable to verify Sub-Admin code right now.', 'error');
-          return false;
-        }
-        if (looksLikeSubAdminCode) {
-          showToast('Invalid Sub-Admin code. Please check the code or ask Main Admin.', 'error');
-          return false;
-        }
-      }
-
-      // 3. Ensure Firebase Authentication session before claiming student activation key
       const deviceId = getOrCreateDeviceId();
-      const authResult = await ensureStudentAuthSession({
-        auth,
-        signInAnonymouslyFn: signInAnonymously,
-        signInWithCustomTokenFn: signInWithCustomToken,
-        deviceId,
-      });
-      let activeUser: any = authResult.user || currentUser;
-      if (authResult.user && authResult.user !== currentUser) {
-        setCurrentUser(authResult.user);
-      }
-
+      const activeUser: any = activeUserOverride || auth.currentUser || currentUser;
       const idToken = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : '';
       if (!idToken) {
-        showToast(
-          formatAuthInitFailureMessage(authResult.error, {
-            needsAdminSetup: Boolean(adminAttempt?.needsSetup),
-          }),
-          'error'
-        );
         return false;
       }
 
@@ -4166,6 +4099,8 @@ export default function App() {
 
       showToast(`Welcome ${assignedStudentName}! Successfully unlocked: "${unlockedCourseTitle || 'Your Course'}"! 🎉`, 'success');
       setActivationCodeInput('');
+      setAuthError('');
+      setNeedsStudentGoogleSignIn(false);
       setShowCodeInputModal(false);
       setShowProfileModal(false);
 
@@ -4176,6 +4111,193 @@ export default function App() {
         void fetchCourseContentSecure(unlockedCourseId, true).catch(() => {});
       }
       return true;
+    } catch (err) {
+      console.error('Error claiming activation code:', err);
+      showToast('Failed to claim the secret code. Please contact admin.', 'error');
+      return false;
+    }
+  };
+
+  // STUDENT GOOGLE SIGN-IN (Auto-claims any pending activation code after sign-in)
+  const handleStudentGoogleLogin = async (autoClaimRaw?: string) => {
+    setIsStudentGoogleSigningIn(true);
+    setAuthError('');
+    try {
+      const provider = new GoogleAuthProvider();
+      provider.setCustomParameters({ prompt: 'select_account' });
+      const result = await signInWithPopup(auth, provider);
+      const user = result.user;
+      if (!user) {
+        showToast('Google Sign-In did not return a user. Please try again.', 'error');
+        return;
+      }
+
+      setCurrentUser(user);
+      setNeedsStudentGoogleSignIn(false);
+
+      const googleRealName = cleanRealName(user.displayName);
+      const existingRealName =
+        cleanRealName(authName) || cleanRealName(localStorage.getItem('clipzone_student_name'));
+      const finalStudentName = existingRealName || googleRealName;
+      if (finalStudentName) {
+        setAuthName(finalStudentName);
+        try {
+          localStorage.setItem('clipzone_student_name', finalStudentName);
+        } catch {}
+      }
+      if (user.photoURL && !userAvatar && !localStorage.getItem('clipzone_student_avatar')) {
+        setUserAvatar(user.photoURL);
+        try {
+          localStorage.setItem('clipzone_student_avatar', user.photoURL);
+        } catch {}
+      }
+      try {
+        localStorage.setItem('clipzone_student_uid', user.uid);
+      } catch {}
+
+      await fetchUserActiveKeys(user);
+
+      const rawPending = typeof autoClaimRaw === 'string' ? autoClaimRaw : activationCodeInput;
+      const cleanPending = extractAndCleanCode(rawPending);
+      if (rawPending.trim() && cleanPending) {
+        const looksLikeSubAdminCode = /^SUB-[A-Z0-9-]+$/i.test(cleanPending);
+        if (looksLikeSubAdminCode) {
+          const subResult = await tryActivateSubAdminByCode(rawPending);
+          if (subResult.status === 'activated') {
+            setActivationCodeInput('');
+            setShowCodeInputModal(false);
+            setShowProfileModal(false);
+            setAdminInitialTab('courses');
+            setShowAdminDashboard(true);
+            showToast('🛡️ Sub-Admin Mode activated! Click the Logo anytime to open your course dashboard.', 'success');
+          } else if (subResult.status === 'server_error') {
+            showToast(subResult.error || 'Unable to verify Sub-Admin code right now.', 'error');
+          } else if (subResult.status === 'not_found') {
+            showToast('Invalid Sub-Admin code. Please check the code or ask Main Admin.', 'error');
+          }
+          return;
+        }
+
+        setIsActivating(true);
+        try {
+          await claimStudentKeyWithSession(cleanPending, user);
+        } finally {
+          setIsActivating(false);
+        }
+      } else {
+        showToast(
+          finalStudentName
+            ? `Signed in with Google as ${finalStudentName}! Enter your course code to unlock your course.`
+            : 'Signed in with Google! Enter your course code to unlock your course.',
+          'success'
+        );
+      }
+    } catch (err: any) {
+      const code = String(err?.code || '').toLowerCase();
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        showToast('Google sign-in was cancelled.', 'info');
+      } else if (code === 'auth/popup-blocked') {
+        showToast('Popup was blocked by your browser. Please allow popups and try again.', 'error');
+      } else {
+        showToast(err?.message || 'Google sign-in failed. Please try again.', 'error');
+      }
+    } finally {
+      setIsStudentGoogleSigningIn(false);
+    }
+  };
+
+  // ACTIVATE / CLAIM SECRET KEY (Server-Verified)
+  const handleClaimActivationCode = async (e: FormEvent): Promise<boolean> => {
+    e.preventDefault();
+    setAuthError('');
+    const rawInput = activationCodeInput;
+    const rawNormalized = normalizeAdminSecretInput(rawInput);
+    const cleanCode = extractAndCleanCode(rawInput);
+    if (!cleanCode && !rawNormalized) {
+      showToast('Please enter a secret activation code.', 'error');
+      return false;
+    }
+
+    const looksLikeStudentKey = /^(CLIP|AICLIP)-[A-Z0-9]+$/i.test(cleanCode);
+    const looksLikeSubAdminCode = /^SUB-[A-Z0-9-]+$/i.test(cleanCode || rawNormalized);
+
+    setIsActivating(true);
+    try {
+      // 1. Check if code is a Main Admin secret (preserve full raw string; never truncate CLIPZONE/CLIP- prefixes)
+      let adminAttempt: Awaited<ReturnType<typeof handleActivateAdminSession>> | null = null;
+      if (!looksLikeStudentKey && !looksLikeSubAdminCode) {
+        adminAttempt = await handleActivateAdminSession(rawNormalized);
+        if (adminAttempt.ok) {
+          setActivationCodeInput('');
+          setNeedsStudentGoogleSignIn(false);
+          setShowCodeInputModal(false);
+          setShowProfileModal(false);
+          setAdminInitialTab('keys');
+          setShowAdminDashboard(true);
+          showToast('⚡ Admin Mode activated successfully! 👑 (Single Device Locked)', 'success');
+          return true;
+        }
+        if (adminAttempt.serverError) {
+          showToast(adminAttempt.error || 'Unable to reach verification server.', 'error');
+          return false;
+        }
+      }
+
+      // 2. Check if code belongs to a Course Sub-Admin via server API
+      if (!looksLikeStudentKey) {
+        const subResult = await tryActivateSubAdminByCode(rawInput);
+        if (subResult.status === 'disabled') {
+          return false;
+        }
+        if (subResult.status === 'activated') {
+          setActivationCodeInput('');
+          setNeedsStudentGoogleSignIn(false);
+          setShowCodeInputModal(false);
+          setShowProfileModal(false);
+          setAdminInitialTab('courses');
+          setShowAdminDashboard(true);
+          showToast('🛡️ Sub-Admin Mode activated! Click the Logo anytime to open your course dashboard.', 'success');
+          return true;
+        }
+        if (subResult.status === 'server_error') {
+          showToast(subResult.error || 'Unable to verify Sub-Admin code right now.', 'error');
+          return false;
+        }
+        if (looksLikeSubAdminCode) {
+          showToast('Invalid Sub-Admin code. Please check the code or ask Main Admin.', 'error');
+          return false;
+        }
+      }
+
+      // 3. Ensure Firebase Authentication session before claiming student activation key
+      const deviceId = getOrCreateDeviceId();
+      const authResult = await ensureStudentAuthSession({
+        auth,
+        signInAnonymouslyFn: signInAnonymously,
+        signInWithCustomTokenFn: signInWithCustomToken,
+        deviceId,
+      });
+      const activeUser: any = authResult.user || currentUser;
+      if (authResult.user && authResult.user !== currentUser) {
+        setCurrentUser(authResult.user);
+      }
+
+      const idToken = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : '';
+      if (!idToken) {
+        if (authResult.anonymousRestricted) {
+          setNeedsStudentGoogleSignIn(true);
+        }
+        const msg = formatAuthInitFailureMessage(authResult.error, {
+          needsAdminSetup: Boolean(adminAttempt?.needsSetup),
+          context: 'student',
+        });
+        setAuthError(msg);
+        showToast(msg, 'error');
+        return false;
+      }
+
+      setNeedsStudentGoogleSignIn(false);
+      return await claimStudentKeyWithSession(cleanCode, activeUser);
     } catch (err) {
       console.error('Error claiming activation code:', err);
       showToast('Failed to claim the secret code. Please contact admin.', 'error');
@@ -5757,7 +5879,10 @@ export default function App() {
         deviceId,
       });
       if (!authResult.ok || !authResult.user) {
-        showToast(formatAuthInitFailureMessage(authResult.error), 'error');
+        if (authResult.anonymousRestricted) {
+          setNeedsStudentGoogleSignIn(true);
+        }
+        showToast(formatAuthInitFailureMessage(authResult.error, { context: 'student' }), 'error');
         return;
       }
       activeUser = authResult.user;
@@ -9074,7 +9199,7 @@ export default function App() {
 
                   <button
                     type="submit"
-                    disabled={isActivating || !activationCodeInput.trim()}
+                    disabled={isActivating || isStudentGoogleSigningIn || !activationCodeInput.trim()}
                     className="w-full bg-gradient-to-r from-blue-600 via-indigo-600 to-blue-500 hover:from-blue-500 hover:to-indigo-500 disabled:opacity-50 text-white font-black py-3.5 rounded-2xl text-xs uppercase tracking-wider shadow-lg shadow-blue-500/25 transition cursor-pointer flex items-center justify-center gap-2 active:scale-98"
                   >
                     {isActivating ? (
@@ -9086,6 +9211,41 @@ export default function App() {
                       <span>🚀 Unlock Course & Sign In</span>
                     )}
                   </button>
+
+                  {(!auth.currentUser || auth.currentUser.isAnonymous || needsStudentGoogleSignIn) && (
+                    <div className="space-y-2.5 pt-1">
+                      {needsStudentGoogleSignIn && (
+                        <div className="bg-blue-950/60 border border-blue-500/40 rounded-2xl p-3 text-left text-[11px] text-blue-200 font-semibold leading-relaxed">
+                          Guest sign-in is disabled on this site. Continue with Google below to sign in and activate your code automatically.
+                        </div>
+                      )}
+                      <div className="relative flex items-center py-0.5">
+                        <div className="grow border-t border-zinc-800" />
+                        <span className="px-2.5 text-[10px] font-bold uppercase tracking-wider text-zinc-500">or</span>
+                        <div className="grow border-t border-zinc-800" />
+                      </div>
+                      <button
+                        type="button"
+                        disabled={isStudentGoogleSigningIn || isActivating}
+                        onClick={() => handleStudentGoogleLogin(activationCodeInput)}
+                        className="w-full bg-white hover:bg-zinc-100 active:bg-zinc-200 disabled:opacity-60 text-zinc-900 font-extrabold py-3 px-4 rounded-2xl text-xs sm:text-sm border border-zinc-300 shadow-md transition cursor-pointer flex items-center justify-center gap-2.5"
+                      >
+                        <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                          <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z" />
+                          <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z" />
+                          <path fill="#FBBC05" d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z" />
+                          <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z" />
+                        </svg>
+                        <span>
+                          {isStudentGoogleSigningIn
+                            ? 'Signing in with Google...'
+                            : activationCodeInput.trim()
+                            ? 'Continue with Google & Unlock'
+                            : 'Continue with Google'}
+                        </span>
+                      </button>
+                    </div>
+                  )}
                 </form>
 
                 <div className="pt-2 border-t border-zinc-850 flex items-center justify-between gap-3 flex-wrap">
@@ -10224,12 +10384,42 @@ export default function App() {
 
                     <button
                       type="submit"
-                      disabled={isActivating || !activationCodeInput.trim()}
+                      disabled={isActivating || isStudentGoogleSigningIn || !activationCodeInput.trim()}
                       className="w-full bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-500 hover:to-red-500 disabled:opacity-50 text-white font-black py-3.5 rounded-2xl text-xs transition cursor-pointer shadow-lg shadow-rose-600/20 font-sans active:scale-[0.99] flex items-center justify-center gap-2"
                     >
                       <Zap className="w-4 h-4 fill-white" />
                       {isActivating ? 'Renewing Course...' : 'Renew & Unlock Course Access ⚡'}
                     </button>
+
+                    {(!auth.currentUser || auth.currentUser.isAnonymous || needsStudentGoogleSignIn) && (
+                      <div className="space-y-2 pt-1">
+                        {needsStudentGoogleSignIn && (
+                          <div className="bg-blue-950/60 border border-blue-500/40 rounded-2xl p-3 text-left text-[11px] text-blue-200 font-semibold leading-relaxed">
+                            Guest sign-in is disabled. Continue with Google below to verify your account and renew automatically.
+                          </div>
+                        )}
+                        <button
+                          type="button"
+                          disabled={isStudentGoogleSigningIn || isActivating}
+                          onClick={() => handleStudentGoogleLogin(activationCodeInput)}
+                          className="w-full bg-white hover:bg-zinc-100 active:bg-zinc-200 disabled:opacity-60 text-zinc-900 font-extrabold py-3 px-4 rounded-2xl text-xs sm:text-sm border border-zinc-300 shadow-md transition cursor-pointer flex items-center justify-center gap-2.5"
+                        >
+                          <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                            <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z" />
+                            <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z" />
+                            <path fill="#FBBC05" d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z" />
+                            <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z" />
+                          </svg>
+                          <span>
+                            {isStudentGoogleSigningIn
+                              ? 'Signing in with Google...'
+                              : activationCodeInput.trim()
+                              ? 'Continue with Google & Renew'
+                              : 'Continue with Google'}
+                          </span>
+                        </button>
+                      </div>
+                    )}
                   </form>
 
                   <div className="pt-4 border-t border-zinc-800/80 flex items-center justify-center gap-2">
@@ -10301,11 +10491,46 @@ export default function App() {
 
                     <button
                       type="submit"
-                      disabled={isActivating || !activationCodeInput.trim()}
+                      disabled={isActivating || isStudentGoogleSigningIn || !activationCodeInput.trim()}
                       className="w-full bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white font-bold py-3.5 rounded-2xl text-sm transition cursor-pointer shadow-lg shadow-blue-500/20 font-sans active:scale-[0.99]"
                     >
                       {isActivating ? 'Enrolling...' : 'Add course'}
                     </button>
+
+                    {(!auth.currentUser || auth.currentUser.isAnonymous || needsStudentGoogleSignIn) && (
+                      <div className="space-y-2.5 pt-1">
+                        {needsStudentGoogleSignIn && (
+                          <div className="bg-blue-950/60 border border-blue-500/40 rounded-2xl p-3 text-left text-[11px] text-blue-200 font-semibold leading-relaxed">
+                            Guest sign-in is disabled. Continue with Google below — your entered course code will unlock automatically.
+                          </div>
+                        )}
+                        <div className="relative flex items-center py-0.5">
+                          <div className="grow border-t border-zinc-800" />
+                          <span className="px-2.5 text-[10px] font-bold uppercase tracking-wider text-zinc-500">or</span>
+                          <div className="grow border-t border-zinc-800" />
+                        </div>
+                        <button
+                          type="button"
+                          disabled={isStudentGoogleSigningIn || isActivating}
+                          onClick={() => handleStudentGoogleLogin(activationCodeInput)}
+                          className="w-full bg-white hover:bg-zinc-100 active:bg-zinc-200 disabled:opacity-60 text-zinc-900 font-extrabold py-3 px-4 rounded-2xl text-xs sm:text-sm border border-zinc-300 shadow-md transition cursor-pointer flex items-center justify-center gap-2.5"
+                        >
+                          <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                            <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z" />
+                            <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z" />
+                            <path fill="#FBBC05" d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z" />
+                            <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z" />
+                          </svg>
+                          <span>
+                            {isStudentGoogleSigningIn
+                              ? 'Signing in with Google...'
+                              : activationCodeInput.trim()
+                              ? 'Continue with Google & Unlock'
+                              : 'Continue with Google'}
+                          </span>
+                        </button>
+                      </div>
+                    )}
                   </form>
                 </div>
               );
@@ -11505,7 +11730,7 @@ export default function App() {
 
                 <button
                   type="submit"
-                  disabled={isActivating || !activationCodeInput.trim()}
+                  disabled={isActivating || isStudentGoogleSigningIn || !activationCodeInput.trim()}
                   className="w-full bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white font-bold py-3.5 rounded-2xl text-sm transition cursor-pointer shadow-lg shadow-blue-500/20 flex items-center justify-center gap-2"
                 >
                   {isActivating ? (
@@ -11517,6 +11742,41 @@ export default function App() {
                     'Add course'
                   )}
                 </button>
+
+                {(!auth.currentUser || auth.currentUser.isAnonymous || needsStudentGoogleSignIn) && (
+                  <div className="space-y-2.5 pt-1">
+                    {needsStudentGoogleSignIn && (
+                      <div className="bg-blue-950/60 border border-blue-500/40 rounded-2xl p-3 text-left text-[11px] text-blue-200 font-semibold leading-relaxed">
+                        Guest sign-in is disabled. Continue with Google below — your entered course code will unlock automatically.
+                      </div>
+                    )}
+                    <div className="relative flex items-center py-0.5">
+                      <div className="grow border-t border-zinc-800" />
+                      <span className="px-2.5 text-[10px] font-bold uppercase tracking-wider text-zinc-500">or</span>
+                      <div className="grow border-t border-zinc-800" />
+                    </div>
+                    <button
+                      type="button"
+                      disabled={isStudentGoogleSigningIn || isActivating}
+                      onClick={() => handleStudentGoogleLogin(activationCodeInput)}
+                      className="w-full bg-white hover:bg-zinc-100 active:bg-zinc-200 disabled:opacity-60 text-zinc-900 font-extrabold py-3 px-4 rounded-2xl text-xs sm:text-sm border border-zinc-300 shadow-md transition cursor-pointer flex items-center justify-center gap-2.5"
+                    >
+                      <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                        <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z" />
+                        <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z" />
+                        <path fill="#FBBC05" d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z" />
+                        <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z" />
+                      </svg>
+                      <span>
+                        {isStudentGoogleSigningIn
+                          ? 'Signing in with Google...'
+                          : activationCodeInput.trim()
+                          ? 'Continue with Google & Unlock'
+                          : 'Continue with Google'}
+                      </span>
+                    </button>
+                  </div>
+                )}
               </form>
             </motion.div>
           </div>

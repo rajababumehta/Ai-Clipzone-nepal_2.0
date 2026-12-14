@@ -40,9 +40,16 @@ test('isAnonymousAuthRestrictedError detects Firebase ADMIN_ONLY_OPERATION', () 
   );
   assert.equal(isAnonymousAuthRestrictedError(new Error('network timeout')), false);
 
-  const msg = formatAuthInitFailureMessage({ code: 'auth/admin-restricted-operation' }, { needsAdminSetup: true });
-  assert.match(msg, /Google Admin/i);
-  assert.match(msg, /Anonymous Sign-In/i);
+  const adminMsg = formatAuthInitFailureMessage(
+    { code: 'auth/admin-restricted-operation' },
+    { needsAdminSetup: true, context: 'admin' }
+  );
+  assert.match(adminMsg, /Google Admin/i);
+  assert.match(adminMsg, /Anonymous Sign-In/i);
+
+  const studentMsg = formatAuthInitFailureMessage({ code: 'auth/admin-restricted-operation' });
+  assert.match(studentMsg, /Continue with Google/i);
+  assert.doesNotMatch(studentMsg, /Admin Login/i);
 });
 
 test('ensureStudentAuthSession uses /api/auth/guest-token when Anonymous Auth is disabled', async () => {
