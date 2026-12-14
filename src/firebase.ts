@@ -1,6 +1,6 @@
 import { initializeApp } from 'firebase/app';
 import { getAuth } from 'firebase/auth';
-import { initializeFirestore, setLogLevel, persistentLocalCache, persistentMultipleTabManager } from 'firebase/firestore';
+import { initializeFirestore, setLogLevel, persistentLocalCache, persistentMultipleTabManager, doc, getDocFromServer } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
 // Initialize Firebase
@@ -113,6 +113,11 @@ export function markFirestoreQuotaExceeded(): void {
       localStorage.setItem(QUOTA_COOLDOWN_KEY, String(until));
     }
   } catch {}
+  try {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('hamrolms:quota-cooldown', { detail: { until } }));
+    }
+  } catch {}
 }
 
 export function isFirestoreQuotaCooldownActive(): boolean {
@@ -181,19 +186,30 @@ export function clearCachedRestBootstrap(): void {
   } catch {}
 }
 
-export async function fetchServerPublicCatalog(timeoutMs = 5000): Promise<PublicBootstrapSnapshot | null> {
+export async function fetchServerPublicCatalog(
+  timeoutMs = 5000,
+  forceFresh = false
+): Promise<PublicBootstrapSnapshot | null> {
   if (typeof fetch === 'undefined' || typeof window === 'undefined') return null;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch('/api/public-catalog', {
+    const endpoint = forceFresh ? '/api/public-catalog?fresh=1' : '/api/public-catalog';
+    const res = await fetch(endpoint, {
       signal: controller.signal,
-      cache: 'no-store',
+      ...(forceFresh ? { cache: 'no-store' as RequestCache } : {}),
     });
+    if (res.status === 429) {
+      markFirestoreQuotaExceeded();
+      return null;
+    }
     if (!res.ok) return null;
     const json = await res.json();
     if (!json || typeof json !== 'object') return null;
-    return {
+    if (json.quotaCooldownActive) {
+      markFirestoreQuotaExceeded();
+    }
+    const snap: PublicBootstrapSnapshot = {
       courses: Array.isArray(json.courses) ? json.courses : null,
       config: {
         deletedCourseIds: Array.isArray(json.deletedCourseIds) ? json.deletedCourseIds : [],
@@ -209,6 +225,10 @@ export async function fetchServerPublicCatalog(timeoutMs = 5000): Promise<Public
       faqs: Array.isArray(json.faqs) ? json.faqs : null,
       liveSessions: Array.isArray(json.liveSessions) ? json.liveSessions : null,
     };
+    if (snap.liveFetched) {
+      writeCachedRestBootstrap(snap);
+    }
+    return snap;
   } catch {
     return null;
   } finally {
@@ -338,6 +358,7 @@ async function fetchRestActiveSubAdminsSafe(
               value: { stringValue: 'active' },
             },
           },
+          limit: 100,
         },
       }),
     });
@@ -415,32 +436,43 @@ export async function fetchCoreCatalogViaRest(timeoutMs = 5000, forceFresh = fal
     };
   }
 
+  const cached = !forceFresh ? readCachedRestBootstrap() : null;
   const isOffline = typeof navigator !== 'undefined' && !navigator.onLine;
-  if (isOffline) {
-    const cached = readCachedRestBootstrap();
-    if (cached && cached.courses) {
-      return {
-        courses: cached.courses,
-        config: cached.config,
-        subAdmins: cached.subAdmins,
-        subAdminsResolved: Boolean(cached.subAdminsResolved ?? (Array.isArray(cached.subAdmins) && cached.subAdmins.length > 0)),
-        hiddenCourseIds: cached.hiddenCourseIds || [],
-        liveFetched: Boolean(cached.liveFetched),
-        coursesSeeded: Boolean(cached.coursesSeeded || cached.config?.courses_seeded),
-      };
-    }
+  if (!forceFresh && cached && cached.courses && (isOffline || cached.liveFetched === true)) {
+    return {
+      courses: cached.courses,
+      config: cached.config,
+      subAdmins: cached.subAdmins,
+      subAdminsResolved: Boolean(cached.subAdminsResolved ?? (Array.isArray(cached.subAdmins) && cached.subAdmins.length > 0)),
+      hiddenCourseIds: cached.hiddenCourseIds || [],
+      liveFetched: Boolean(cached.liveFetched),
+      coursesSeeded: Boolean(cached.coursesSeeded || cached.config?.courses_seeded),
+    };
+  }
+
+  // Prefer server/CDN-cached /api/public-catalog before hitting Firestore REST directly from every client
+  const srvFirst = await fetchServerPublicCatalog(timeoutMs, forceFresh);
+  if (srvFirst && (srvFirst.liveFetched || !canUseFirestoreRest())) {
+    return {
+      courses: srvFirst.courses ?? (Array.isArray(boot?.courses) ? boot.courses : null),
+      config: srvFirst.config ?? null,
+      subAdmins: srvFirst.subAdmins ?? (Array.isArray(boot?.subAdmins) ? boot.subAdmins : null),
+      subAdminsResolved: Boolean(srvFirst.subAdminsResolved || (boot?.subAdminsResolved && boot?.liveFetched)),
+      hiddenCourseIds: srvFirst.hiddenCourseIds ?? (Array.isArray(boot?.hiddenCourseIds) ? boot.hiddenCourseIds.map(String) : []),
+      liveFetched: Boolean(srvFirst.liveFetched),
+      coursesSeeded: Boolean(srvFirst.coursesSeeded || srvFirst.config?.courses_seeded || boot?.coursesSeeded),
+    };
   }
 
   if (!canUseFirestoreRest()) {
-    const srv = await fetchServerPublicCatalog(timeoutMs);
     return {
-      courses: srv?.courses ?? (Array.isArray(boot?.courses) ? boot.courses : null),
-      config: srv?.config ?? null,
-      subAdmins: srv?.subAdmins ?? (Array.isArray(boot?.subAdmins) ? boot.subAdmins : null),
-      subAdminsResolved: Boolean(srv?.subAdminsResolved || (boot?.subAdminsResolved && boot?.liveFetched)),
-      hiddenCourseIds: srv?.hiddenCourseIds ?? (Array.isArray(boot?.hiddenCourseIds) ? boot.hiddenCourseIds.map(String) : []),
-      liveFetched: Boolean(srv?.liveFetched),
-      coursesSeeded: Boolean(srv?.coursesSeeded || srv?.config?.courses_seeded || boot?.coursesSeeded),
+      courses: srvFirst?.courses ?? (Array.isArray(boot?.courses) ? boot.courses : null),
+      config: srvFirst?.config ?? null,
+      subAdmins: srvFirst?.subAdmins ?? (Array.isArray(boot?.subAdmins) ? boot.subAdmins : null),
+      subAdminsResolved: Boolean(srvFirst?.subAdminsResolved || (boot?.subAdminsResolved && boot?.liveFetched)),
+      hiddenCourseIds: srvFirst?.hiddenCourseIds ?? (Array.isArray(boot?.hiddenCourseIds) ? boot.hiddenCourseIds.map(String) : []),
+      liveFetched: Boolean(srvFirst?.liveFetched),
+      coursesSeeded: Boolean(srvFirst?.coursesSeeded || srvFirst?.config?.courses_seeded || boot?.coursesSeeded),
     };
   }
 
@@ -469,27 +501,25 @@ export async function fetchCoreCatalogViaRest(timeoutMs = 5000, forceFresh = fal
       return { courses, config, subAdmins, subAdminsResolved, hiddenCourseIds, liveFetched: bothLive, coursesSeeded };
     }
 
-    const srv = await fetchServerPublicCatalog(timeoutMs);
-    if (srv) {
+    if (srvFirst) {
       return {
-        courses: srv.courses ?? courses,
-        config: srv.config ?? config,
-        subAdmins: srv.subAdmins ?? subAdmins,
-        subAdminsResolved: Boolean(srv.subAdminsResolved),
-        hiddenCourseIds: srv.hiddenCourseIds ?? (Array.isArray(boot?.hiddenCourseIds) ? boot.hiddenCourseIds.map(String) : []),
-        liveFetched: Boolean(srv.liveFetched),
-        coursesSeeded: Boolean(srv.coursesSeeded || srv.config?.courses_seeded || config?.courses_seeded),
+        courses: srvFirst.courses ?? courses,
+        config: srvFirst.config ?? config,
+        subAdmins: srvFirst.subAdmins ?? subAdmins,
+        subAdminsResolved: Boolean(srvFirst.subAdminsResolved),
+        hiddenCourseIds: srvFirst.hiddenCourseIds ?? (Array.isArray(boot?.hiddenCourseIds) ? boot.hiddenCourseIds.map(String) : []),
+        liveFetched: Boolean(srvFirst.liveFetched),
+        coursesSeeded: Boolean(srvFirst.coursesSeeded || srvFirst.config?.courses_seeded || config?.courses_seeded),
       };
     }
-    const emergencyCached = readCachedRestBootstrap();
     return {
-      courses: courses ?? emergencyCached?.courses ?? null,
-      config: config ?? emergencyCached?.config ?? null,
-      subAdmins: subAdmins ?? emergencyCached?.subAdmins ?? null,
-      subAdminsResolved: Boolean(subAdmins !== null || emergencyCached?.subAdminsResolved),
-      hiddenCourseIds: emergencyCached?.hiddenCourseIds ?? (Array.isArray(boot?.hiddenCourseIds) ? boot.hiddenCourseIds.map(String) : []),
+      courses: courses ?? null,
+      config: config ?? null,
+      subAdmins: subAdmins ?? null,
+      subAdminsResolved: Boolean(subAdmins !== null),
+      hiddenCourseIds: Array.isArray(boot?.hiddenCourseIds) ? boot.hiddenCourseIds.map(String) : [],
       liveFetched: false,
-      coursesSeeded: Boolean(config?.courses_seeded ?? emergencyCached?.coursesSeeded),
+      coursesSeeded: false,
     };
   } finally {
     clearTimeout(timer);
@@ -524,26 +554,46 @@ export async function resolveProxyMediaToDataUrl(rawUrl?: string): Promise<strin
 
 export async function fetchSecondarySettingsViaRest(timeoutMs = 2500, forceFresh = false): Promise<SecondarySettingsSnapshot> {
   const boot = getSsrBootstrapClient();
-  const isOffline = typeof navigator !== 'undefined' && !navigator.onLine;
-  if (isOffline) {
-    const cached = readCachedRestBootstrap();
-    if (cached && (cached.siteSettings || cached.paymentQr)) {
-      return {
-        siteSettings: cached.siteSettings,
-        paymentQr: cached.paymentQr,
-        faqs: cached.faqs,
-        liveSessions: cached.liveSessions,
-      };
-    }
+  if (
+    !forceFresh &&
+    boot?.liveFetched === true &&
+    boot.siteSettings &&
+    typeof boot.siteSettings === 'object'
+  ) {
+    return {
+      siteSettings: boot.siteSettings || null,
+      paymentQr: boot.paymentQr || null,
+      faqs: Array.isArray(boot.faqs) ? boot.faqs : null,
+      liveSessions: Array.isArray(boot.liveSessions) ? boot.liveSessions : null,
+    };
+  }
+
+  const cached = !forceFresh ? readCachedRestBootstrap() : null;
+  if (!forceFresh && cached && (cached.siteSettings || cached.paymentQr || cached.faqs || cached.liveSessions)) {
+    return {
+      siteSettings: cached.siteSettings,
+      paymentQr: cached.paymentQr,
+      faqs: cached.faqs,
+      liveSessions: cached.liveSessions,
+    };
+  }
+
+  const srvFirst = await fetchServerPublicCatalog(timeoutMs, forceFresh);
+  if (srvFirst && (srvFirst.liveFetched || !canUseFirestoreRest())) {
+    return {
+      siteSettings: srvFirst.siteSettings ?? (boot?.liveFetched ? boot.siteSettings ?? null : null),
+      paymentQr: srvFirst.paymentQr ?? (boot?.liveFetched ? boot.paymentQr ?? null : null),
+      faqs: srvFirst.faqs ?? null,
+      liveSessions: srvFirst.liveSessions ?? null,
+    };
   }
 
   if (!canUseFirestoreRest()) {
-    const srv = await fetchServerPublicCatalog(timeoutMs);
     return {
-      siteSettings: srv?.siteSettings ?? (boot?.liveFetched ? boot.siteSettings ?? null : null),
-      paymentQr: srv?.paymentQr ?? (boot?.liveFetched ? boot.paymentQr ?? null : null),
-      faqs: srv?.faqs ?? null,
-      liveSessions: srv?.liveSessions ?? null,
+      siteSettings: srvFirst?.siteSettings ?? (boot?.liveFetched ? boot.siteSettings ?? null : null),
+      paymentQr: srvFirst?.paymentQr ?? (boot?.liveFetched ? boot.paymentQr ?? null : null),
+      faqs: srvFirst?.faqs ?? null,
+      liveSessions: srvFirst?.liveSessions ?? null,
     };
   }
 
@@ -551,7 +601,6 @@ export async function fetchSecondarySettingsViaRest(timeoutMs = 2500, forceFresh
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    // If SSR just fetched fresh siteSettings/paymentQr on this request, avoid duplicate REST reads for them
     const ssrHasSiteSettings = Boolean(
       !forceFresh &&
       boot?.liveFetched === true &&
@@ -564,6 +613,11 @@ export async function fetchSecondarySettingsViaRest(timeoutMs = 2500, forceFresh
       boot.paymentQr &&
       typeof boot.paymentQr === 'object'
     );
+    const ssrHasFaqs = Boolean(
+      !forceFresh &&
+      boot?.liveFetched === true &&
+      Array.isArray(boot.faqs)
+    );
     const ssrHasLiveSessions = Boolean(
       !forceFresh &&
       boot?.liveFetched === true &&
@@ -573,7 +627,7 @@ export async function fetchSecondarySettingsViaRest(timeoutMs = 2500, forceFresh
     const [siteSettings, paymentQr, faqsDoc, liveSessionsRaw] = await Promise.all([
       ssrHasSiteSettings ? Promise.resolve(boot!.siteSettings || null) : fetchRestDocSafe(baseUrl, 'system/site_settings', controller.signal),
       ssrHasPaymentQr ? Promise.resolve(boot!.paymentQr || null) : fetchRestDocSafe(baseUrl, 'system/payment_qr', controller.signal),
-      fetchRestDocSafe(baseUrl, 'system/faqs', controller.signal),
+      ssrHasFaqs ? Promise.resolve({ items: boot!.faqs }) : fetchRestDocSafe(baseUrl, 'system/faqs', controller.signal),
       ssrHasLiveSessions ? Promise.resolve(boot!.liveSessions || []) : fetchRestCollectionSafe(baseUrl, 'live_sessions', 50, controller.signal),
     ]);
     const liveSessions = Array.isArray(liveSessionsRaw)
@@ -585,18 +639,15 @@ export async function fetchSecondarySettingsViaRest(timeoutMs = 2500, forceFresh
       faqs: Array.isArray(faqsDoc?.items) ? faqsDoc.items : null,
       liveSessions,
     };
-    if (siteSettings || paymentQr || liveSessions) {
+    if (siteSettings || paymentQr || liveSessions || result.faqs) {
       writeCachedRestBootstrap(result);
-    } else {
-      const srv = await fetchServerPublicCatalog(timeoutMs);
-      if (srv) {
-        return {
-          siteSettings: srv.siteSettings ?? result.siteSettings,
-          paymentQr: srv.paymentQr ?? result.paymentQr,
-          faqs: srv.faqs ?? result.faqs,
-          liveSessions: srv.liveSessions ?? result.liveSessions,
-        };
-      }
+    } else if (srvFirst) {
+      return {
+        siteSettings: srvFirst.siteSettings ?? result.siteSettings,
+        paymentQr: srvFirst.paymentQr ?? result.paymentQr,
+        faqs: srvFirst.faqs ?? result.faqs,
+        liveSessions: srvFirst.liveSessions ?? result.liveSessions,
+      };
     }
     return result;
   } finally {
@@ -703,4 +754,40 @@ export function handleFirestoreError(
 ): never {
   const errInfo = reportFirestoreNonFatal(error, operationType, path);
   throw new Error(JSON.stringify(errInfo));
+}
+
+let connectionTestedOnce = false;
+export async function testConnection(): Promise<void> {
+  if (connectionTestedOnce) return;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+  if (isFirestoreQuotaCooldownActive()) return;
+  if (getSsrBootstrapClient()?.liveFetched === true) {
+    connectionTestedOnce = true;
+    return;
+  }
+  try {
+    if (typeof sessionStorage !== 'undefined' && sessionStorage.getItem('clipzone_conn_tested') === '1') {
+      connectionTestedOnce = true;
+      return;
+    }
+  } catch {}
+  connectionTestedOnce = true;
+  try {
+    await getDocFromServer(doc(db, 'test', 'connection'));
+    try {
+      if (typeof sessionStorage !== 'undefined') {
+        sessionStorage.setItem('clipzone_conn_tested', '1');
+      }
+    } catch {}
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('the client is offline')) {
+      console.error('Please check your Firebase configuration.');
+    } else if (isFirestoreQuotaError(error)) {
+      markFirestoreQuotaExceeded();
+    }
+  }
+}
+
+if (typeof window !== 'undefined') {
+  void testConnection();
 }

@@ -3567,7 +3567,7 @@ function mergePublicInstructors(courses, subAdmins) {
   }
   return Array.from(bySlug.values());
 }
-var CATALOG_CACHE_TTL_MS = 2e4;
+var CATALOG_CACHE_TTL_MS = 18e4;
 var QUOTA_COOLDOWN_MS = 18e4;
 var cachedCatalogSnapshot = null;
 var cachedCatalogAt = 0;
@@ -3803,7 +3803,8 @@ async function resolvePublicMediaAsset(kind, key = "") {
                   op: "EQUAL",
                   value: { stringValue: "active" }
                 }
-              }
+              },
+              limit: 100
             }
           })
         }, 5e3);
@@ -3916,6 +3917,28 @@ function sanitizePublicSubAdminRecord(item) {
     courseTitles: Array.isArray(item.courseTitles) ? item.courseTitles.map(String).filter(Boolean) : [],
     avatarUrl: rawAvatar ? compactMediaField(rawAvatar, `/api/media/subadmin/${encodeURIComponent(safeId)}`) : void 0,
     status: "active"
+  };
+}
+function sanitizePublicLiveSession(item, docId = "") {
+  if (!item || typeof item !== "object") return null;
+  const id = String(docId || item.id || "").trim();
+  const title = String(item.title || "").trim();
+  const courseId = String(item.courseId || "").trim();
+  if (!id || !title || !courseId) return null;
+  return {
+    id,
+    courseId,
+    courseTitle: String(item.courseTitle || ""),
+    title,
+    ...item.description ? { description: String(item.description) } : {},
+    ...item.scheduledDate ? { scheduledDate: String(item.scheduledDate) } : {},
+    ...item.scheduledTime ? { scheduledTime: String(item.scheduledTime) } : {},
+    ...item.durationMinutes ? { durationMinutes: String(item.durationMinutes) } : {},
+    status: item.status === "live" || item.status === "ended" ? item.status : "scheduled",
+    hostName: String(item.hostName || "Instructor"),
+    createdByRole: item.createdByRole === "sub_admin" ? "sub_admin" : "main_admin",
+    createdAt: Number(item.createdAt || 0),
+    updatedAt: Number(item.updatedAt || item.createdAt || 0)
   };
 }
 function normalizeCompactPaymentConfig(pc, courseId) {
@@ -4038,18 +4061,19 @@ async function fetchJsonWithTimeout(url, init = {}, timeoutMs = 6500) {
     clearTimeout(timer);
   }
 }
-async function fetchPublicCatalogSnapshot() {
+async function fetchPublicCatalogSnapshot(opts = {}) {
+  const forceFresh = Boolean(opts && opts.forceFresh);
   const now = Date.now();
-  if (cachedCatalogSnapshot && now - cachedCatalogAt < CATALOG_CACHE_TTL_MS) {
+  if (!forceFresh && cachedCatalogSnapshot && now - cachedCatalogAt < CATALOG_CACHE_TTL_MS) {
     return cachedCatalogSnapshot;
   }
   if (now < quotaBlockedUntil) {
     return cachedCatalogSnapshot || buildFallbackCatalogSnapshot();
   }
-  if (inflightCatalogPromise) {
+  if (!forceFresh && inflightCatalogPromise) {
     return inflightCatalogPromise;
   }
-  inflightCatalogPromise = (async () => {
+  const runFetchPromise = (async () => {
     const localSnap = readLocalSnapshotSafe();
     const nextMediaReg = createEmptyMediaRegistry();
     let deletedIds = Array.isArray(localSnap?.deletedCourseIds) ? localSnap.deletedCourseIds.map(String) : [];
@@ -4066,12 +4090,14 @@ async function fetchPublicCatalogSnapshot() {
     let rawSiteSettings = localSnap?.siteSettings || null;
     registerSiteSettingsMediaAssets(nextMediaReg, rawSiteSettings);
     let paymentQr = localSnap?.paymentQr || null;
+    let faqs = Array.isArray(localSnap?.faqs) ? localSnap.faqs.slice(0, 50) : null;
+    let liveSessions = Array.isArray(localSnap?.liveSessions) ? localSnap.liveSessions.map((s) => sanitizePublicLiveSession(s)).filter(Boolean).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)).slice(0, 50) : null;
     let liveFetched = false;
     let coursesFetched = false;
     let subAdminsFetched = false;
     try {
       const baseUrl = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/${FIREBASE_DATABASE_ID}/documents`;
-      const [configJson, coursesJson, subAdminsJson, siteSettingsJson, paymentQrJson] = await Promise.all([
+      const [configJson, coursesJson, subAdminsJson, siteSettingsJson, paymentQrJson, faqsJson, liveSessionsJson] = await Promise.all([
         fetchJsonWithTimeout(`${baseUrl}/system/config`, {}, 6500),
         fetchJsonWithTimeout(`${baseUrl}:runQuery`, {
           method: "POST",
@@ -4109,12 +4135,24 @@ async function fetchPublicCatalogSnapshot() {
                   op: "EQUAL",
                   value: { stringValue: "active" }
                 }
-              }
+              },
+              limit: 100
             }
           })
         }, 8500),
         fetchJsonWithTimeout(`${baseUrl}/system/site_settings`, {}, 6500),
-        fetchJsonWithTimeout(`${baseUrl}/system/payment_qr`, {}, 6500)
+        fetchJsonWithTimeout(`${baseUrl}/system/payment_qr`, {}, 6500),
+        fetchJsonWithTimeout(`${baseUrl}/system/faqs`, {}, 6500),
+        fetchJsonWithTimeout(`${baseUrl}:runQuery`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            structuredQuery: {
+              from: [{ collectionId: "live_sessions" }],
+              limit: 50
+            }
+          })
+        }, 8500)
       ]);
       let configUpdateMs = 0;
       if (configJson?.fields) {
@@ -4136,6 +4174,23 @@ async function fetchPublicCatalogSnapshot() {
       }
       if (paymentQrJson?.fields) {
         paymentQr = fromFirestoreDoc2(paymentQrJson);
+      }
+      if (faqsJson?.fields) {
+        const faqsDoc = fromFirestoreDoc2(faqsJson);
+        if (Array.isArray(faqsDoc?.items)) {
+          faqs = faqsDoc.items.slice(0, 50);
+        }
+      }
+      if (Array.isArray(liveSessionsJson)) {
+        const parsedLive = [];
+        for (const row of liveSessionsJson) {
+          if (!row?.document?.fields) continue;
+          const d = fromFirestoreDoc2(row.document);
+          const docId = String(row.document.name?.split("/").pop() || d.id || "");
+          const clean = sanitizePublicLiveSession(d, docId);
+          if (clean) parsedLive.push(clean);
+        }
+        liveSessions = parsedLive.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)).slice(0, 50);
       }
       let maxFirestoreUpdateMs = configUpdateMs;
       if (Array.isArray(coursesJson)) {
@@ -4270,8 +4325,8 @@ async function fetchPublicCatalogSnapshot() {
       coursesSeeded,
       siteSettings: compactSiteSettingsForPublic(rawSiteSettings),
       paymentQr: compactPaymentQrForPublic(paymentQr),
-      faqs: Array.isArray(localSnap?.faqs) ? localSnap.faqs : null,
-      liveSessions: Array.isArray(localSnap?.liveSessions) ? localSnap.liveSessions : null,
+      faqs,
+      liveSessions,
       liveFetched,
       quotaCooldownActive: Date.now() < quotaBlockedUntil
     };
@@ -4281,10 +4336,15 @@ async function fetchPublicCatalogSnapshot() {
     }
     return snapshot;
   })();
+  if (!forceFresh) {
+    inflightCatalogPromise = runFetchPromise;
+  }
   try {
-    return await inflightCatalogPromise;
+    return await runFetchPromise;
   } finally {
-    inflightCatalogPromise = null;
+    if (!forceFresh) {
+      inflightCatalogPromise = null;
+    }
   }
 }
 function buildSitemapXmlFromCatalog(origin, courses, instructors) {
@@ -4921,14 +4981,23 @@ function mountSharedApiMiddlewareAndRoutes(app2) {
       return res.redirect(302, "/institute-logo-512.webp");
     }
   });
-  app2.get("/api/public-catalog", async (_req, res) => {
+  app2.get("/api/public-catalog", async (req, res) => {
     try {
+      const forceFresh = String(req.query?.fresh || "") === "1";
       const [catalog, localSnap] = await Promise.all([
-        fetchPublicCatalogSnapshot(),
+        fetchPublicCatalogSnapshot({ forceFresh }),
         Promise.resolve(readLocalCatalogSnapshot())
       ]);
       const publicSubAdmins = (catalog.subAdmins || []).map(toSanitizedPublicSubAdmin).filter(Boolean);
-      res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+      if (forceFresh) {
+        res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+      } else if (catalog.liveFetched && !catalog.quotaCooldownActive) {
+        res.setHeader("Cache-Control", "public, max-age=30, s-maxage=120, stale-while-revalidate=600");
+        res.setHeader("CDN-Cache-Control", "public, s-maxage=120, stale-while-revalidate=600");
+      } else {
+        res.setHeader("Cache-Control", "public, max-age=15, s-maxage=30, stale-while-revalidate=120");
+        res.setHeader("CDN-Cache-Control", "public, s-maxage=30, stale-while-revalidate=120");
+      }
       res.json({
         courses: catalog.courses || [],
         instructors: catalog.instructors || [],
@@ -5115,6 +5184,28 @@ function mountSharedApiMiddlewareAndRoutes(app2) {
       res.status(500).json({ error: "Unable to verify Main Admin credentials." });
     }
   });
+  app2.post("/api/auth/guest-token", authLimiter, async (req, res) => {
+    try {
+      const adminAuth = getAdminAuth();
+      if (!adminAuth) {
+        return res.status(503).json({
+          ok: false,
+          code: "SERVER_CONFIG_REQUIRED",
+          error: "Firebase Anonymous Sign-In is disabled and server Admin SDK credentials are not configured."
+        });
+      }
+      const deviceId = String(req.body?.deviceId || req.headers["x-device-id"] || "").trim().slice(0, 128);
+      if (!deviceId) {
+        return res.status(400).json({ ok: false, error: "Device identifier is required." });
+      }
+      const guestUid = `stu_${crypto5.randomBytes(12).toString("hex")}`;
+      const customToken = await adminAuth.createCustomToken(guestUid, { role: "student_guest" });
+      res.setHeader("Cache-Control", "no-store");
+      res.json({ ok: true, customToken, uid: guestUid });
+    } catch {
+      res.status(500).json({ ok: false, error: "Unable to initialize guest authentication session." });
+    }
+  });
   app2.post("/api/subadmin/login", authLimiter, async (req, res) => {
     try {
       const code = normalizeAdminSecret(req.body?.code);
@@ -5131,7 +5222,13 @@ function mountSharedApiMiddlewareAndRoutes(app2) {
         return res.status(401).json({ error: "Invalid or expired authentication token." });
       }
       const callerUid = caller?.uid || "";
-      const subSnap = await db.collection("sub_admins").doc(code).get().catch(() => null);
+      let subSnap = null;
+      let dbReadError = null;
+      try {
+        subSnap = await db.collection("sub_admins").doc(code).get();
+      } catch (err) {
+        dbReadError = err;
+      }
       let subData = subSnap && subSnap.exists ? subSnap.data() : null;
       let subDocId = subSnap?.id || code;
       if (!subData) {
@@ -5142,6 +5239,12 @@ function mountSharedApiMiddlewareAndRoutes(app2) {
         }
       }
       if (!subData) {
+        if (dbReadError && !adminDb) {
+          return res.status(503).json({
+            error: "Sub-Admin verification requires Firebase Admin SDK credentials (FIREBASE_SERVICE_ACCOUNT_JSON) on the server, or Anonymous Sign-In enabled in Firebase Console.",
+            code: "SERVER_CONFIG_REQUIRED"
+          });
+        }
         return res.status(404).json({ error: "Sub-Admin code not found." });
       }
       if (subData.status === "disabled") {
@@ -5151,6 +5254,15 @@ function mountSharedApiMiddlewareAndRoutes(app2) {
       if (subData.courseId && !courseIds.includes(String(subData.courseId))) {
         courseIds.unshift(String(subData.courseId));
       }
+      let customToken = null;
+      let effectiveUid = callerUid;
+      if (!effectiveUid && adminAuth) {
+        const safeSubUid = `subadmin_${code.toLowerCase().replace(/[^a-z0-9_-]/g, "_").slice(0, 64)}`;
+        customToken = await adminAuth.createCustomToken(safeSubUid, { role: "sub_admin", subAdminCode: code }).catch(() => null);
+        if (customToken) {
+          effectiveUid = safeSubUid;
+        }
+      }
       const profileId = String(subData.publicProfileId || deriveServerSubAdminProfileId2(code));
       const now = Date.now();
       const patch = {
@@ -5159,7 +5271,7 @@ function mountSharedApiMiddlewareAndRoutes(app2) {
         updatedAt: now,
         publicProfileId: profileId
       };
-      if (callerUid) patch.activeUid = callerUid;
+      if (effectiveUid) patch.activeUid = effectiveUid;
       const writeDb = adminDb || db;
       await writeDb.collection("sub_admins").doc(code).set(patch, { merge: true }).catch(() => {
       });
@@ -5173,16 +5285,16 @@ function mountSharedApiMiddlewareAndRoutes(app2) {
           courseTitles: Array.isArray(subData.courseTitles) ? subData.courseTitles : [],
           ...subData.avatarUrl ? { avatarUrl: String(subData.avatarUrl) } : {},
           status: subData.status || "active",
-          ...callerUid ? { activeUid: callerUid } : {},
+          ...effectiveUid ? { activeUid: effectiveUid } : {},
           updatedAt: now
         },
         { merge: true }
       ).catch(() => {
       });
-      if (callerUid && adminDb) {
-        await adminDb.collection("sub_admin_uid_links").doc(callerUid).set(
+      if (effectiveUid && adminDb) {
+        await adminDb.collection("sub_admin_uid_links").doc(effectiveUid).set(
           {
-            uid: callerUid,
+            uid: effectiveUid,
             subAdminCode: code,
             courseId: String(subData.courseId || courseIds[0] || ""),
             courseIds,
@@ -5211,13 +5323,14 @@ function mountSharedApiMiddlewareAndRoutes(app2) {
       res.json({
         ok: true,
         subToken,
+        customToken,
         subAdmin: {
           ...subData,
           id: subDocId,
           code,
           courseIds,
           publicProfileId: profileId,
-          ...callerUid ? { activeUid: callerUid } : {},
+          ...effectiveUid ? { activeUid: effectiveUid } : {},
           activeDeviceId: deviceId,
           lastLoginAt: now
         }
@@ -5544,22 +5657,121 @@ function mountSharedApiMiddlewareAndRoutes(app2) {
         return res.status(403).json({ error: "Forbidden." });
       }
       const queryDb = adminDb || db;
-      if (adminCtx.role === "main_admin") {
-        const snap2 = await queryDb.collection("activation_keys").get();
-        const keys2 = [];
-        snap2.forEach((d) => keys2.push({ id: d.id, code: d.id, ...d.data() }));
+      const body = req.body && typeof req.body === "object" ? req.body : {};
+      const exactCode = typeof body.exactCode === "string" ? normalizeAdminSecret(body.exactCode) : "";
+      const statusFilter = body.statusFilter === "unused" || body.statusFilter === "used" || body.statusFilter === "expired" ? body.statusFilter : "all";
+      const reqCourseId = typeof body.courseId === "string" && body.courseId !== "all" ? body.courseId.trim() : "";
+      const includeAll = Boolean(body.includeAll);
+      const pageLimit = includeAll ? 500 : Math.max(1, Math.min(200, Number(body.limit) || 50));
+      const cursorCreatedAt = typeof body.cursorCreatedAt === "number" && Number.isFinite(body.cursorCreatedAt) && body.cursorCreatedAt > 0 ? body.cursorCreatedAt : null;
+      const includeStats = Boolean(body.includeStats);
+      const allowedSubCourses = adminCtx.role === "sub_admin" ? (adminCtx.assignedCourseIds || []).slice(0, 10) : [];
+      if (adminCtx.role === "sub_admin" && allowedSubCourses.length === 0) {
+        return res.json({
+          ok: true,
+          keys: [],
+          hasMore: false,
+          nextCursorCreatedAt: null,
+          ...includeStats ? { stats: { total: 0, used: 0, unused: 0, expired: 0 } } : {}
+        });
+      }
+      if (exactCode) {
+        const docSnap = await queryDb.collection("activation_keys").doc(exactCode).get().catch(() => null);
+        if (!docSnap?.exists) {
+          return res.json({ ok: true, keys: [], hasMore: false, nextCursorCreatedAt: null });
+        }
+        const d = docSnap.data() || {};
+        if (adminCtx.role === "sub_admin" && !allowedSubCourses.includes(String(d.courseId || ""))) {
+          return res.json({ ok: true, keys: [], hasMore: false, nextCursorCreatedAt: null });
+        }
         res.setHeader("Cache-Control", "no-store");
-        return res.json({ ok: true, keys: keys2 });
+        return res.json({
+          ok: true,
+          keys: [{ id: docSnap.id, code: docSnap.id, ...d }],
+          hasMore: false,
+          nextCursorCreatedAt: null
+        });
       }
-      const allowed = (adminCtx.assignedCourseIds || []).slice(0, 10);
-      if (allowed.length === 0) {
-        return res.json({ ok: true, keys: [] });
+      const buildBaseQuery = (withOrder, withCursor) => {
+        let q = queryDb.collection("activation_keys");
+        if (adminCtx.role === "sub_admin") {
+          const effectiveCourse = reqCourseId && allowedSubCourses.includes(reqCourseId) ? reqCourseId : "";
+          if (effectiveCourse) {
+            q = q.where("courseId", "==", effectiveCourse);
+          } else if (allowedSubCourses.length === 1) {
+            q = q.where("courseId", "==", allowedSubCourses[0]);
+          } else {
+            q = q.where("courseId", "in", allowedSubCourses);
+          }
+        } else if (reqCourseId) {
+          q = q.where("courseId", "==", reqCourseId);
+        }
+        if (statusFilter !== "all") {
+          q = q.where("status", "==", statusFilter);
+        }
+        if (withOrder) {
+          if (withCursor && cursorCreatedAt !== null) {
+            q = q.where("createdAt", "<", cursorCreatedAt);
+          }
+          q = q.orderBy("createdAt", "desc");
+        }
+        return q.limit(withOrder ? pageLimit + 1 : Math.max(pageLimit * 3, 150));
+      };
+      let snap = null;
+      let usedFallback = false;
+      try {
+        snap = await buildBaseQuery(true, true).get();
+      } catch {
+        usedFallback = true;
+        snap = await buildBaseQuery(false, false).get();
       }
-      const snap = await queryDb.collection("activation_keys").where("courseId", "in", allowed).get();
-      const keys = [];
-      snap.forEach((d) => keys.push({ id: d.id, code: d.id, ...d.data() }));
+      let rawKeys = [];
+      snap.forEach((d) => rawKeys.push({ id: d.id, code: d.id, ...d.data() }));
+      rawKeys.sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
+      if (usedFallback && cursorCreatedAt !== null) {
+        rawKeys = rawKeys.filter((k) => Number(k.createdAt || 0) < cursorCreatedAt);
+      }
+      const hasMore = !includeAll && rawKeys.length > pageLimit;
+      const pagedKeys = !includeAll && rawKeys.length > pageLimit ? rawKeys.slice(0, pageLimit) : rawKeys;
+      const lastItem = pagedKeys.length > 0 ? pagedKeys[pagedKeys.length - 1] : null;
+      const nextCursorCreatedAt = hasMore && lastItem && typeof lastItem.createdAt === "number" ? lastItem.createdAt : null;
+      let stats;
+      if (includeStats) {
+        const col = queryDb.collection("activation_keys");
+        const applyScope = (base) => {
+          if (adminCtx.role === "sub_admin") {
+            return allowedSubCourses.length === 1 ? base.where("courseId", "==", allowedSubCourses[0]) : base.where("courseId", "in", allowedSubCourses);
+          }
+          return reqCourseId ? base.where("courseId", "==", reqCourseId) : base;
+        };
+        if (typeof col.count === "function") {
+          try {
+            const scoped = applyScope(col);
+            const [totS, usedS, unusedS, expS] = await Promise.all([
+              scoped.count().get(),
+              scoped.where("status", "==", "used").count().get(),
+              scoped.where("status", "==", "unused").count().get(),
+              scoped.where("status", "==", "expired").count().get()
+            ]);
+            stats = {
+              total: Number(totS.data()?.count || 0),
+              used: Number(usedS.data()?.count || 0),
+              unused: Number(unusedS.data()?.count || 0),
+              expired: Number(expS.data()?.count || 0)
+            };
+          } catch {
+            stats = void 0;
+          }
+        }
+      }
       res.setHeader("Cache-Control", "no-store");
-      return res.json({ ok: true, keys });
+      return res.json({
+        ok: true,
+        keys: pagedKeys,
+        hasMore,
+        nextCursorCreatedAt,
+        ...stats ? { stats } : {}
+      });
     } catch {
       return res.status(500).json({ error: "Unable to list activation keys." });
     }
@@ -5620,6 +5832,7 @@ function mountSharedApiMiddlewareAndRoutes(app2) {
           } else {
             await writeDb.collection("courses").doc(targetId).set(sanitizedData, { merge: merge !== false });
           }
+          invalidateCatalogCache();
           return res.json({ ok: true });
         }
         if (colName === "course_contents") {
@@ -5667,6 +5880,7 @@ function mountSharedApiMiddlewareAndRoutes(app2) {
           } else {
             await writeDb.collection(colName).doc(targetId).set(safeSelfPatch, { merge: true });
           }
+          invalidateCatalogCache();
           return res.json({ ok: true });
         }
         if (colName === "live_sessions" || colName === "live_session_secrets") {
@@ -5687,6 +5901,9 @@ function mountSharedApiMiddlewareAndRoutes(app2) {
                 encryptedZoomLink: String(data.encryptedZoomLink)
               });
             }
+          }
+          if (colName === "live_sessions") {
+            invalidateCatalogCache();
           }
           return res.json({ ok: true });
         }
@@ -5720,6 +5937,9 @@ function mountSharedApiMiddlewareAndRoutes(app2) {
         await writeDb.collection(colName).doc(targetId).delete();
         if (colName === "courses" || colName === "course_contents") deletePrivateCourseContent(targetId);
         if (colName === "live_session_secrets") deletePrivateLiveSecret(targetId);
+        if (["courses", "sub_admin_profiles", "system", "live_sessions", "sub_admins"].includes(colName)) {
+          invalidateCatalogCache();
+        }
         return res.json({ ok: true });
       }
       const ref = writeDb.collection(colName).doc(targetId);
@@ -5737,7 +5957,7 @@ function mountSharedApiMiddlewareAndRoutes(app2) {
           encryptedZoomLink: String(data.encryptedZoomLink)
         });
       }
-      if (["courses", "sub_admin_profiles", "system", "live_sessions"].includes(colName)) {
+      if (["courses", "sub_admin_profiles", "system", "live_sessions", "sub_admins"].includes(colName)) {
         invalidateCatalogCache();
       }
       return res.json({ ok: true });

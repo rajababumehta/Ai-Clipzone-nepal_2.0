@@ -24,16 +24,26 @@ function sanitizeSubAdminItem(item) {
   };
 }
 
-export default async function handler(_req, res) {
+export default async function handler(req, res) {
   try {
-    const catalog = await fetchPublicCatalogSnapshot();
+    const parsedUrl = new URL(String(req?.url || '/api/public-catalog'), 'https://hamrolms.vercel.app');
+    const forceFresh = parsedUrl.searchParams.get('fresh') === '1';
+    const catalog = await fetchPublicCatalogSnapshot({ forceFresh });
     const publicSubAdmins = (catalog.subAdmins || [])
       .map(sanitizeSubAdminItem)
       .filter(Boolean);
 
     res.statusCode = 200;
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
-    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    if (forceFresh) {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    } else if (catalog.liveFetched && !catalog.quotaCooldownActive) {
+      res.setHeader('Cache-Control', 'public, max-age=30, s-maxage=120, stale-while-revalidate=600');
+      res.setHeader('CDN-Cache-Control', 'public, s-maxage=120, stale-while-revalidate=600');
+    } else {
+      res.setHeader('Cache-Control', 'public, max-age=15, s-maxage=30, stale-while-revalidate=120');
+      res.setHeader('CDN-Cache-Control', 'public, s-maxage=30, stale-while-revalidate=120');
+    }
     res.end(
       JSON.stringify({
         courses: catalog.courses || [],

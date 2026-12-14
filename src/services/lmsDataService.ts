@@ -1,5 +1,8 @@
 import {
   collection,
+  doc,
+  getCountFromServer,
+  getDoc,
   getDocs,
   limit,
   orderBy,
@@ -368,7 +371,7 @@ export async function getPublicSubAdminsCached(forceRefresh = false): Promise<Su
       }
 
       const profilesSnap = await getDocs(
-        query(collection(db, 'sub_admin_profiles'), where('status', '==', 'active'))
+        query(collection(db, 'sub_admin_profiles'), where('status', '==', 'active'), limit(100))
       );
       let list = profilesSnap.docs
         .map(mapPublicSubAdminProfile)
@@ -401,4 +404,148 @@ export async function getPublicSubAdminsCached(forceRefresh = false): Promise<Su
   })();
 
   return inflightPublicSubAdmins;
+}
+
+export async function fetchActivationKeysPage(params?: {
+  pageSize?: number;
+  cursor?: QueryDocumentSnapshot<DocumentData> | null;
+  statusFilter?: 'all' | 'unused' | 'used' | 'expired';
+  courseId?: string;
+  courseIds?: string[];
+}): Promise<PaginatedResult<ActivationKey>> {
+  const pageSize = Math.max(1, Math.min(200, params?.pageSize ?? 50));
+  const cursor = params?.cursor ?? null;
+  const statusFilter = params?.statusFilter ?? 'all';
+  const courseId = params?.courseId && params.courseId !== 'all' ? params.courseId.trim() : '';
+  const courseIds = Array.isArray(params?.courseIds) ? params.courseIds.filter(Boolean) : [];
+  const colRef = collection(db, 'activation_keys');
+
+  const buildConstraints = (withOrderBy: boolean): QueryConstraint[] => {
+    const constraints: QueryConstraint[] = [];
+    if (courseId) {
+      constraints.push(where('courseId', '==', courseId));
+    } else if (courseIds.length === 1) {
+      constraints.push(where('courseId', '==', courseIds[0]));
+    } else if (courseIds.length > 1 && courseIds.length <= 10) {
+      constraints.push(where('courseId', 'in', courseIds));
+    }
+    if (statusFilter !== 'all') {
+      constraints.push(where('status', '==', statusFilter));
+    }
+    if (withOrderBy) {
+      constraints.push(orderBy('createdAt', 'desc'));
+      if (cursor) {
+        constraints.push(startAfter(cursor));
+      }
+      constraints.push(limit(pageSize + 1));
+    } else {
+      if (cursor) {
+        constraints.push(startAfter(cursor));
+      }
+      constraints.push(limit(Math.max(pageSize * 3, 150)));
+    }
+    return constraints;
+  };
+
+  try {
+    let snap;
+    let usedFallback = false;
+    try {
+      snap = await getDocs(query(colRef, ...buildConstraints(true)));
+    } catch (err) {
+      if (isMissingIndexError(err)) {
+        usedFallback = true;
+        snap = await getDocs(query(colRef, ...buildConstraints(false)));
+      } else {
+        throw err;
+      }
+    }
+
+    const mapped = snap.docs.map((d) => {
+      const data = d.data() || {};
+      return {
+        docSnap: d,
+        item: {
+          ...data,
+          id: d.id,
+          code: String(data.code || d.id),
+        } as ActivationKey,
+      };
+    });
+
+    const scoped =
+      !courseId && courseIds.length > 10
+        ? mapped.filter(({ item }) => Boolean(item.courseId && courseIds.includes(item.courseId)))
+        : mapped;
+
+    const sorted = usedFallback
+      ? [...scoped].sort((a, b) => Number(b.item.createdAt || 0) - Number(a.item.createdAt || 0))
+      : scoped;
+
+    const hasMore = sorted.length > pageSize;
+    const sliced = hasMore ? sorted.slice(0, pageSize) : sorted;
+    const items = sliced.map((s) => s.item);
+    const nextCursor = hasMore && sliced.length > 0 ? sliced[sliced.length - 1].docSnap : null;
+    return { items, nextCursor, hasMore };
+  } catch (err) {
+    reportFirestoreNonFatal(err, OperationType.LIST, 'activation_keys');
+    throw err;
+  }
+}
+
+export async function fetchActivationKeyStats(params?: {
+  courseId?: string;
+  courseIds?: string[];
+}): Promise<ActivationKeyStats | null> {
+  if (isFirestoreQuotaCooldownActive()) return null;
+  const courseId = params?.courseId && params.courseId !== 'all' ? params.courseId.trim() : '';
+  const courseIds = Array.isArray(params?.courseIds) ? params.courseIds.filter(Boolean) : [];
+  const colRef = collection(db, 'activation_keys');
+
+  const scopeConstraints: QueryConstraint[] = [];
+  if (courseId) {
+    scopeConstraints.push(where('courseId', '==', courseId));
+  } else if (courseIds.length === 1) {
+    scopeConstraints.push(where('courseId', '==', courseIds[0]));
+  } else if (courseIds.length > 1 && courseIds.length <= 10) {
+    scopeConstraints.push(where('courseId', 'in', courseIds));
+  }
+
+  try {
+    const [totSnap, usedSnap, unusedSnap, expiredSnap] = await Promise.all([
+      getCountFromServer(query(colRef, ...scopeConstraints)),
+      getCountFromServer(query(colRef, ...scopeConstraints, where('status', '==', 'used'))),
+      getCountFromServer(query(colRef, ...scopeConstraints, where('status', '==', 'unused'))),
+      getCountFromServer(query(colRef, ...scopeConstraints, where('status', '==', 'expired'))),
+    ]);
+    return {
+      total: Number(totSnap.data().count || 0),
+      used: Number(usedSnap.data().count || 0),
+      unused: Number(unusedSnap.data().count || 0),
+      expired: Number(expiredSnap.data().count || 0),
+    };
+  } catch (err) {
+    if (isFirestoreQuotaError(err)) {
+      markFirestoreQuotaExceeded();
+    }
+    return null;
+  }
+}
+
+export async function findActivationKeyByCode(code: string): Promise<ActivationKey | null> {
+  const cleanCode = String(code || '').trim().toUpperCase();
+  if (!cleanCode) return null;
+  try {
+    const docSnap = await getDoc(doc(db, 'activation_keys', cleanCode));
+    if (!docSnap.exists()) return null;
+    const data = docSnap.data() || {};
+    return {
+      ...data,
+      id: docSnap.id,
+      code: String(data.code || docSnap.id),
+    } as ActivationKey;
+  } catch (err) {
+    reportFirestoreNonFatal(err, OperationType.GET, `activation_keys/${cleanCode}`);
+    throw err;
+  }
 }

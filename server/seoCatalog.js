@@ -668,7 +668,7 @@ function mergePublicInstructors(courses, subAdmins) {
   return Array.from(bySlug.values());
 }
 
-const CATALOG_CACHE_TTL_MS = 20_000;
+const CATALOG_CACHE_TTL_MS = 180_000;
 const QUOTA_COOLDOWN_MS = 180_000;
 let cachedCatalogSnapshot = null;
 let cachedCatalogAt = 0;
@@ -926,6 +926,7 @@ export async function resolvePublicMediaAsset(kind, key = '') {
                   value: { stringValue: 'active' },
                 },
               },
+              limit: 100,
             },
           }),
         }, 5000);
@@ -1059,6 +1060,29 @@ function sanitizePublicSubAdminRecord(item) {
       ? compactMediaField(rawAvatar, `/api/media/subadmin/${encodeURIComponent(safeId)}`)
       : undefined,
     status: 'active',
+  };
+}
+
+function sanitizePublicLiveSession(item, docId = '') {
+  if (!item || typeof item !== 'object') return null;
+  const id = String(docId || item.id || '').trim();
+  const title = String(item.title || '').trim();
+  const courseId = String(item.courseId || '').trim();
+  if (!id || !title || !courseId) return null;
+  return {
+    id,
+    courseId,
+    courseTitle: String(item.courseTitle || ''),
+    title,
+    ...(item.description ? { description: String(item.description) } : {}),
+    ...(item.scheduledDate ? { scheduledDate: String(item.scheduledDate) } : {}),
+    ...(item.scheduledTime ? { scheduledTime: String(item.scheduledTime) } : {}),
+    ...(item.durationMinutes ? { durationMinutes: String(item.durationMinutes) } : {}),
+    status: item.status === 'live' || item.status === 'ended' ? item.status : 'scheduled',
+    hostName: String(item.hostName || 'Instructor'),
+    createdByRole: item.createdByRole === 'sub_admin' ? 'sub_admin' : 'main_admin',
+    createdAt: Number(item.createdAt || 0),
+    updatedAt: Number(item.updatedAt || item.createdAt || 0),
   };
 }
 
@@ -1212,19 +1236,20 @@ async function fetchJsonWithTimeout(url, init = {}, timeoutMs = 6500) {
   }
 }
 
-export async function fetchPublicCatalogSnapshot() {
+export async function fetchPublicCatalogSnapshot(opts = {}) {
+  const forceFresh = Boolean(opts && opts.forceFresh);
   const now = Date.now();
-  if (cachedCatalogSnapshot && now - cachedCatalogAt < CATALOG_CACHE_TTL_MS) {
+  if (!forceFresh && cachedCatalogSnapshot && now - cachedCatalogAt < CATALOG_CACHE_TTL_MS) {
     return cachedCatalogSnapshot;
   }
   if (now < quotaBlockedUntil) {
     return cachedCatalogSnapshot || buildFallbackCatalogSnapshot();
   }
-  if (inflightCatalogPromise) {
+  if (!forceFresh && inflightCatalogPromise) {
     return inflightCatalogPromise;
   }
 
-  inflightCatalogPromise = (async () => {
+  const runFetchPromise = (async () => {
     const localSnap = readLocalSnapshotSafe();
     const nextMediaReg = createEmptyMediaRegistry();
     let deletedIds = Array.isArray(localSnap?.deletedCourseIds)
@@ -1246,6 +1271,14 @@ export async function fetchPublicCatalogSnapshot() {
     let rawSiteSettings = localSnap?.siteSettings || null;
     registerSiteSettingsMediaAssets(nextMediaReg, rawSiteSettings);
     let paymentQr = localSnap?.paymentQr || null;
+    let faqs = Array.isArray(localSnap?.faqs) ? localSnap.faqs.slice(0, 50) : null;
+    let liveSessions = Array.isArray(localSnap?.liveSessions)
+      ? localSnap.liveSessions
+          .map((s) => sanitizePublicLiveSession(s))
+          .filter(Boolean)
+          .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
+          .slice(0, 50)
+      : null;
     let liveFetched = false;
 
     let coursesFetched = false;
@@ -1253,7 +1286,7 @@ export async function fetchPublicCatalogSnapshot() {
 
     try {
       const baseUrl = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/${FIREBASE_DATABASE_ID}/documents`;
-      const [configJson, coursesJson, subAdminsJson, siteSettingsJson, paymentQrJson] = await Promise.all([
+      const [configJson, coursesJson, subAdminsJson, siteSettingsJson, paymentQrJson, faqsJson, liveSessionsJson] = await Promise.all([
         fetchJsonWithTimeout(`${baseUrl}/system/config`, {}, 6500),
         fetchJsonWithTimeout(`${baseUrl}:runQuery`, {
           method: 'POST',
@@ -1292,11 +1325,23 @@ export async function fetchPublicCatalogSnapshot() {
                   value: { stringValue: 'active' },
                 },
               },
+              limit: 100,
             },
           }),
         }, 8500),
         fetchJsonWithTimeout(`${baseUrl}/system/site_settings`, {}, 6500),
         fetchJsonWithTimeout(`${baseUrl}/system/payment_qr`, {}, 6500),
+        fetchJsonWithTimeout(`${baseUrl}/system/faqs`, {}, 6500),
+        fetchJsonWithTimeout(`${baseUrl}:runQuery`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            structuredQuery: {
+              from: [{ collectionId: 'live_sessions' }],
+              limit: 50,
+            },
+          }),
+        }, 8500),
       ]);
 
       let configUpdateMs = 0;
@@ -1324,6 +1369,27 @@ export async function fetchPublicCatalogSnapshot() {
 
       if (paymentQrJson?.fields) {
         paymentQr = fromFirestoreDoc(paymentQrJson);
+      }
+
+      if (faqsJson?.fields) {
+        const faqsDoc = fromFirestoreDoc(faqsJson);
+        if (Array.isArray(faqsDoc?.items)) {
+          faqs = faqsDoc.items.slice(0, 50);
+        }
+      }
+
+      if (Array.isArray(liveSessionsJson)) {
+        const parsedLive = [];
+        for (const row of liveSessionsJson) {
+          if (!row?.document?.fields) continue;
+          const d = fromFirestoreDoc(row.document);
+          const docId = String(row.document.name?.split('/').pop() || d.id || '');
+          const clean = sanitizePublicLiveSession(d, docId);
+          if (clean) parsedLive.push(clean);
+        }
+        liveSessions = parsedLive
+          .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
+          .slice(0, 50);
       }
 
       let maxFirestoreUpdateMs = configUpdateMs;
@@ -1500,8 +1566,8 @@ export async function fetchPublicCatalogSnapshot() {
       coursesSeeded,
       siteSettings: compactSiteSettingsForPublic(rawSiteSettings),
       paymentQr: compactPaymentQrForPublic(paymentQr),
-      faqs: Array.isArray(localSnap?.faqs) ? localSnap.faqs : null,
-      liveSessions: Array.isArray(localSnap?.liveSessions) ? localSnap.liveSessions : null,
+      faqs,
+      liveSessions,
       liveFetched,
       quotaCooldownActive: Date.now() < quotaBlockedUntil,
     };
@@ -1513,10 +1579,16 @@ export async function fetchPublicCatalogSnapshot() {
     return snapshot;
   })();
 
+  if (!forceFresh) {
+    inflightCatalogPromise = runFetchPromise;
+  }
+
   try {
-    return await inflightCatalogPromise;
+    return await runFetchPromise;
   } finally {
-    inflightCatalogPromise = null;
+    if (!forceFresh) {
+      inflightCatalogPromise = null;
+    }
   }
 }
 
@@ -1773,6 +1845,8 @@ export async function injectRouteSeoMeta(html, pathname, origin = DEFAULT_PUBLIC
     coursesSeeded,
     siteSettings,
     paymentQr,
+    faqs,
+    liveSessions,
     liveFetched,
   } = await fetchPublicCatalogSnapshot();
 
@@ -2313,7 +2387,7 @@ export async function injectRouteSeoMeta(html, pathname, origin = DEFAULT_PUBLIC
   let ssrMainInnerHtml = '';
 
   if (parsed.view === 'home' || parsed.view === 'courses') {
-    const hasVerifiedCourseList = Boolean(liveFetched || coursesSeeded);
+    const hasVerifiedCourseList = Boolean(liveFetched || courses.length > 0);
     const ssrSkeletonHtml = `<div style="display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));" aria-busy="true" aria-label="Loading courses">${[1, 2, 3]
       .map(
         () =>
@@ -2485,6 +2559,8 @@ export async function injectRouteSeoMeta(html, pathname, origin = DEFAULT_PUBLIC
     coursesSeeded,
     siteSettings,
     paymentQr,
+    faqs,
+    liveSessions,
   })
     .replace(/</g, '\\u003c')
     .replace(/<\/script/gi, '<\\/script')};</script>`;

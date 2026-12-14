@@ -49,7 +49,12 @@ import {
   limit,
   writeBatch
 } from 'firebase/firestore';
-import { db } from '../firebase';
+import {
+  db,
+  isFirestoreQuotaCooldownActive,
+  isFirestoreQuotaError,
+  markFirestoreQuotaExceeded,
+} from '../firebase';
 import { VerifiedBadge } from './VerifiedBadge';
 import { cleanLegacyLogoUrl } from '../data';
 import { Course, SubAdminAccount, SubAdminPublicProfile, SupportMessage, SupportConversation, SiteSettingsConfig } from '../types';
@@ -438,7 +443,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
       return;
     }
     const uid = effectiveUserId || currentUserId;
-    if (!uid) return;
+    if (!uid || isFirestoreQuotaCooldownActive()) return;
 
     let cancelled = false;
     getDocs(query(collection(db, 'support_conversations'), where('userId', '==', uid), limit(15)))
@@ -478,7 +483,9 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
         setLegacyConvIdMap(convIdLookup);
         setStudentConvMetaMap(metaMap);
       })
-      .catch(() => {});
+      .catch((err) => {
+        if (isFirestoreQuotaError(err)) markFirestoreQuotaExceeded();
+      });
 
     return () => {
       cancelled = true;
@@ -567,7 +574,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
 
   // Listen to student conversation doc for remote cleared timestamp
   useEffect(() => {
-    if (!isOpen || isAdmin || !studentConvId) return;
+    if (!isOpen || isAdmin || !studentConvId || isFirestoreQuotaCooldownActive()) return;
     const convRef = doc(db, 'support_conversations', studentConvId);
     const unsub = onSnapshot(
       convRef,
@@ -580,6 +587,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
         }
       },
       (err) => {
+        if (isFirestoreQuotaError(err)) markFirestoreQuotaExceeded();
         console.warn('Could not sync cleared chat state:', err);
       }
     );
@@ -615,6 +623,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
       if (!isAdmin) setStudentMessages([]);
       return;
     }
+    if (isFirestoreQuotaCooldownActive()) return;
 
     const messagesRef = collection(db, 'support_conversations', studentConvId, 'messages');
     const q = query(messagesRef, orderBy('timestamp', 'desc'), limit(studentMsgLimit + 1));
@@ -676,6 +685,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
         }
       },
       (err) => {
+        if (isFirestoreQuotaError(err)) markFirestoreQuotaExceeded();
         console.warn('Could not sync student support messages live:', err);
       }
     );
@@ -710,6 +720,10 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
 
   useEffect(() => {
     if (!isOpen || !isAdmin) return;
+    if (isFirestoreQuotaCooldownActive()) {
+      setIsLoadingAdminConvs(false);
+      return;
+    }
 
     setIsLoadingAdminConvs(true);
     const convsRef = collection(db, 'support_conversations');
@@ -804,6 +818,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
           setIsLoadingAdminConvs(false);
         },
         (err) => {
+          if (isFirestoreQuotaError(err)) markFirestoreQuotaExceeded();
           console.warn('Could not load main admin support conversations:', err);
           setIsLoadingAdminConvs(false);
         }
@@ -1045,7 +1060,9 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
           officialRemote = docSnap.exists() ? { id: docSnap.id, ...docSnap.data() } : null;
           rebuildSubAdminList();
         },
-        () => {}
+        (err) => {
+          if (isFirestoreQuotaError(err)) markFirestoreQuotaExceeded();
+        }
       );
 
       const courseFilterIds = subCourseIds.slice(0, 30);
@@ -1067,6 +1084,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
           rebuildSubAdminList();
         },
         (err) => {
+          if (isFirestoreQuotaError(err)) markFirestoreQuotaExceeded();
           console.warn('Could not load sub-admin student conversations:', err);
           setIsLoadingAdminConvs(false);
         }
@@ -1108,6 +1126,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
       setHasMoreAdminMsgs(false);
       return;
     }
+    if (isFirestoreQuotaCooldownActive()) return;
 
     const isSubViewingMainAdmin = isSubAdminMode && selectedAdminConvId.startsWith('subadmin_main__');
     const messagesRef = collection(db, 'support_conversations', selectedAdminConvId, 'messages');

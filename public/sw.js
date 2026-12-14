@@ -1,5 +1,5 @@
 // HamroLms - High-Speed PWA Service Worker
-const CACHE_NAME = 'hamrolms-pwa-v45';
+const CACHE_NAME = 'hamrolms-pwa-v46';
 const STATIC_ASSETS = [
   '/manifest.json',
   '/logo.webp',
@@ -148,26 +148,40 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // C. Other Static Assets (Images, SVGs, Fonts) - Stale-while-revalidate
+  // C. Strict Static Assets Only (Images, Fonts, Manifest) - never cache HTML or dynamic extensionless pages
+  const isStaticFileExt = /\.(?:png|jpe?g|webp|gif|svg|ico|woff2?|ttf|json)$/i.test(url.pathname);
+  const isStaticDest =
+    event.request.destination === 'image' ||
+    event.request.destination === 'font' ||
+    event.request.destination === 'manifest';
+
+  if (!isStaticFileExt && !isStaticDest) {
+    return;
+  }
+
   event.respondWith(
     caches.match(event.request).then((cachedResponse) => {
-      if (cachedResponse) {
-        // Fetch in background to keep cache fresh
+      const fetchFresh = () =>
         fetch(event.request).then((networkResponse) => {
-          if (networkResponse && networkResponse.status === 200) {
-            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, networkResponse));
+          const contentType = (networkResponse.headers.get('content-type') || '').toLowerCase();
+          if (
+            networkResponse &&
+            networkResponse.status === 200 &&
+            !contentType.includes('text/html') &&
+            (url.origin === location.origin || url.hostname.includes('unsplash.com'))
+          ) {
+            const responseClone = networkResponse.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, responseClone));
           }
-        }).catch(() => {});
+          return networkResponse;
+        });
+
+      if (cachedResponse) {
+        event.waitUntil(fetchFresh().catch(() => {}));
         return cachedResponse;
       }
 
-      return fetch(event.request).then((networkResponse) => {
-        if (networkResponse && networkResponse.status === 200 && (url.origin === location.origin || url.hostname.includes('unsplash.com'))) {
-          const responseClone = networkResponse.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, responseClone));
-        }
-        return networkResponse;
-      }).catch((err) => {
+      return fetchFresh().catch((err) => {
         console.warn('[SW] Fetch failed offline:', event.request.url, err);
         return Response.error();
       });

@@ -531,16 +531,25 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
   });
 
   // Public non-secret catalog endpoint backed by local snapshot + cached Firestore REST + website defaults
-  app.get('/api/public-catalog', async (_req, res) => {
+  app.get('/api/public-catalog', async (req, res) => {
     try {
+      const forceFresh = String(req.query?.fresh || '') === '1';
       const [catalog, localSnap] = await Promise.all([
-        fetchPublicCatalogSnapshot(),
+        fetchPublicCatalogSnapshot({ forceFresh }),
         Promise.resolve(readLocalCatalogSnapshot()),
       ]);
       const publicSubAdmins = (catalog.subAdmins || [])
         .map(toSanitizedPublicSubAdmin)
         .filter(Boolean);
-      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      if (forceFresh) {
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      } else if (catalog.liveFetched && !catalog.quotaCooldownActive) {
+        res.setHeader('Cache-Control', 'public, max-age=30, s-maxage=120, stale-while-revalidate=600');
+        res.setHeader('CDN-Cache-Control', 'public, s-maxage=120, stale-while-revalidate=600');
+      } else {
+        res.setHeader('Cache-Control', 'public, max-age=15, s-maxage=30, stale-while-revalidate=120');
+        res.setHeader('CDN-Cache-Control', 'public, s-maxage=30, stale-while-revalidate=120');
+      }
       res.json({
         courses: catalog.courses || [],
         instructors: catalog.instructors || [],
@@ -770,6 +779,30 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
     }
   });
 
+  // Optional guest Firebase custom token endpoint when Anonymous Sign-In is disabled in Firebase Console (requires Admin SDK)
+  app.post('/api/auth/guest-token', authLimiter, async (req, res) => {
+    try {
+      const adminAuth = getAdminAuth();
+      if (!adminAuth) {
+        return res.status(503).json({
+          ok: false,
+          code: 'SERVER_CONFIG_REQUIRED',
+          error: 'Firebase Anonymous Sign-In is disabled and server Admin SDK credentials are not configured.',
+        });
+      }
+      const deviceId = String(req.body?.deviceId || req.headers['x-device-id'] || '').trim().slice(0, 128);
+      if (!deviceId) {
+        return res.status(400).json({ ok: false, error: 'Device identifier is required.' });
+      }
+      const guestUid = `stu_${crypto.randomBytes(12).toString('hex')}`;
+      const customToken = await adminAuth.createCustomToken(guestUid, { role: 'student_guest' });
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ ok: true, customToken, uid: guestUid });
+    } catch {
+      res.status(500).json({ ok: false, error: 'Unable to initialize guest authentication session.' });
+    }
+  });
+
   // Sub-Admin login verification, signed token issuance & public profile sync
   app.post('/api/subadmin/login', authLimiter, async (req, res) => {
     try {
@@ -789,7 +822,14 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
       }
       const callerUid = caller?.uid || '';
 
-      const subSnap = await (db as any).collection('sub_admins').doc(code).get().catch(() => null);
+      let subSnap: any = null;
+      let dbReadError: unknown = null;
+      try {
+        subSnap = await (db as any).collection('sub_admins').doc(code).get();
+      } catch (err) {
+        dbReadError = err;
+      }
+
       let subData: Record<string, any> | null =
         subSnap && subSnap.exists ? (subSnap.data() as Record<string, any>) : null;
       let subDocId = subSnap?.id || code;
@@ -803,6 +843,12 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
       }
 
       if (!subData) {
+        if (dbReadError && !adminDb) {
+          return res.status(503).json({
+            error: 'Sub-Admin verification requires Firebase Admin SDK credentials (FIREBASE_SERVICE_ACCOUNT_JSON) on the server, or Anonymous Sign-In enabled in Firebase Console.',
+            code: 'SERVER_CONFIG_REQUIRED',
+          });
+        }
         return res.status(404).json({ error: 'Sub-Admin code not found.' });
       }
       if (subData.status === 'disabled') {
@@ -816,6 +862,18 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
         courseIds.unshift(String(subData.courseId));
       }
 
+      let customToken: string | null = null;
+      let effectiveUid = callerUid;
+      if (!effectiveUid && adminAuth) {
+        const safeSubUid = `subadmin_${code.toLowerCase().replace(/[^a-z0-9_-]/g, '_').slice(0, 64)}`;
+        customToken = await adminAuth
+          .createCustomToken(safeSubUid, { role: 'sub_admin', subAdminCode: code })
+          .catch(() => null);
+        if (customToken) {
+          effectiveUid = safeSubUid;
+        }
+      }
+
       const profileId = String(subData.publicProfileId || deriveServerSubAdminProfileId(code));
       const now = Date.now();
       const patch: Record<string, any> = {
@@ -824,7 +882,7 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
         updatedAt: now,
         publicProfileId: profileId,
       };
-      if (callerUid) patch.activeUid = callerUid;
+      if (effectiveUid) patch.activeUid = effectiveUid;
 
       const writeDb = (adminDb || db) as any;
       await writeDb.collection('sub_admins').doc(code).set(patch, { merge: true }).catch(() => {});
@@ -841,20 +899,20 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
             courseTitles: Array.isArray(subData.courseTitles) ? subData.courseTitles : [],
             ...(subData.avatarUrl ? { avatarUrl: String(subData.avatarUrl) } : {}),
             status: subData.status || 'active',
-            ...(callerUid ? { activeUid: callerUid } : {}),
+            ...(effectiveUid ? { activeUid: effectiveUid } : {}),
             updatedAt: now,
           },
           { merge: true }
         )
         .catch(() => {});
 
-      if (callerUid && adminDb) {
+      if (effectiveUid && adminDb) {
         await adminDb
           .collection('sub_admin_uid_links')
-          .doc(callerUid)
+          .doc(effectiveUid)
           .set(
             {
-              uid: callerUid,
+              uid: effectiveUid,
               subAdminCode: code,
               courseId: String(subData.courseId || courseIds[0] || ''),
               courseIds,
@@ -886,13 +944,14 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
       res.json({
         ok: true,
         subToken,
+        customToken,
         subAdmin: {
           ...subData,
           id: subDocId,
           code,
           courseIds,
           publicProfileId: profileId,
-          ...(callerUid ? { activeUid: callerUid } : {}),
+          ...(effectiveUid ? { activeUid: effectiveUid } : {}),
           activeDeviceId: deviceId,
           lastLoginAt: now,
         },
@@ -1300,22 +1359,142 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
         return res.status(403).json({ error: 'Forbidden.' });
       }
       const queryDb = (adminDb || db) as any;
-      if (adminCtx.role === 'main_admin') {
-        const snap = await queryDb.collection('activation_keys').get();
-        const keys: any[] = [];
-        snap.forEach((d: any) => keys.push({ id: d.id, code: d.id, ...d.data() }));
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const exactCode = typeof body.exactCode === 'string' ? normalizeAdminSecret(body.exactCode) : '';
+      const statusFilter =
+        body.statusFilter === 'unused' || body.statusFilter === 'used' || body.statusFilter === 'expired'
+          ? (body.statusFilter as 'unused' | 'used' | 'expired')
+          : 'all';
+      const reqCourseId = typeof body.courseId === 'string' && body.courseId !== 'all' ? body.courseId.trim() : '';
+      const includeAll = Boolean(body.includeAll);
+      const pageLimit = includeAll
+        ? 500
+        : Math.max(1, Math.min(200, Number(body.limit) || 50));
+      const cursorCreatedAt =
+        typeof body.cursorCreatedAt === 'number' && Number.isFinite(body.cursorCreatedAt) && body.cursorCreatedAt > 0
+          ? body.cursorCreatedAt
+          : null;
+      const includeStats = Boolean(body.includeStats);
+      const allowedSubCourses = adminCtx.role === 'sub_admin' ? (adminCtx.assignedCourseIds || []).slice(0, 10) : [];
+
+      if (adminCtx.role === 'sub_admin' && allowedSubCourses.length === 0) {
+        return res.json({
+          ok: true,
+          keys: [],
+          hasMore: false,
+          nextCursorCreatedAt: null,
+          ...(includeStats ? { stats: { total: 0, used: 0, unused: 0, expired: 0 } } : {}),
+        });
+      }
+
+      if (exactCode) {
+        const docSnap = await queryDb.collection('activation_keys').doc(exactCode).get().catch(() => null);
+        if (!docSnap?.exists) {
+          return res.json({ ok: true, keys: [], hasMore: false, nextCursorCreatedAt: null });
+        }
+        const d = docSnap.data() || {};
+        if (adminCtx.role === 'sub_admin' && !allowedSubCourses.includes(String(d.courseId || ''))) {
+          return res.json({ ok: true, keys: [], hasMore: false, nextCursorCreatedAt: null });
+        }
         res.setHeader('Cache-Control', 'no-store');
-        return res.json({ ok: true, keys });
+        return res.json({
+          ok: true,
+          keys: [{ id: docSnap.id, code: docSnap.id, ...d }],
+          hasMore: false,
+          nextCursorCreatedAt: null,
+        });
       }
-      const allowed = (adminCtx.assignedCourseIds || []).slice(0, 10);
-      if (allowed.length === 0) {
-        return res.json({ ok: true, keys: [] });
+
+      const buildBaseQuery = (withOrder: boolean, withCursor: boolean) => {
+        let q: any = queryDb.collection('activation_keys');
+        if (adminCtx.role === 'sub_admin') {
+          const effectiveCourse =
+            reqCourseId && allowedSubCourses.includes(reqCourseId) ? reqCourseId : '';
+          if (effectiveCourse) {
+            q = q.where('courseId', '==', effectiveCourse);
+          } else if (allowedSubCourses.length === 1) {
+            q = q.where('courseId', '==', allowedSubCourses[0]);
+          } else {
+            q = q.where('courseId', 'in', allowedSubCourses);
+          }
+        } else if (reqCourseId) {
+          q = q.where('courseId', '==', reqCourseId);
+        }
+        if (statusFilter !== 'all') {
+          q = q.where('status', '==', statusFilter);
+        }
+        if (withOrder) {
+          if (withCursor && cursorCreatedAt !== null) {
+            q = q.where('createdAt', '<', cursorCreatedAt);
+          }
+          q = q.orderBy('createdAt', 'desc');
+        }
+        return q.limit(withOrder ? pageLimit + 1 : Math.max(pageLimit * 3, 150));
+      };
+
+      let snap: any = null;
+      let usedFallback = false;
+      try {
+        snap = await buildBaseQuery(true, true).get();
+      } catch {
+        usedFallback = true;
+        snap = await buildBaseQuery(false, false).get();
       }
-      const snap = await queryDb.collection('activation_keys').where('courseId', 'in', allowed).get();
-      const keys: any[] = [];
-      snap.forEach((d: any) => keys.push({ id: d.id, code: d.id, ...d.data() }));
+
+      let rawKeys: any[] = [];
+      snap.forEach((d: any) => rawKeys.push({ id: d.id, code: d.id, ...d.data() }));
+      rawKeys.sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
+
+      if (usedFallback && cursorCreatedAt !== null) {
+        rawKeys = rawKeys.filter((k) => Number(k.createdAt || 0) < cursorCreatedAt);
+      }
+
+      const hasMore = !includeAll && rawKeys.length > pageLimit;
+      const pagedKeys = !includeAll && rawKeys.length > pageLimit ? rawKeys.slice(0, pageLimit) : rawKeys;
+      const lastItem = pagedKeys.length > 0 ? pagedKeys[pagedKeys.length - 1] : null;
+      const nextCursorCreatedAt =
+        hasMore && lastItem && typeof lastItem.createdAt === 'number' ? lastItem.createdAt : null;
+
+      let stats: { total: number; used: number; unused: number; expired: number } | undefined;
+      if (includeStats) {
+        const col = queryDb.collection('activation_keys');
+        const applyScope = (base: any) => {
+          if (adminCtx.role === 'sub_admin') {
+            return allowedSubCourses.length === 1
+              ? base.where('courseId', '==', allowedSubCourses[0])
+              : base.where('courseId', 'in', allowedSubCourses);
+          }
+          return reqCourseId ? base.where('courseId', '==', reqCourseId) : base;
+        };
+        if (typeof col.count === 'function') {
+          try {
+            const scoped = applyScope(col);
+            const [totS, usedS, unusedS, expS] = await Promise.all([
+              scoped.count().get(),
+              scoped.where('status', '==', 'used').count().get(),
+              scoped.where('status', '==', 'unused').count().get(),
+              scoped.where('status', '==', 'expired').count().get(),
+            ]);
+            stats = {
+              total: Number(totS.data()?.count || 0),
+              used: Number(usedS.data()?.count || 0),
+              unused: Number(unusedS.data()?.count || 0),
+              expired: Number(expS.data()?.count || 0),
+            };
+          } catch {
+            stats = undefined;
+          }
+        }
+      }
+
       res.setHeader('Cache-Control', 'no-store');
-      return res.json({ ok: true, keys });
+      return res.json({
+        ok: true,
+        keys: pagedKeys,
+        hasMore,
+        nextCursorCreatedAt,
+        ...(stats ? { stats } : {}),
+      });
     } catch {
       return res.status(500).json({ error: 'Unable to list activation keys.' });
     }
@@ -1382,6 +1561,7 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
           } else {
             await writeDb.collection('courses').doc(targetId).set(sanitizedData, { merge: merge !== false });
           }
+          invalidateCatalogCache();
           return res.json({ ok: true });
         }
         if (colName === 'course_contents') {
@@ -1431,6 +1611,7 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
           } else {
             await writeDb.collection(colName).doc(targetId).set(safeSelfPatch, { merge: true });
           }
+          invalidateCatalogCache();
           return res.json({ ok: true });
         }
         if (colName === 'live_sessions' || colName === 'live_session_secrets') {
@@ -1451,6 +1632,9 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
                 encryptedZoomLink: String(data.encryptedZoomLink),
               });
             }
+          }
+          if (colName === 'live_sessions') {
+            invalidateCatalogCache();
           }
           return res.json({ ok: true });
         }
@@ -1487,6 +1671,9 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
         await writeDb.collection(colName).doc(targetId).delete();
         if (colName === 'courses' || colName === 'course_contents') deletePrivateCourseContent(targetId);
         if (colName === 'live_session_secrets') deletePrivateLiveSecret(targetId);
+        if (['courses', 'sub_admin_profiles', 'system', 'live_sessions', 'sub_admins'].includes(colName)) {
+          invalidateCatalogCache();
+        }
         return res.json({ ok: true });
       }
 
@@ -1506,7 +1693,7 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
           encryptedZoomLink: String(data.encryptedZoomLink),
         });
       }
-      if (['courses', 'sub_admin_profiles', 'system', 'live_sessions'].includes(colName)) {
+      if (['courses', 'sub_admin_profiles', 'system', 'live_sessions', 'sub_admins'].includes(colName)) {
         invalidateCatalogCache();
       }
 

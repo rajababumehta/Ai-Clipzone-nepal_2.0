@@ -39,7 +39,12 @@ import {
   limit,
   writeBatch
 } from 'firebase/firestore';
-import { db } from '../firebase';
+import {
+  db,
+  isFirestoreQuotaCooldownActive,
+  isFirestoreQuotaError,
+  markFirestoreQuotaExceeded,
+} from '../firebase';
 import { VerifiedBadge } from './VerifiedBadge';
 import { cleanLegacyLogoUrl } from '../data';
 import { Course, SubAdminAccount, SupportConversation, SupportMessage } from '../types';
@@ -145,6 +150,10 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
 
   // 1. Real-time role-isolated listener (zero cross-role or unbounded scans)
   useEffect(() => {
+    if (isFirestoreQuotaCooldownActive()) {
+      setIsLoadingConvs(false);
+      return;
+    }
     setIsLoadingConvs(true);
     const convsRef = collection(db, 'support_conversations');
 
@@ -232,6 +241,7 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
           }
         },
         (err) => {
+          if (isFirestoreQuotaError(err)) markFirestoreQuotaExceeded();
           console.warn('Could not load Main Admin conversations:', err);
           setIsLoadingConvs(false);
         }
@@ -479,7 +489,10 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
           officialRemote = docSnap.exists() ? { id: docSnap.id, ...docSnap.data() } : null;
           rebuildSubAdminContacts();
         },
-        () => rebuildSubAdminContacts()
+        (err) => {
+          if (isFirestoreQuotaError(err)) markFirestoreQuotaExceeded();
+          rebuildSubAdminContacts();
+        }
       );
 
       let unsubStudents: (() => void) | null = null;
@@ -500,6 +513,7 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
             rebuildSubAdminContacts();
           },
           (err) => {
+            if (isFirestoreQuotaError(err)) markFirestoreQuotaExceeded();
             console.warn('Could not load student conversations:', err);
             setIsLoadingConvs(false);
           }
@@ -542,6 +556,10 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
   useEffect(() => {
     if (!selectedConvId) {
       setMessages([]);
+      return;
+    }
+    if (isFirestoreQuotaCooldownActive()) {
+      setIsLoadingMsgs(false);
       return;
     }
 
@@ -608,6 +626,7 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
         }
       },
       (err) => {
+        if (isFirestoreQuotaError(err)) markFirestoreQuotaExceeded();
         console.warn('Could not load conversation messages:', err);
         setIsLoadingMsgs(false);
       }
