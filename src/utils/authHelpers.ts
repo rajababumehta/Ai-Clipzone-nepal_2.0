@@ -60,6 +60,54 @@ export function formatAuthInitFailureMessage(
   return 'Authentication initialization failed. Please check your internet connection or refresh and try again.';
 }
 
+export function isUnauthorizedDomainError(err: unknown): boolean {
+  if (!err) return false;
+  const code = String((err as { code?: unknown })?.code || '').toLowerCase();
+  const message = (err instanceof Error ? err.message : String(err)).toLowerCase();
+  return code === 'auth/unauthorized-domain' || message.includes('unauthorized-domain');
+}
+
+export function formatGoogleSignInErrorMessage(
+  err: unknown,
+  hostname?: string
+): { message: string; type: 'info' | 'error'; isUnauthorizedDomain: boolean } {
+  const code = String((err as { code?: unknown })?.code || '').toLowerCase();
+  if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+    return {
+      message: 'Google sign-in was cancelled.',
+      type: 'info',
+      isUnauthorizedDomain: false,
+    };
+  }
+  if (code === 'auth/popup-blocked') {
+    return {
+      message: 'Popup was blocked by your browser. Please allow popups and try again.',
+      type: 'error',
+      isUnauthorizedDomain: false,
+    };
+  }
+  if (isUnauthorizedDomainError(err)) {
+    const resolvedHost =
+      hostname ||
+      (typeof window !== 'undefined' && window.location?.hostname ? window.location.hostname : '') ||
+      'this domain';
+    return {
+      message: `Domain "${resolvedHost}" is not authorized for Google Sign-In. Add "${resolvedHost}" in Firebase Console → Authentication → Settings → Authorized domains.`,
+      type: 'error',
+      isUnauthorizedDomain: true,
+    };
+  }
+  const rawMsg =
+    err instanceof Error
+      ? err.message
+      : String((err as { message?: unknown })?.message || '');
+  return {
+    message: rawMsg || 'Google sign-in failed. Please try again.',
+    type: 'error',
+    isUnauthorizedDomain: false,
+  };
+}
+
 export interface EnsureStudentAuthResult {
   ok: boolean;
   user: FirebaseUser | null;
@@ -117,3 +165,34 @@ export async function ensureStudentAuthSession(params: {
     anonymousRestricted: isAnonymousAuthRestrictedError(anonErr),
   };
 }
+
+export const ENTER_COURSE_CODE_MESSAGE = 'Please enter your course code to continue.';
+
+export type StudentGoogleAuthAction =
+  | { action: 'claim_and_login'; code: string }
+  | { action: 'restore_returning_login'; restoredCourseIds: string[] }
+  | { action: 'reject_missing_code'; message: string };
+
+export function resolveStudentGoogleAuthAction(params: {
+  enteredCodeRaw: string;
+  restoredActiveCourseIds: string[];
+}): StudentGoogleAuthAction {
+  const raw = String(params.enteredCodeRaw || '').trim();
+  const cleanedCode = extractAndCleanCode(raw);
+  if (raw && cleanedCode) {
+    return { action: 'claim_and_login', code: cleanedCode };
+  }
+
+  const activeIds = Array.isArray(params.restoredActiveCourseIds)
+    ? params.restoredActiveCourseIds.filter((id) => typeof id === 'string' && id.trim().length > 0)
+    : [];
+  if (activeIds.length > 0) {
+    return { action: 'restore_returning_login', restoredCourseIds: activeIds };
+  }
+
+  return {
+    action: 'reject_missing_code',
+    message: ENTER_COURSE_CODE_MESSAGE,
+  };
+}
+

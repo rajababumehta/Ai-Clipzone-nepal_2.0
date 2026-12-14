@@ -4,8 +4,12 @@ import {
   normalizeAdminSecretInput,
   extractAndCleanCode,
   isAnonymousAuthRestrictedError,
+  isUnauthorizedDomainError,
   formatAuthInitFailureMessage,
+  formatGoogleSignInErrorMessage,
   ensureStudentAuthSession,
+  ENTER_COURSE_CODE_MESSAGE,
+  resolveStudentGoogleAuthAction,
 } from '../src/utils/authHelpers.ts';
 
 test('normalizeAdminSecretInput preserves full admin secrets without truncation', () => {
@@ -103,3 +107,56 @@ test('ensureStudentAuthSession reports anonymousRestricted when both Anonymous A
   assert.equal(result.ok, false);
   assert.equal(result.anonymousRestricted, true);
 });
+
+test('formatGoogleSignInErrorMessage formats auth/unauthorized-domain with exact hostname guidance', () => {
+  assert.equal(
+    isUnauthorizedDomainError({ code: 'auth/unauthorized-domain', message: 'Firebase: Error (auth/unauthorized-domain).' }),
+    true
+  );
+  assert.equal(isUnauthorizedDomainError(new Error('network error')), false);
+
+  const formatted = formatGoogleSignInErrorMessage(
+    { code: 'auth/unauthorized-domain' },
+    'hamrolms.vercel.app'
+  );
+  assert.equal(formatted.isUnauthorizedDomain, true);
+  assert.equal(formatted.type, 'error');
+  assert.match(formatted.message, /hamrolms\.vercel\.app/);
+  assert.match(formatted.message, /Authorized domains/i);
+
+  const cancelled = formatGoogleSignInErrorMessage({ code: 'auth/popup-closed-by-user' });
+  assert.equal(cancelled.isUnauthorizedDomain, false);
+  assert.equal(cancelled.type, 'info');
+});
+
+test('resolveStudentGoogleAuthAction claims & merges code when student enters a course code', () => {
+  const res = resolveStudentGoogleAuthAction({
+    enteredCodeRaw: 'clip 998877',
+    restoredActiveCourseIds: [],
+  });
+  assert.deepEqual(res, { action: 'claim_and_login', code: 'CLIP-998877' });
+});
+
+test('resolveStudentGoogleAuthAction restores returning student courses via Gmail when code is left blank', () => {
+  const res = resolveStudentGoogleAuthAction({
+    enteredCodeRaw: '   ',
+    restoredActiveCourseIds: ['course-1', 'course-2'],
+  });
+  assert.deepEqual(res, {
+    action: 'restore_returning_login',
+    restoredCourseIds: ['course-1', 'course-2'],
+  });
+});
+
+test('resolveStudentGoogleAuthAction blocks new user without a course code with exact prompt', () => {
+  const res = resolveStudentGoogleAuthAction({
+    enteredCodeRaw: '',
+    restoredActiveCourseIds: [],
+  });
+  assert.deepEqual(res, {
+    action: 'reject_missing_code',
+    message: ENTER_COURSE_CODE_MESSAGE,
+  });
+  assert.equal(ENTER_COURSE_CODE_MESSAGE, 'Please enter your course code to continue.');
+});
+

@@ -1129,9 +1129,15 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
         return res.status(400).json({ error: 'This activation key has expired.', code: 'KEY_EXPIRED' });
       }
 
+      const callerEmailLower = caller.email ? caller.email.toLowerCase().trim() : '';
+      const keyClaimedEmailLower = keyData.claimedByEmail ? String(keyData.claimedByEmail).toLowerCase().trim() : '';
+
       if (keyData.status === 'used') {
         const sameDevice = !keyData.activeDeviceId || keyData.activeDeviceId === deviceId;
-        const sameOwner = keyData.claimedByUid === caller.uid || keyData.originalOwnerUid === caller.uid;
+        const sameOwner =
+          keyData.claimedByUid === caller.uid ||
+          keyData.originalOwnerUid === caller.uid ||
+          Boolean(caller.emailVerified && callerEmailLower && keyClaimedEmailLower && callerEmailLower === keyClaimedEmailLower);
         if (!sameDevice && !sameOwner) {
           return res.status(409).json({
             error: 'This activation code is currently active on another device. Log out on the old device first.',
@@ -1144,7 +1150,7 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
         status: 'used',
         claimedByUid: caller.uid,
         originalOwnerUid: keyData.originalOwnerUid || caller.uid,
-        claimedByEmail: caller.email || keyData.claimedByEmail || null,
+        claimedByEmail: callerEmailLower || keyClaimedEmailLower || null,
         studentName: keyData.studentName || cleanStudentName || caller.name || 'Enrolled Student',
         claimedByName: keyData.claimedByName || cleanStudentName || caller.name || 'Enrolled Student',
         claimedAt: keyData.claimedAt || now,
@@ -1244,11 +1250,22 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
       if (!snap?.exists) return res.status(404).json({ error: 'Key not found.' });
 
       const data = snap.data() as Record<string, any>;
-      const isOwner = data.claimedByUid === caller.uid || data.originalOwnerUid === caller.uid;
+      const callerEmailLower = caller.email ? caller.email.toLowerCase().trim() : '';
+      const keyEmailLower = data.claimedByEmail ? String(data.claimedByEmail).toLowerCase().trim() : '';
+      const isOwner =
+        data.claimedByUid === caller.uid ||
+        data.originalOwnerUid === caller.uid ||
+        Boolean(caller.emailVerified && callerEmailLower && keyEmailLower && callerEmailLower === keyEmailLower);
       if (!isOwner) return res.status(403).json({ error: 'Forbidden.' });
 
       const patch: Record<string, any> = {};
       if (deviceId) patch.activeDeviceId = deviceId;
+      if (data.claimedByUid !== caller.uid && isOwner) {
+        patch.claimedByUid = caller.uid;
+      }
+      if (callerEmailLower && !keyEmailLower) {
+        patch.claimedByEmail = callerEmailLower;
+      }
       if (typeof req.body?.studentAvatar === 'string' && req.body.studentAvatar.length <= 512000) {
         patch.studentAvatar = req.body.studentAvatar;
         patch.studentAvatarUpdatedAt = Date.now();
@@ -1262,6 +1279,78 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
       res.json({ ok: true });
     } catch {
       res.status(500).json({ error: 'Unable to sync key state.' });
+    }
+  });
+
+  app.post('/api/activation-keys/my-keys', authLimiter, async (req, res) => {
+    try {
+      const caller = await verifyCallerFirebaseUser(req, getAdminAuth());
+      if (!caller) {
+        return res.status(401).json({ error: 'Authentication required.' });
+      }
+      if (caller.isAnonymous) {
+        return res.json({ ok: true, keys: [] });
+      }
+
+      const adminDb = getAdminDb();
+      const db = (adminDb || getServerFirestoreForReq(req)) as any;
+      const callerEmailLower = caller.email ? caller.email.toLowerCase().trim() : '';
+
+      const snapshots = await Promise.all([
+        db.collection('activation_keys').where('claimedByUid', '==', caller.uid).limit(50).get().catch(() => null),
+        ...(adminDb
+          ? [
+              adminDb.collection('activation_keys').where('originalOwnerUid', '==', caller.uid).limit(50).get().catch(() => null),
+              ...(caller.emailVerified && callerEmailLower
+                ? [adminDb.collection('activation_keys').where('claimedByEmail', '==', callerEmailLower).limit(50).get().catch(() => null)]
+                : []),
+            ]
+          : []),
+      ]);
+
+      const now = Date.now();
+      const keysById = new Map<string, Record<string, any>>();
+      for (const snap of snapshots) {
+        if (!snap?.forEach) continue;
+        snap.forEach((docSnap: any) => {
+          if (!docSnap?.id || keysById.has(docSnap.id)) return;
+          const data = docSnap.data() as Record<string, any>;
+          if (!data || data.status === 'deleted') return;
+          if (data.status !== 'used' && data.status !== 'expired') return;
+          const durationMs =
+            data.duration === '1day'
+              ? 24 * 60 * 60 * 1000
+              : data.duration === '1month'
+              ? 30 * 24 * 60 * 60 * 1000
+              : 365 * 24 * 60 * 60 * 1000;
+          const expiresAt = Number(data.expiresAt || (data.claimedAt ? Number(data.claimedAt) + durationMs : 0));
+          const expired = data.status === 'expired' || isActivationKeyExpiredServer({ ...data, expiresAt }, now);
+          keysById.set(docSnap.id, {
+            id: docSnap.id,
+            code: docSnap.id,
+            courseId: data.courseId || '',
+            courseTitle: data.courseTitle || '',
+            studentName: data.studentName || data.claimedByName || '',
+            studentAvatar: typeof data.studentAvatar === 'string' ? data.studentAvatar : '',
+            claimedAt: data.claimedAt || 0,
+            expiresAt,
+            duration: data.duration || '1year',
+            status: expired ? 'expired' : 'used',
+            isExpired: expired,
+            claimedByUid: data.claimedByUid || '',
+            originalOwnerUid: data.originalOwnerUid || '',
+            claimedByEmail: data.claimedByEmail || '',
+            activeDeviceId: data.activeDeviceId || '',
+            deviceClaimedAt: data.deviceClaimedAt || 0,
+            forceLogoutAt: data.forceLogoutAt || null,
+          });
+        });
+      }
+
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ ok: true, keys: Array.from(keysById.values()) });
+    } catch {
+      res.status(500).json({ error: 'Unable to load account courses.' });
     }
   });
 

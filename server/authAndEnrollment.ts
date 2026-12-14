@@ -427,14 +427,24 @@ export async function verifyStudentEnrollment(
     }
   }
 
-  // 2. Check activation_keys claimed by verified Firebase UID
+  // 2. Check activation_keys claimed by verified Firebase UID (claimedByUid or originalOwnerUid)
   if (verifiedUid) {
     try {
-      const claimedSnap = await db
-        .collection('activation_keys')
-        .where('claimedByUid', '==', verifiedUid)
-        .get();
-      claimedSnap.forEach((docSnap) => {
+      const [claimedSnap, originalSnap] = await Promise.all([
+        db
+          .collection('activation_keys')
+          .where('claimedByUid', '==', verifiedUid)
+          .get(),
+        db
+          .collection('activation_keys')
+          .where('originalOwnerUid', '==', verifiedUid)
+          .get()
+          .catch(() => null),
+      ]);
+      const seenKeyIds = new Set<string>();
+      const handleKeyDoc = (docSnap: any) => {
+        if (!docSnap?.id || seenKeyIds.has(docSnap.id)) return;
+        seenKeyIds.add(docSnap.id);
         const keyData = docSnap.data() as Record<string, any>;
         if (keyData.status === 'used' && !isActivationKeyExpiredServer(keyData, now)) {
           if (keyData.courseId) enrolledCourseIds.add(String(keyData.courseId));
@@ -443,7 +453,9 @@ export async function verifyStudentEnrollment(
             resolvedName = String(keyData.studentName || keyData.claimedByName);
           }
         }
-      });
+      };
+      claimedSnap.forEach(handleKeyDoc);
+      originalSnap?.forEach(handleKeyDoc);
     } catch (err) {
       console.warn('[Enrollment] UID key lookup error:', err);
     }
