@@ -1,6 +1,6 @@
 import React from 'react';
-import { ArrowLeft, ArrowRight, BookOpen, ExternalLink, Globe, GraduationCap } from 'lucide-react';
-import { Course, PublicInstructorProfile, SupportedLocale } from '../types';
+import { ArrowLeft, ArrowRight, BookOpen, ExternalLink, Globe, GraduationCap, Sparkles } from 'lucide-react';
+import { BlogPost, Course, PublicInstructorProfile, SupportedLocale } from '../types';
 import { getLocaleDict } from '../utils/i18n';
 import { buildLocalizedPath, getCourseSlug } from '../utils/seoRouting';
 
@@ -8,6 +8,7 @@ interface InstructorsViewProps {
   instructors: PublicInstructorProfile[];
   selectedInstructor?: PublicInstructorProfile;
   courses: Course[];
+  posts: BlogPost[];
   locale: SupportedLocale;
   onNavigatePath: (cleanPath: string) => void;
 }
@@ -16,6 +17,7 @@ export const InstructorsView: React.FC<InstructorsViewProps> = ({
   instructors,
   selectedInstructor,
   courses,
+  posts,
   locale,
   onNavigatePath,
 }) => {
@@ -23,6 +25,7 @@ export const InstructorsView: React.FC<InstructorsViewProps> = ({
 
   if (selectedInstructor) {
     const taughtCourses = courses.filter((c) => selectedInstructor.courseIds.includes(c.id));
+    const authoredPosts = posts.filter((p) => p.authorSlug === selectedInstructor.slug);
     const socialEntries = Object.entries(selectedInstructor.socialLinks || {}).filter(
       ([, url]) => typeof url === 'string' && url.trim().length > 0
     );
@@ -31,27 +34,13 @@ export const InstructorsView: React.FC<InstructorsViewProps> = ({
       <article className="max-w-4xl mx-auto py-4 sm:py-6 space-y-8 text-left">
         {/* Breadcrumbs */}
         <nav aria-label="Breadcrumb" className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
-          <a
-            href={buildLocalizedPath('/', locale)}
-            onClick={(e) => {
-              e.preventDefault();
-              onNavigatePath('/');
-            }}
-            className="hover:text-white cursor-pointer"
-          >
+          <button type="button" onClick={() => onNavigatePath('/')} className="hover:text-white cursor-pointer">
             Home
-          </a>
+          </button>
           <span aria-hidden="true">/</span>
-          <a
-            href={buildLocalizedPath('/instructors', locale)}
-            onClick={(e) => {
-              e.preventDefault();
-              onNavigatePath('/instructors');
-            }}
-            className="hover:text-white cursor-pointer"
-          >
+          <button type="button" onClick={() => onNavigatePath('/instructors')} className="hover:text-white cursor-pointer">
             {t.instructorsNav}
-          </a>
+          </button>
           <span aria-hidden="true">/</span>
           <span className="text-zinc-200 font-semibold" aria-current="page">
             {selectedInstructor.name}
@@ -62,18 +51,10 @@ export const InstructorsView: React.FC<InstructorsViewProps> = ({
         <header className="bg-zinc-950 border border-zinc-800 rounded-3xl p-6 sm:p-8 shadow-2xl space-y-6">
           <div className="flex flex-col sm:flex-row sm:items-center gap-5">
             <img
-              src={selectedInstructor.avatarUrl || '/institute-logo-512.webp'}
+              src={selectedInstructor.avatarUrl || '/institute-logo.png'}
               alt={`${selectedInstructor.name} – ${selectedInstructor.role}`}
               loading="eager"
               decoding="async"
-              referrerPolicy="no-referrer"
-              onError={(e) => {
-                const img = e.currentTarget as HTMLImageElement;
-                if (!img.dataset.fbApplied) {
-                  img.dataset.fbApplied = '1';
-                  img.src = '/institute-logo-512.webp';
-                }
-              }}
               className="w-20 h-20 sm:w-24 sm:h-24 rounded-3xl object-cover border border-zinc-800 bg-black shrink-0"
             />
             <div className="space-y-1.5">
@@ -156,18 +137,11 @@ export const InstructorsView: React.FC<InstructorsViewProps> = ({
                   >
                     <div className="aspect-video bg-black overflow-hidden">
                       <img
-                        src={course.image || '/institute-logo-512.webp'}
+                        src={course.image || '/institute-logo.png'}
                         alt={`${course.title} taught by ${selectedInstructor.name}`}
                         loading="lazy"
                         decoding="async"
                         referrerPolicy="no-referrer"
-                        onError={(e) => {
-                          const img = e.currentTarget as HTMLImageElement;
-                          if (!img.dataset.fbApplied) {
-                            img.dataset.fbApplied = '1';
-                            img.src = '/institute-logo-512.webp';
-                          }
-                        }}
                         className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                       />
                     </div>
@@ -193,6 +167,35 @@ export const InstructorsView: React.FC<InstructorsViewProps> = ({
           )}
         </section>
 
+        {/* Authored Blog Articles */}
+        {authoredPosts.length > 0 && (
+          <section className="space-y-4">
+            <h2 className="text-xl font-black text-white flex items-center gap-2">
+              <Sparkles className="w-5 h-5 text-blue-400" />
+              <span>Articles by {selectedInstructor.name}</span>
+            </h2>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              {authoredPosts.map((post) => (
+                <a
+                  key={post.slug}
+                  href={buildLocalizedPath(`/blog/${post.slug}`, locale)}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    onNavigatePath(`/blog/${post.slug}`);
+                  }}
+                  className="p-4 rounded-2xl bg-zinc-950 border border-zinc-800 hover:border-blue-500/40 transition group space-y-1.5"
+                >
+                  <span className="text-[11px] text-blue-400 font-bold">{post.category}</span>
+                  <h3 className="text-sm font-extrabold text-white group-hover:text-blue-400 transition">
+                    {post.title}
+                  </h3>
+                  <p className="text-xs text-zinc-400 line-clamp-2">{post.excerpt}</p>
+                </a>
+              ))}
+            </div>
+          </section>
+        )}
+
         <div>
           <button
             type="button"
@@ -210,16 +213,9 @@ export const InstructorsView: React.FC<InstructorsViewProps> = ({
   return (
     <section className="max-w-5xl mx-auto py-4 sm:py-6 space-y-8 text-left">
       <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-xs text-zinc-400">
-        <a
-          href={buildLocalizedPath('/', locale)}
-          onClick={(e) => {
-            e.preventDefault();
-            onNavigatePath('/');
-          }}
-          className="hover:text-white cursor-pointer"
-        >
+        <button type="button" onClick={() => onNavigatePath('/')} className="hover:text-white cursor-pointer">
           Home
-        </a>
+        </button>
         <span aria-hidden="true">/</span>
         <span className="text-zinc-200 font-semibold" aria-current="page">
           {t.instructorsNav}
@@ -248,18 +244,10 @@ export const InstructorsView: React.FC<InstructorsViewProps> = ({
             <div className="space-y-4">
               <div className="flex items-center gap-4">
                 <img
-                  src={inst.avatarUrl || '/institute-logo-512.webp'}
-                  alt={`${inst.name} – Instructor on Hamro LMS Nepal`}
+                  src={inst.avatarUrl || '/institute-logo.png'}
+                  alt={`${inst.name} – Instructor on HamroLms`}
                   loading="lazy"
                   decoding="async"
-                  referrerPolicy="no-referrer"
-                  onError={(e) => {
-                    const img = e.currentTarget as HTMLImageElement;
-                    if (!img.dataset.fbApplied) {
-                      img.dataset.fbApplied = '1';
-                      img.src = '/institute-logo-512.webp';
-                    }
-                  }}
                   className="w-16 h-16 rounded-2xl object-cover border border-zinc-800 bg-black shrink-0"
                 />
                 <div className="min-w-0">

@@ -52,7 +52,6 @@ import {
   initGoogleMeetAuth,
   signInWithGoogleForMeet,
 } from '../utils/googleMeetOAuth';
-import { formatGoogleSignInErrorMessage } from '../utils/authHelpers';
 import { LiveClassroomModal } from './LiveClassroomModal';
 
 const GoogleSignInButton: React.FC<{
@@ -237,8 +236,8 @@ export const AdminLiveClassesTab: React.FC<AdminLiveClassesTabProps> = ({
       showToast('Google Meet connected! You can now auto-create live Meet links.', 'success');
       return true;
     } catch (err: any) {
-      const formatted = formatGoogleSignInErrorMessage(err);
-      showToast(formatted.message, formatted.type);
+      const msg = err?.message || 'Google Meet sign-in was cancelled or failed.';
+      showToast(msg, 'error');
       return false;
     } finally {
       setIsConnectingGoogle(false);

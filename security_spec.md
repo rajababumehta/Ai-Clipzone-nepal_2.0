@@ -59,16 +59,13 @@
 |---|---|---|---|---|---|
 | `admins/{uid}` | Blocked (`isAdminToken()`) | Blocked (`hasOnly`) | Blocked (`isValidId`) | Blocked (`false`) | `uid`, `role` immutable |
 | `activation_keys/{code}` | Blocked (`claimedByUid == auth.uid`) | Blocked (`hasOnly` + `isValidActivationKey`) | Blocked (size bounds on all strings) | Scoped (`isAdminToken() \|\| owner \|\| subAdminUid`) | `code`, `duration`, `courseId`, `createdAt`, `expiresAt` immutable |
-| `sub_admins/{code}` | Blocked (`activeUid == auth.uid`) | Blocked (`hasOnly` + `isValidSubAdmin`) | Blocked (`isValidId`, avatar size cap) | Blocked (`isAdmin()` only) | `code`, `courseId`, `status` immutable for Sub-Admin |
-| `sub_admins_by_uid/{uid}` | Blocked (verified against `sub_admins/{code}`) | Blocked (`hasOnly` + `isValidSubAdminByUid`) | Blocked (`isValidId`) | Blocked (`isAdmin()` only) | `uid == auth.uid` & `activeUid` verified |
+| `sub_admins/{code}` | Blocked (`activeUid == auth.uid`) | Blocked (`hasOnly` + `isValidSubAdmin`) | Blocked (`isValidId`, avatar size cap) | Blocked (`isAdminToken()` only) | `code`, `courseId`, `status` immutable for Sub-Admin |
 | `sub_admin_profiles/{id}` | Blocked (`isAdmin()` or `activeUid`) | Blocked (`hasOnly`) | Blocked (`isValidId`) | Public only `status == 'active'` | Never stores `code` |
 | `courses/{courseId}` | Blocked (`isAdmin()` or active Sub-Admin) | Blocked (`hasOnly` + `isValidCourse`) | Blocked (`isValidCourseId`, array size caps) | Catalog check (`id is string`) | `includeLive`/`includeCertificate` immutable by Sub-Admin |
 | `live_sessions/{id}` | Blocked (`isAdmin()` or `isActiveSubAdminOwner`) | Blocked (`hasOnly`) | Blocked (`isValidId`, text bounds) | Catalog check (`courseId is string`) | `createdAt`, `courseId`, `createdByRole` immutable |
 | `live_session_secrets/{id}` | Blocked (`isAdmin()` or parent instructor) | Blocked (`hasOnly`) | Blocked (`isValidId`, 4KB cap) | Blocked (`allow list: if false`) | Encrypted ciphertext only |
-| `notifications/{id}` | Blocked (`isAdmin()` or Sub-Admin `live` only) | Blocked (`hasOnly` + `isValidNotification`) | Blocked (`isValidId`, string caps) | Bounded (`createdAt is number`) | Update/Delete Main Admin only |
-| `user_progress/{uid}` | Blocked (`uid == auth.uid`) | Blocked (`hasOnly`) | Blocked (`isValidId`) | Blocked (`isAdmin()` only) | `userId` immutable |
-| `course_requests/{id}` | Blocked (`userId == auth.uid`) | Blocked (`hasOnly`) | Blocked (`isValidId`) | Scoped (`owner \|\| isAdmin()`) | `status` must start `pending` (or `accepted` only for `isFree == true`); terminal state locked |
-| `support_conversations/{id}` | Blocked (`ownerUid == auth.uid` / participant) | Blocked (`hasOnly`) | Blocked (`isValidId`, size caps) | Scoped (`owner \|\| subAdminUid \|\| isAdmin()`) | `id` & `userId` immutable |
-| `.../messages/{msgId}` | Blocked (Master Gate `get()` / `getAfter()` parent) | Blocked (`hasOnly`) | Blocked (`isValidId`, text <= 5000, att <= 900KB) | Requires parent participant | `timestamp`, `conversationId` immutable |
+| `user_progress/{uid}` | Blocked (`uid == auth.uid`) | Blocked (`hasOnly`) | Blocked (`isValidId`) | Blocked (`isAdminToken()` only) | `userId` immutable |
+| `course_requests/{id}` | Blocked (`userId == auth.uid`) | Blocked (`hasOnly`) | Blocked (`isValidId`) | Scoped (`owner \|\| isAdminToken()`) | `status` must start `pending`; terminal state locked |
+| `support_conversations/{id}` | Blocked (`ownerUid == auth.uid` / participant) | Blocked (`hasOnly`) | Blocked (`isValidConversationId`, size caps) | Scoped (`owner \|\| subAdminUid \|\| isAdminToken()`) | `id` & `userId` immutable |
+| `.../messages/{msgId}` | Blocked (Master Gate `get()` parent) | Blocked (`hasOnly`) | Blocked (`isValidId`, text <= 5000, att <= 900KB) | Requires parent participant | `timestamp`, `conversationId` immutable |
 | `system/{doc}` | Blocked (`isAdmin()` write) | Blocked (`isAdmin()` write) | Restricted doc IDs | Blocked (`allow list: if false`) | `admin_session` read/write Main Admin only |
-| `test/connection` | Read-only (`allow get: if true`) | Writes denied (`false`) | N/A | Blocked (`allow list: if false`) | Immutable connectivity probe |

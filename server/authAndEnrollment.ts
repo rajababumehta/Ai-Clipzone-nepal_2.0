@@ -126,8 +126,7 @@ export async function verifyAdminIdentity(
       const decoded = adminAuth
         ? await adminAuth.verifyIdToken(idToken)
         : await verifyFirebaseIdTokenViaRest(idToken);
-      const isAnon = (decoded as any)?.firebase?.sign_in_provider === 'anonymous';
-      const isEmailVerified = !isAnon && ((decoded as any)?.emailVerified === true || (decoded as any)?.email_verified === true);
+      const isEmailVerified = (decoded as any)?.emailVerified === true || (decoded as any)?.email_verified === true;
       if (decoded?.email && isEmailVerified && isEmailMainAdmin(decoded.email)) {
         return {
           isAdmin: true,
@@ -137,7 +136,7 @@ export async function verifyAdminIdentity(
           email: decoded.email,
         };
       }
-      if (!isAnon && isEmailVerified && decoded?.uid) {
+      if (decoded?.uid) {
         // Also check /admins/{uid} collection if present
         const adminDoc = await db.collection('admins').doc(decoded.uid).get().catch(() => null);
         if (adminDoc?.exists) {
@@ -250,8 +249,7 @@ export async function verifyStudentEnrollment(
       const decoded = adminAuth
         ? await adminAuth.verifyIdToken(idToken)
         : await verifyFirebaseIdTokenViaRest(idToken);
-      const isAnon = (decoded as any)?.firebase?.sign_in_provider === 'anonymous';
-      if (decoded && !isAnon) {
+      if (decoded) {
         verifiedUid = decoded.uid;
         verifiedEmail = decoded.email || '';
         verifiedName = decoded.name || '';

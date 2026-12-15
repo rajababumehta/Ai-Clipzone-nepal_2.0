@@ -1,5 +1,5 @@
 import React from 'react';
-import { ArrowLeft, BookOpen, Compass, GraduationCap } from 'lucide-react';
+import { ArrowLeft, BookOpen, Compass, FileText, GraduationCap } from 'lucide-react';
 import { SupportedLocale } from '../types';
 import { getLocaleDict } from '../utils/i18n';
 
@@ -52,6 +52,14 @@ export const NotFoundView: React.FC<NotFoundViewProps> = ({ locale, onNavigatePa
         >
           <GraduationCap className="w-4 h-4 text-emerald-400" />
           <span>{t.instructorsNav}</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => onNavigatePath('/blog')}
+          className="px-4 py-2.5 rounded-2xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-200 text-xs font-bold inline-flex items-center gap-2 transition cursor-pointer"
+        >
+          <FileText className="w-4 h-4 text-amber-400" />
+          <span>{t.blogNav}</span>
         </button>
       </div>
     </section>

@@ -2,12 +2,11 @@ import type { Course, SupportedLocale } from '../types.ts';
 
 export type AppView =
   | 'home'
-  | 'courses'
   | 'course-detail'
-  | 'about-us'
-  | 'learn'
   | 'instructors'
   | 'instructor-detail'
+  | 'blog'
+  | 'blog-detail'
   | 'privacy-policy'
   | 'terms'
   | 'delete-account'
@@ -23,6 +22,7 @@ export interface ParsedRoute {
   locale: SupportedLocale;
   view: AppView;
   slug?: string;
+  category?: string;
   isPublicIndexable: boolean;
   cleanPathWithoutLocale: string;
 }
@@ -30,7 +30,7 @@ export interface ParsedRoute {
 const KNOWN_LOCALE_PREFIXES: SupportedLocale[] = ['ne', 'hi'];
 
 /**
- * Generates an SEO-safe, lowercase URL slug from any course or instructor title or ID.
+ * Generates an SEO-safe, lowercase URL slug from any course/instructor/article title or ID.
  */
 export function slugifyText(input: string): string {
   const raw = String(input || '')
@@ -47,40 +47,32 @@ export function getCourseSlug(course: Partial<Course>): string {
     return slugifyText(course.slug);
   }
   const baseTitle = course.title || course.id || 'course';
-  return slugifyText(baseTitle);
+  const cleaned = slugifyText(baseTitle);
+  return cleaned;
 }
 
 export function findCourseBySlug(courses: Course[], slug?: string): Course | undefined {
   if (!slug || !courses?.length) return undefined;
-  let decoded = slug;
-  try {
-    decoded = decodeURIComponent(slug);
-  } catch {
-    decoded = slug;
-  }
-  const target = slugifyText(decoded);
-  const altTarget = target.replace(/hamro-lms/g, 'hamrolms');
-  return courses.find((c) => {
-    const cSlug = getCourseSlug(c);
-    const cTitleSlug = slugifyText(c.title || '');
-    return (
-      cSlug === target ||
-      cSlug === altTarget ||
-      cTitleSlug === target ||
-      cTitleSlug.replace(/hamro-lms/g, 'hamrolms') === altTarget ||
+  const target = slugifyText(decodeURIComponent(slug));
+  return courses.find(
+    (c) =>
+      getCourseSlug(c) === target ||
       slugifyText(c.id) === target ||
       c.id.toLowerCase() === slug.toLowerCase()
-    );
-  });
+  );
 }
 
 /**
  * Strips locale prefix (/ne or /hi) and builds localized path cleanly.
  * English ('en') stays at clean root paths (/) to prevent duplicate root URLs.
  */
-export function buildLocalizedPath(cleanPath: string, _locale: SupportedLocale = 'en'): string {
+export function buildLocalizedPath(cleanPath: string, locale: SupportedLocale = 'en'): string {
   const normalized = cleanPath.startsWith('/') ? cleanPath : `/${cleanPath}`;
-  return normalized === '/' ? '/' : normalized.replace(/\/+$/, '');
+  const trimmed = normalized === '/' ? '/' : normalized.replace(/\/+$/, '');
+  if (locale === 'en') {
+    return trimmed;
+  }
+  return trimmed === '/' ? `/${locale}` : `/${locale}${trimmed}`;
 }
 
 export function parsePathnameToRoute(pathname: string): ParsedRoute {
@@ -88,8 +80,9 @@ export function parsePathnameToRoute(pathname: string): ParsedRoute {
   const normalized = raw === '/index.html' ? '/' : raw.replace(/\/+$/, '') || '/';
   const segments = normalized.split('/').filter(Boolean);
 
-  const locale: SupportedLocale = 'en';
+  let locale: SupportedLocale = 'en';
   if (segments.length > 0 && KNOWN_LOCALE_PREFIXES.includes(segments[0] as SupportedLocale)) {
+    locale = segments[0] as SupportedLocale;
     segments.shift();
   }
 
@@ -108,7 +101,7 @@ export function parsePathnameToRoute(pathname: string): ParsedRoute {
 
   if (first === 'courses') {
     if (!second) {
-      return { locale, view: 'courses', isPublicIndexable: true, cleanPathWithoutLocale: '/courses' };
+      return { locale, view: 'home', isPublicIndexable: true, cleanPathWithoutLocale: '/' };
     }
     if (!third) {
       return {
@@ -119,13 +112,6 @@ export function parsePathnameToRoute(pathname: string): ParsedRoute {
         cleanPathWithoutLocale,
       };
     }
-  }
-
-  if ((first === 'about-us' || first === 'about') && !second) {
-    return { locale, view: 'about-us', isPublicIndexable: true, cleanPathWithoutLocale: '/about-us' };
-  }
-  if ((first === 'learn' || first === 'learn-apply-grow') && !second) {
-    return { locale, view: 'learn', isPublicIndexable: true, cleanPathWithoutLocale: '/learn' };
   }
 
   if (first === 'instructors') {
@@ -141,6 +127,35 @@ export function parsePathnameToRoute(pathname: string): ParsedRoute {
       return {
         locale,
         view: 'instructor-detail',
+        slug: decodeURIComponent(second),
+        isPublicIndexable: true,
+        cleanPathWithoutLocale,
+      };
+    }
+  }
+
+  if (first === 'blog') {
+    if (!second) {
+      return {
+        locale,
+        view: 'blog',
+        isPublicIndexable: true,
+        cleanPathWithoutLocale: '/blog',
+      };
+    }
+    if (second === 'category' && third) {
+      return {
+        locale,
+        view: 'blog',
+        category: decodeURIComponent(third),
+        isPublicIndexable: true,
+        cleanPathWithoutLocale,
+      };
+    }
+    if (!third) {
+      return {
+        locale,
+        view: 'blog-detail',
         slug: decodeURIComponent(second),
         isPublicIndexable: true,
         cleanPathWithoutLocale,

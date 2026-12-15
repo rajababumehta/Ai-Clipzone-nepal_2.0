@@ -48,11 +48,10 @@ import {
   limit,
   writeBatch
 } from 'firebase/firestore';
-import { auth, db, reportFirestoreNonFatal } from '../firebase';
+import { db } from '../firebase';
 import { VerifiedBadge } from './VerifiedBadge';
 import { cleanLegacyLogoUrl } from '../data';
-import { Course, SubAdminAccount, SubAdminPublicProfile, SupportMessage, SupportConversation, SiteSettingsConfig } from '../types';
-import { getSubAdminPublicProfileId, isFirebaseUserAdmin, isVerifiedGoogleUser } from '../utils/authHelpers';
+import { Course, SubAdminAccount, SupportMessage, SupportConversation, SiteSettingsConfig } from '../types';
 
 interface AskChatModalProps {
   isOpen: boolean;
@@ -67,7 +66,7 @@ interface AskChatModalProps {
   isAdmin?: boolean;
   adminRole?: 'main_admin' | 'sub_admin';
   subAdminSession?: SubAdminAccount | null;
-  subAdmins?: (SubAdminAccount | SubAdminPublicProfile)[];
+  subAdmins?: SubAdminAccount[];
   courses?: Course[];
   activeCourseIds?: string[];
   allActivationKeys?: any[];
@@ -126,10 +125,6 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
 }) => {
   const isMainAdminMode = Boolean(isAdmin && adminRole === 'main_admin');
   const isSubAdminMode = Boolean(isAdmin && adminRole === 'sub_admin' && subAdminSession?.code);
-  const getSubProfileId = (s: SubAdminAccount | SubAdminPublicProfile): string =>
-    (s as SubAdminAccount).publicProfileId || getSubAdminPublicProfileId((s as SubAdminAccount).code || s.id);
-  const getSubTargetKey = (s: SubAdminAccount | SubAdminPublicProfile): string =>
-    getSubProfileId(s);
   const brandName =
     (siteSettings.instituteName && !/official|admin/i.test(siteSettings.instituteName)
       ? siteSettings.instituteName
@@ -257,9 +252,9 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
   }, [isAdmin, currentUserId, studentName, initialStudentName, userEmail, allActivationKeys]);
 
   // --------------------------------------------------------------------------
-  // STUDENT ROUTING TO ASSIGNED COURSE SUB-ADMIN (NEVER READS SECRET sub_admins)
+  // STUDENT ROUTING TO ASSIGNED COURSE SUB-ADMIN (NEVER TO MAIN ADMIN)
   // --------------------------------------------------------------------------
-  const [fallbackActiveSubAdmins, setFallbackActiveSubAdmins] = useState<SubAdminPublicProfile[]>([]);
+  const [fallbackActiveSubAdmins, setFallbackActiveSubAdmins] = useState<SubAdminAccount[]>([]);
   const [isLoadingSubAdmins, setIsLoadingSubAdmins] = useState(false);
 
   useEffect(() => {
@@ -269,19 +264,19 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
       return;
     }
     setIsLoadingSubAdmins(true);
-    const activeSubsQuery = query(collection(db, 'sub_admin_profiles'), where('status', '==', 'active'));
+    const activeSubsQuery = query(collection(db, 'sub_admins'), where('status', '==', 'active'));
     const unsub = onSnapshot(
       activeSubsQuery,
       (snapshot) => {
-        const list: SubAdminPublicProfile[] = [];
+        const list: SubAdminAccount[] = [];
         snapshot.forEach((docSnap) => {
-          list.push({ id: docSnap.id, ...(docSnap.data() as Omit<SubAdminPublicProfile, 'id'>) });
+          list.push({ id: docSnap.id, ...(docSnap.data() as Omit<SubAdminAccount, 'id'>) });
         });
         setFallbackActiveSubAdmins(list);
         setIsLoadingSubAdmins(false);
       },
       (err) => {
-        reportFirestoreNonFatal('AskChatModal sub_admin_profiles listener error:', err);
+        console.warn('AskChatModal sub_admins fallback listener error:', err);
         setIsLoadingSubAdmins(false);
       }
     );
@@ -310,8 +305,8 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
       resolveCourseAliases(cid).forEach((alias) => expandedCourseIds.add(alias));
     });
 
-    const targets: { courseId: string; courseTitle: string; courseWhatsapp?: string; subAdmin: SubAdminAccount | SubAdminPublicProfile }[] = [];
-    const seenSubKeys = new Set<string>();
+    const targets: { courseId: string; courseTitle: string; courseWhatsapp?: string; subAdmin: SubAdminAccount }[] = [];
+    const seenSubCodes = new Set<string>();
 
     const checkCourseList = expandedCourseIds.has('course-all')
       ? courses
@@ -324,9 +319,8 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
         s => crsAliases.includes(s.courseId) || (crsTitleNorm && normText(s.courseTitle) === crsTitleNorm)
       );
       matchedSubs.forEach((matchedSub) => {
-        const sKey = getSubTargetKey(matchedSub);
-        if (!seenSubKeys.has(sKey)) {
-          seenSubKeys.add(sKey);
+        if (!seenSubCodes.has(matchedSub.code)) {
+          seenSubCodes.add(matchedSub.code);
           targets.push({
             courseId: crs.id,
             courseTitle: crs.title,
@@ -339,9 +333,8 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
 
     if (expandedCourseIds.has('course-all')) {
       activeSubs.forEach((matchedSub) => {
-        const sKey = getSubTargetKey(matchedSub);
-        if (!seenSubKeys.has(sKey)) {
-          seenSubKeys.add(sKey);
+        if (!seenSubCodes.has(matchedSub.code)) {
+          seenSubCodes.add(matchedSub.code);
           targets.push({
             courseId: matchedSub.courseId,
             courseTitle: matchedSub.courseTitle,
@@ -356,9 +349,8 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
       if (cid === 'course-all') return;
       const matchedSubs = activeSubs.filter(s => s.courseId === cid);
       matchedSubs.forEach((matchedSub) => {
-        const sKey = getSubTargetKey(matchedSub);
-        if (!seenSubKeys.has(sKey)) {
-          seenSubKeys.add(sKey);
+        if (!seenSubCodes.has(matchedSub.code)) {
+          seenSubCodes.add(matchedSub.code);
           targets.push({
             courseId: cid,
             courseTitle: matchedSub.courseTitle,
@@ -378,9 +370,8 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
           s => kAliases.includes(s.courseId) || (kTitleNorm && normText(s.courseTitle) === kTitleNorm)
         );
         matchedSubs.forEach((matchedSub) => {
-          const sKey = getSubTargetKey(matchedSub);
-          if (!seenSubKeys.has(sKey)) {
-            seenSubKeys.add(sKey);
+          if (!seenSubCodes.has(matchedSub.code)) {
+            seenSubCodes.add(matchedSub.code);
             targets.push({
               courseId: k.courseId || matchedSub.courseId,
               courseTitle: k.courseTitle || matchedSub.courseTitle,
@@ -394,24 +385,24 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
     return targets;
   }, [isAdmin, subAdmins, fallbackActiveSubAdmins, activeCourseIds, courses, allActivationKeys]);
 
-  const [selectedStudentSubKey, setSelectedStudentSubKey] = useState<string>('');
+  const [selectedStudentSubCode, setSelectedStudentSubCode] = useState<string>('');
   const [studentConvMetaMap, setStudentConvMetaMap] = useState<
     Record<string, { lastMessage: string; lastMessageAt: number; lastSender: string; unreadUserCount: number; unreadAdminCount: number }>
   >({});
 
   useEffect(() => {
     if (isAdmin || studentSubAdminTargets.length === 0) {
-      if (selectedStudentSubKey) setSelectedStudentSubKey('');
+      if (selectedStudentSubCode) setSelectedStudentSubCode('');
       return;
     }
-    if (selectedStudentSubKey && !studentSubAdminTargets.some(t => getSubTargetKey(t.subAdmin) === selectedStudentSubKey)) {
-      setSelectedStudentSubKey('');
+    if (selectedStudentSubCode && !studentSubAdminTargets.some(t => t.subAdmin.code === selectedStudentSubCode)) {
+      setSelectedStudentSubCode('');
     }
-  }, [isAdmin, studentSubAdminTargets, selectedStudentSubKey]);
+  }, [isAdmin, studentSubAdminTargets, selectedStudentSubCode]);
 
-  // Listen to conversation summaries for each Sub-Admin contact (only for verified Google users)
+  // Listen to conversation summaries for each Sub-Admin contact so Student Ask list displays WhatsApp-style previews & unread counts
   useEffect(() => {
-    if (!isOpen || isAdmin || studentSubAdminTargets.length === 0 || !isVerifiedGoogleUser(auth.currentUser)) {
+    if (!isOpen || isAdmin || studentSubAdminTargets.length === 0) {
       setStudentConvMetaMap({});
       return;
     }
@@ -420,23 +411,22 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
 
     const unsubs: (() => void)[] = [];
     studentSubAdminTargets.forEach((target) => {
-      const subKey = getSubTargetKey(target.subAdmin);
-      const profileId = getSubProfileId(target.subAdmin);
-      const convDocId = `substudent__${profileId}__${uid}`;
+      const subCode = target.subAdmin.code;
+      const convDocId = `substudent__${subCode}__${uid}`;
       const unsub = onSnapshot(
         doc(db, 'support_conversations', convDocId),
         (snap) => {
           setStudentConvMetaMap((prev) => {
             if (!snap.exists()) {
-              if (!prev[subKey]) return prev;
+              if (!prev[subCode]) return prev;
               const next = { ...prev };
-              delete next[subKey];
+              delete next[subCode];
               return next;
             }
             const d = snap.data();
             return {
               ...prev,
-              [subKey]: {
+              [subCode]: {
                 lastMessage: d.lastMessage || '',
                 lastMessageAt: d.lastMessageAt || 0,
                 lastSender: d.lastSender || 'user',
@@ -446,9 +436,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
             };
           });
         },
-        (err) => {
-          reportFirestoreNonFatal('AskChatModal student meta listener error:', err);
-        }
+        () => {}
       );
       unsubs.push(unsub);
     });
@@ -459,14 +447,14 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
   }, [isOpen, isAdmin, studentSubAdminTargets, effectiveUserId, currentUserId]);
 
   const activeStudentTarget = useMemo(() => {
-    if (!selectedStudentSubKey || studentSubAdminTargets.length === 0) return null;
-    return studentSubAdminTargets.find(t => getSubTargetKey(t.subAdmin) === selectedStudentSubKey) || null;
-  }, [studentSubAdminTargets, selectedStudentSubKey]);
+    if (!selectedStudentSubCode || studentSubAdminTargets.length === 0) return null;
+    return studentSubAdminTargets.find(t => t.subAdmin.code === selectedStudentSubCode) || null;
+  }, [studentSubAdminTargets, selectedStudentSubCode]);
 
   const studentConvId = useMemo(() => {
     const uid = effectiveUserId || currentUserId;
     if (!uid || !activeStudentTarget) return '';
-    return `substudent__${getSubProfileId(activeStudentTarget.subAdmin)}__${uid}`;
+    return `substudent__${activeStudentTarget.subAdmin.code}__${uid}`;
   }, [effectiveUserId, currentUserId, activeStudentTarget]);
 
   const hasActiveChatOpen = Boolean(
@@ -528,7 +516,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
 
   // Listen to student conversation doc for remote cleared timestamp
   useEffect(() => {
-    if (!isOpen || isAdmin || !studentConvId || !isVerifiedGoogleUser(auth.currentUser)) return;
+    if (!isOpen || isAdmin || !studentConvId) return;
     const convRef = doc(db, 'support_conversations', studentConvId);
     const unsub = onSnapshot(
       convRef,
@@ -541,7 +529,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
         }
       },
       (err) => {
-        reportFirestoreNonFatal('Could not sync cleared chat state:', err);
+        console.warn('Could not sync cleared chat state:', err);
       }
     );
     return () => unsub();
@@ -565,7 +553,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
   // 1. STUDENT MODE: Listener strictly for student's assigned Sub-Admin thread
   // ==========================================================================
   useEffect(() => {
-    if (!isOpen || isAdmin || !studentConvId || !isVerifiedGoogleUser(auth.currentUser)) {
+    if (!isOpen || isAdmin || !studentConvId) {
       if (!isAdmin) setStudentMessages([]);
       return;
     }
@@ -616,7 +604,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
         } catch (e) {}
       },
       (err) => {
-        reportFirestoreNonFatal('Could not sync student support messages live:', err);
+        console.warn('Could not sync student support messages live:', err);
       }
     );
 
@@ -648,32 +636,27 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
   useEffect(() => {
     if (!isOpen || !isAdmin) return;
 
+    setIsLoadingAdminConvs(true);
     const convsRef = collection(db, 'support_conversations');
+    const q = query(convsRef, limit(500));
     const normTitle = (t?: string) => (t || '').replace(/\s+/g, ' ').trim().toLowerCase();
 
-    if (isMainAdminMode) {
-      if (!isFirebaseUserAdmin(auth.currentUser)) {
-        setAdminConversations([]);
-        setIsLoadingAdminConvs(false);
-        return;
-      }
-
-      setIsLoadingAdminConvs(true);
-      const q = query(convsRef, where('channelType', '==', 'subadmin_mainadmin'), limit(500));
-      const unsubscribe = onSnapshot(
-        q,
-        (snapshot) => {
+    const unsubscribe = onSnapshot(
+      q,
+      (snapshot) => {
+        if (isMainAdminMode) {
           const subDocMap = new Map<string, any>();
           snapshot.forEach((docSnap) => {
             const d = docSnap.data();
-            const code = d.subAdminCode || docSnap.id.replace('subadmin_main__', '');
-            if (code) subDocMap.set(code, { id: docSnap.id, ...d });
+            if (d.channelType === 'subadmin_mainadmin' || docSnap.id.startsWith('subadmin_main__')) {
+              const code = d.subAdminCode || docSnap.id.replace('subadmin_main__', '');
+              subDocMap.set(code, { id: docSnap.id, ...d });
+            }
           });
 
           const list: SupportConversation[] = [];
           const seen = new Set<string>();
-          (subAdmins || []).forEach((s) => {
-            const sub = s as SubAdminAccount;
+          (subAdmins || []).forEach((sub) => {
             if (!sub.code) return;
             seen.add(sub.code);
             const remote = subDocMap.get(sub.code);
@@ -688,7 +671,6 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
               userAvatar: avatar,
               channelType: 'subadmin_mainadmin',
               subAdminCode: sub.code,
-              subAdminProfileId: getSubProfileId(sub),
               subAdminName: sub.name,
               courseId: sub.courseId,
               activeCourse: courseName,
@@ -715,7 +697,6 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
               userAvatar: remote.userAvatar || '',
               channelType: 'subadmin_mainadmin',
               subAdminCode: code,
-              subAdminProfileId: remote.subAdminProfileId || getSubAdminPublicProfileId(code),
               subAdminName: remote.subAdminName || remote.userName,
               courseId: remote.courseId || '',
               activeCourse: remote.activeCourse || '',
@@ -740,267 +721,224 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
 
           setAdminConversations(list);
           setIsLoadingAdminConvs(false);
-        },
-        (err) => {
-          reportFirestoreNonFatal('Could not load main admin support conversations:', err);
-          setIsLoadingAdminConvs(false);
+          return;
         }
-      );
 
-      return () => unsubscribe();
-    }
+        if (isSubAdminMode && subAdminSession) {
+          const officialThreadId = `subadmin_main__${subAdminSession.code}`;
+          let officialRemote: any = null;
+          const studentContactMap = new Map<string, SupportConversation>();
 
-    if (isSubAdminMode && subAdminSession) {
-      if (!isVerifiedGoogleUser(auth.currentUser)) {
-        setAdminConversations([]);
-        setIsLoadingAdminConvs(false);
-        return;
-      }
+          const assignedCourseObj = courses.find(c => c.id === subAdminSession.courseId);
+          const assignedTitleNorm = normTitle(subAdminSession.courseTitle || assignedCourseObj?.title);
 
-      setIsLoadingAdminConvs(true);
-      const myProfileId = getSubProfileId(subAdminSession);
-      const officialThreadId = `subadmin_main__${subAdminSession.code}`;
-      let officialRemote: any = null;
-      const remoteStudentsMap = new Map<string, any>();
-
-      const rebuildSubAdminList = () => {
-        const studentContactMap = new Map<string, SupportConversation>();
-        const assignedCourseObj = courses.find(c => c.id === subAdminSession.courseId);
-        const assignedTitleNorm = normTitle(subAdminSession.courseTitle || assignedCourseObj?.title);
-
-        const isKeyForThisSubCourse = (k: any) => {
-          if (!k) return false;
-          if (k.courseId && k.courseId === subAdminSession.courseId) return true;
-          if (assignedTitleNorm && normTitle(k.courseTitle) === assignedTitleNorm) return true;
-          return false;
-        };
-
-        const getStudentKey = (name: string, email: string, uid: string, code?: string) => {
-          const cName = cleanRealName(name).toLowerCase();
-          if (cName) return `name_${cName}`;
-          if (email && email.includes('@')) return `email_${email.toLowerCase()}`;
-          if (code) return `code_${code.toLowerCase()}`;
-          return `uid_${uid}`;
-        };
-
-        remoteStudentsMap.forEach((d, docId) => {
-          const rawStudentId =
-            d.userId ||
-            docId
-              .replace(`substudent__${myProfileId}__`, '')
-              .replace(`substudent__${subAdminSession.code}__`, '');
-          const convRealName = cleanRealName(d.userName);
-
-          const matchedKey = Array.isArray(allActivationKeys)
-            ? allActivationKeys.find((k: any) => {
-                if (!isKeyForThisSubCourse(k)) return false;
-                if (k.claimedByUid && k.claimedByUid === rawStudentId) return true;
-                if (k.claimedByEmail && d.userEmail && k.claimedByEmail.toLowerCase() === d.userEmail.toLowerCase()) return true;
-                const kName = cleanRealName(k.studentName) || cleanRealName(k.claimedByName);
-                if (kName && convRealName && kName.toLowerCase() === convRealName.toLowerCase()) return true;
-                return false;
-              })
-            : undefined;
-
-          let resolvedName = convRealName;
-          if (!resolvedName && matchedKey) {
-            resolvedName = cleanRealName(matchedKey.claimedByName) || cleanRealName(matchedKey.studentName);
-          }
-          if (!resolvedName && d.userEmail) {
-            const ep = d.userEmail.split('@')[0];
-            resolvedName = ep.charAt(0).toUpperCase() + ep.slice(1);
-          }
-          if (!resolvedName) resolvedName = 'Student';
-
-          const courseTitle = subAdminSession.courseTitle || d.activeCourse || matchedKey?.courseTitle || 'Course';
-          const keyAvatar = matchedKey?.studentAvatar || '';
-          const convAvatar = d.userAvatar || '';
-          const resolvedAvatar =
-            (matchedKey?.studentAvatarUpdatedAt || 0) >= (d.updatedAt || 0)
-              ? keyAvatar || convAvatar
-              : convAvatar || keyAvatar;
-
-          const convObj: SupportConversation = {
-            id: docId,
-            userId: rawStudentId,
-            ownerUid: d.ownerUid || rawStudentId,
-            userName: resolvedName,
-            userEmail: d.userEmail || matchedKey?.claimedByEmail || '',
-            userPhone: d.userPhone || '',
-            userAvatar: resolvedAvatar,
-            channelType: 'student_subadmin',
-            subAdminCode: subAdminSession.code,
-            subAdminProfileId: d.subAdminProfileId || myProfileId,
-            subAdminUid: d.subAdminUid || auth.currentUser?.uid || subAdminSession.activeUid || '',
-            subAdminName: subAdminSession.name,
-            courseId: subAdminSession.courseId,
-            activeCourse: courseTitle,
-            purchasedCourses: [courseTitle],
-            lastMessage: d.lastMessage || '',
-            lastMessageAt: d.lastMessageAt || Date.now(),
-            lastSender: d.lastSender || 'user',
-            unreadAdminCount: d.unreadAdminCount || 0,
-            unreadUserCount: d.unreadUserCount || 0,
-            createdAt: d.createdAt || Date.now(),
-            updatedAt: d.updatedAt || Date.now(),
-            clearedByUserAt: d.clearedByUserAt || 0,
-            clearedByAdminAt: d.clearedByAdminAt || 0
+          const isKeyForThisSubCourse = (k: any) => {
+            if (!k) return false;
+            if (k.courseId && k.courseId === subAdminSession.courseId) return true;
+            if (assignedTitleNorm && normTitle(k.courseTitle) === assignedTitleNorm) return true;
+            return false;
           };
 
-          const dedupKey = getStudentKey(resolvedName, convObj.userEmail || '', rawStudentId, matchedKey?.code);
-          const existing = studentContactMap.get(dedupKey);
-          if (!existing) {
-            studentContactMap.set(dedupKey, convObj);
-          } else {
-            const newerIsCurrent = (convObj.lastMessageAt || 0) >= (existing.lastMessageAt || 0);
-            const bestAvatar = newerIsCurrent
-              ? convObj.userAvatar || existing.userAvatar || ''
-              : existing.userAvatar || convObj.userAvatar || '';
-            studentContactMap.set(
-              dedupKey,
-              newerIsCurrent
-                ? { ...existing, ...convObj, userAvatar: bestAvatar }
-                : { ...convObj, ...existing, userAvatar: bestAvatar }
-            );
-          }
-        });
+          const getStudentKey = (name: string, email: string, uid: string, code?: string) => {
+            const cName = cleanRealName(name).toLowerCase();
+            if (cName) return `name_${cName}`;
+            if (email && email.includes('@')) return `email_${email.toLowerCase()}`;
+            if (code) return `code_${code.toLowerCase()}`;
+            return `uid_${uid}`;
+          };
 
-        if (Array.isArray(allActivationKeys)) {
-          allActivationKeys.forEach((key: any) => {
-            const isUsed = key.status === 'used' || Boolean(key.claimedAt) || Boolean(key.activeDeviceId);
-            if (!isUsed || !isKeyForThisSubCourse(key)) return;
-            const buyerId = key.claimedByUid || (key.claimedByEmail ? `email_${key.claimedByEmail}` : null);
-            if (!buyerId) return;
-
-            const keyRealName = cleanRealName(key.claimedByName) || cleanRealName(key.studentName) || 'Student';
-            const dedupKey = getStudentKey(keyRealName, key.claimedByEmail || '', buyerId, key.code || key.id);
-            const courseTitle = subAdminSession.courseTitle || key.courseTitle || 'Course';
-            const canonicalConvId = `substudent__${myProfileId}__${buyerId}`;
-
-            const existing = studentContactMap.get(dedupKey);
-            if (!existing) {
-              studentContactMap.set(dedupKey, {
-                id: canonicalConvId,
-                userId: buyerId,
-                ownerUid: buyerId,
-                userName: keyRealName,
-                userEmail: key.claimedByEmail || '',
-                userPhone: '',
-                userAvatar: key.studentAvatar || '',
-                channelType: 'student_subadmin',
-                subAdminCode: subAdminSession.code,
-                subAdminProfileId: myProfileId,
-                subAdminUid: auth.currentUser?.uid || subAdminSession.activeUid || '',
-                subAdminName: subAdminSession.name,
-                courseId: subAdminSession.courseId,
-                activeCourse: courseTitle,
-                purchasedCourses: [courseTitle],
-                lastMessage: `Activated: ${key.code || key.id}`,
-                lastMessageAt: key.claimedAt || key.createdAt || Date.now(),
-                lastSender: 'system',
-                unreadAdminCount: 0,
-                unreadUserCount: 0,
-                createdAt: key.createdAt || Date.now(),
-                updatedAt: key.claimedAt || Date.now(),
-                clearedByUserAt: 0,
-                clearedByAdminAt: 0
-              });
-            } else {
-              if (!cleanRealName(existing.userName) || existing.userName === 'Student') {
-                existing.userName = keyRealName;
-              }
-              if (key.studentAvatar && (!existing.userAvatar || (key.studentAvatarUpdatedAt || 0) >= (existing.updatedAt || 0))) {
-                existing.userAvatar = key.studentAvatar;
-              }
-            }
-          });
-        }
-
-        const officialConv: SupportConversation = {
-          id: officialThreadId,
-          userId: 'MAIN_OFFICIAL_ADMIN',
-          userName: brandName,
-          userEmail: '',
-          userAvatar: officialLogoUrl,
-          channelType: 'subadmin_mainadmin',
-          subAdminCode: subAdminSession.code,
-          subAdminProfileId: myProfileId,
-          subAdminUid: auth.currentUser?.uid || subAdminSession.activeUid || '',
-          subAdminName: subAdminSession.name,
-          courseId: subAdminSession.courseId,
-          activeCourse: '',
-          purchasedCourses: [],
-          lastMessage: officialRemote?.lastMessage || `${brandName} सँग कुराकानी गर्नुहोस्`,
-          lastMessageAt: officialRemote?.lastMessageAt || Date.now(),
-          lastSender: officialRemote?.lastSender || 'system',
-          unreadAdminCount: officialRemote?.unreadAdminCount || 0,
-          unreadUserCount: officialRemote?.unreadUserCount || 0,
-          createdAt: officialRemote?.createdAt || Date.now(),
-          updatedAt: officialRemote?.updatedAt || Date.now(),
-          clearedByUserAt: officialRemote?.clearedByUserAt || 0,
-          clearedByAdminAt: officialRemote?.clearedByAdminAt || 0
-        };
-
-        const studentsList = Array.from(studentContactMap.values());
-        studentsList.sort((a, b) => (b.lastMessageAt || 0) - (a.lastMessageAt || 0));
-        setAdminConversations([officialConv, ...studentsList]);
-        setIsLoadingAdminConvs(false);
-      };
-
-      const unsubOfficial = onSnapshot(
-        doc(db, 'support_conversations', officialThreadId),
-        (docSnap) => {
-          officialRemote = docSnap.exists() ? { id: docSnap.id, ...docSnap.data() } : null;
-          rebuildSubAdminList();
-        },
-        (err) => {
-          reportFirestoreNonFatal('Could not load official sub-admin thread:', err);
-          rebuildSubAdminList();
-        }
-      );
-
-      const studentsQuery = query(
-        convsRef,
-        where('channelType', '==', 'student_subadmin'),
-        where('courseId', '==', subAdminSession.courseId),
-        limit(250)
-      );
-
-      const unsubStudents = onSnapshot(
-        studentsQuery,
-        (snapshot) => {
-          remoteStudentsMap.clear();
           snapshot.forEach((docSnap) => {
             const d = docSnap.data();
+            if (docSnap.id === officialThreadId || (d.channelType === 'subadmin_mainadmin' && d.subAdminCode === subAdminSession.code)) {
+              officialRemote = { id: docSnap.id, ...d };
+              return;
+            }
+
             const convSubCode = String(d.subAdminCode || '').trim();
-            const convProfId = String(d.subAdminProfileId || '').trim();
-            if (convSubCode && convSubCode !== subAdminSession.code) return;
-            if (convProfId && convProfId !== myProfileId) return;
-            remoteStudentsMap.set(docSnap.id, d);
+            const belongsToDifferentSub = Boolean(convSubCode && convSubCode !== subAdminSession.code);
+            const belongsToSub =
+              !belongsToDifferentSub &&
+              ((d.channelType === 'student_subadmin' &&
+                (convSubCode === subAdminSession.code ||
+                  d.courseId === subAdminSession.courseId ||
+                  (assignedTitleNorm && normTitle(d.activeCourse) === assignedTitleNorm))) ||
+                docSnap.id.startsWith(`substudent__${subAdminSession.code}__`));
+
+            if (!belongsToSub) return;
+
+            const rawStudentId = d.userId || docSnap.id.replace(`substudent__${subAdminSession.code}__`, '');
+            const convRealName = cleanRealName(d.userName);
+
+            const matchedKey = Array.isArray(allActivationKeys)
+              ? allActivationKeys.find((k: any) => {
+                  if (!isKeyForThisSubCourse(k)) return false;
+                  if (k.claimedByUid && k.claimedByUid === rawStudentId) return true;
+                  if (k.claimedByEmail && d.userEmail && k.claimedByEmail.toLowerCase() === d.userEmail.toLowerCase()) return true;
+                  const kName = cleanRealName(k.studentName) || cleanRealName(k.claimedByName);
+                  if (kName && convRealName && kName.toLowerCase() === convRealName.toLowerCase()) return true;
+                  return false;
+                })
+              : undefined;
+
+            let resolvedName = convRealName;
+            if (!resolvedName && matchedKey) {
+              resolvedName = cleanRealName(matchedKey.claimedByName) || cleanRealName(matchedKey.studentName);
+            }
+            if (!resolvedName && d.userEmail) {
+              const ep = d.userEmail.split('@')[0];
+              resolvedName = ep.charAt(0).toUpperCase() + ep.slice(1);
+            }
+            if (!resolvedName) resolvedName = 'Student';
+
+            const courseTitle = subAdminSession.courseTitle || d.activeCourse || matchedKey?.courseTitle || 'Course';
+
+            // Resolve newest saved student avatar between Firestore conversation doc and activation key
+            const keyAvatar = matchedKey?.studentAvatar || '';
+            const convAvatar = d.userAvatar || '';
+            const resolvedAvatar =
+              (matchedKey?.studentAvatarUpdatedAt || 0) >= (d.updatedAt || 0)
+                ? keyAvatar || convAvatar
+                : convAvatar || keyAvatar;
+
+            const convObj: SupportConversation = {
+              id: docSnap.id,
+              userId: rawStudentId,
+              userName: resolvedName,
+              userEmail: d.userEmail || matchedKey?.claimedByEmail || '',
+              userPhone: d.userPhone || '',
+              userAvatar: resolvedAvatar,
+              channelType: 'student_subadmin',
+              subAdminCode: subAdminSession.code,
+              subAdminName: subAdminSession.name,
+              courseId: subAdminSession.courseId,
+              activeCourse: courseTitle,
+              purchasedCourses: [courseTitle],
+              lastMessage: d.lastMessage || '',
+              lastMessageAt: d.lastMessageAt || Date.now(),
+              lastSender: d.lastSender || 'user',
+              unreadAdminCount: d.unreadAdminCount || 0,
+              unreadUserCount: d.unreadUserCount || 0,
+              createdAt: d.createdAt || Date.now(),
+              updatedAt: d.updatedAt || Date.now(),
+              clearedByUserAt: d.clearedByUserAt || 0,
+              clearedByAdminAt: d.clearedByAdminAt || 0
+            };
+
+            const dedupKey = getStudentKey(resolvedName, convObj.userEmail || '', rawStudentId, matchedKey?.code);
+            const existing = studentContactMap.get(dedupKey);
+            if (!existing) {
+              studentContactMap.set(dedupKey, convObj);
+            } else {
+              const newerIsCurrent = (convObj.lastMessageAt || 0) >= (existing.lastMessageAt || 0);
+              const bestAvatar = newerIsCurrent
+                ? convObj.userAvatar || existing.userAvatar || ''
+                : existing.userAvatar || convObj.userAvatar || '';
+              studentContactMap.set(
+                dedupKey,
+                newerIsCurrent
+                  ? { ...existing, ...convObj, userAvatar: bestAvatar }
+                  : { ...convObj, ...existing, userAvatar: bestAvatar }
+              );
+            }
           });
-          rebuildSubAdminList();
-        },
-        (err) => {
-          reportFirestoreNonFatal('Could not load sub-admin student support conversations:', err);
+
+          if (Array.isArray(allActivationKeys)) {
+            allActivationKeys.forEach((key: any) => {
+              const isUsed = key.status === 'used' || Boolean(key.claimedAt) || Boolean(key.activeDeviceId);
+              if (!isUsed || !isKeyForThisSubCourse(key)) return;
+              const buyerId = key.claimedByUid || (key.claimedByEmail ? `email_${key.claimedByEmail}` : null);
+              if (!buyerId) return;
+
+              const keyRealName = cleanRealName(key.claimedByName) || cleanRealName(key.studentName) || 'Student';
+              const dedupKey = getStudentKey(keyRealName, key.claimedByEmail || '', buyerId, key.code || key.id);
+              const courseTitle = subAdminSession.courseTitle || key.courseTitle || 'Course';
+              const canonicalConvId = `substudent__${subAdminSession.code}__${buyerId}`;
+
+              const existing = studentContactMap.get(dedupKey);
+              if (!existing) {
+                studentContactMap.set(dedupKey, {
+                  id: canonicalConvId,
+                  userId: buyerId,
+                  userName: keyRealName,
+                  userEmail: key.claimedByEmail || '',
+                  userPhone: '',
+                  userAvatar: key.studentAvatar || '',
+                  channelType: 'student_subadmin',
+                  subAdminCode: subAdminSession.code,
+                  subAdminName: subAdminSession.name,
+                  courseId: subAdminSession.courseId,
+                  activeCourse: courseTitle,
+                  purchasedCourses: [courseTitle],
+                  lastMessage: `Activated: ${key.code || key.id}`,
+                  lastMessageAt: key.claimedAt || key.createdAt || Date.now(),
+                  lastSender: 'system',
+                  unreadAdminCount: 0,
+                  unreadUserCount: 0,
+                  createdAt: key.createdAt || Date.now(),
+                  updatedAt: key.claimedAt || Date.now(),
+                  clearedByUserAt: 0,
+                  clearedByAdminAt: 0
+                });
+              } else {
+                if (!cleanRealName(existing.userName) || existing.userName === 'Student') {
+                  existing.userName = keyRealName;
+                }
+                if (key.studentAvatar && (!existing.userAvatar || (key.studentAvatarUpdatedAt || 0) >= (existing.updatedAt || 0))) {
+                  existing.userAvatar = key.studentAvatar;
+                }
+              }
+            });
+          }
+
+          const officialConv: SupportConversation = {
+            id: officialThreadId,
+            userId: 'MAIN_OFFICIAL_ADMIN',
+            userName: brandName,
+            userEmail: '',
+            userAvatar: officialLogoUrl,
+            channelType: 'subadmin_mainadmin',
+            subAdminCode: subAdminSession.code,
+            subAdminName: subAdminSession.name,
+            courseId: subAdminSession.courseId,
+            activeCourse: '',
+            purchasedCourses: [],
+            lastMessage: officialRemote?.lastMessage || `${brandName} सँग कुराकानी गर्नुहोस्`,
+            lastMessageAt: officialRemote?.lastMessageAt || Date.now(),
+            lastSender: officialRemote?.lastSender || 'system',
+            unreadAdminCount: officialRemote?.unreadAdminCount || 0,
+            unreadUserCount: officialRemote?.unreadUserCount || 0,
+            createdAt: officialRemote?.createdAt || Date.now(),
+            updatedAt: officialRemote?.updatedAt || Date.now(),
+            clearedByUserAt: officialRemote?.clearedByUserAt || 0,
+            clearedByAdminAt: officialRemote?.clearedByAdminAt || 0
+          };
+
+          const studentsList = Array.from(studentContactMap.values());
+          studentsList.sort((a, b) => (b.lastMessageAt || 0) - (a.lastMessageAt || 0));
+
+          const combined = [officialConv, ...studentsList];
+          setAdminConversations(combined);
           setIsLoadingAdminConvs(false);
+          return;
         }
-      );
 
-      return () => {
-        unsubOfficial();
-        unsubStudents();
-      };
-    }
+        setAdminConversations([]);
+        setIsLoadingAdminConvs(false);
+      },
+      (err) => {
+        console.warn('Could not load admin support conversations:', err);
+        setIsLoadingAdminConvs(false);
+      }
+    );
 
-    setAdminConversations([]);
-    setIsLoadingAdminConvs(false);
-  }, [isOpen, isAdmin, isMainAdminMode, isSubAdminMode, subAdminSession?.code, subAdminSession?.courseId, subAdminSession?.courseTitle, subAdminSession?.publicProfileId, subAdmins, courses, allActivationKeys, brandName, officialLogoUrl]);
+    return () => unsubscribe();
+  }, [isOpen, isAdmin, isMainAdminMode, isSubAdminMode, subAdminSession?.code, subAdminSession?.courseId, subAdminSession?.courseTitle, subAdmins, courses, allActivationKeys, brandName, officialLogoUrl]);
 
   // ==========================================================================
   // 3. ADMIN / SUB-ADMIN MODE: Listener for messages in selected conversation
   // ==========================================================================
   useEffect(() => {
-    if (!isOpen || !isAdmin || !selectedAdminConvId || !isVerifiedGoogleUser(auth.currentUser)) {
+    if (!isOpen || !isAdmin || !selectedAdminConvId) {
       setAdminMessages([]);
       return;
     }
@@ -1055,7 +993,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
         } catch (e) {}
       },
       (err) => {
-        reportFirestoreNonFatal('Could not load messages for selected admin conversation:', err);
+        console.warn('Could not load messages for selected admin conversation:', err);
       }
     );
 
@@ -1305,18 +1243,14 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
       const convRef = doc(db, 'support_conversations', studentConvId);
       const safeConvAvatar = effectiveAvatar && effectiveAvatar.length <= 200000 ? effectiveAvatar : undefined;
       const resolvedCourseTitle = activeStudentTarget.courseTitle || activeCourseName || '';
-      const profileId = getSubProfileId(activeStudentTarget.subAdmin);
-      const authUid = auth.currentUser?.uid || targetUid;
       const convPayload: Record<string, any> = {
         id: studentConvId,
         userId: targetUid,
-        ownerUid: authUid,
         userName: finalStudentName,
         userEmail: userEmail || '',
         ...(safeConvAvatar ? { userAvatar: safeConvAvatar } : {}),
         channelType: 'student_subadmin',
-        subAdminProfileId: profileId,
-        ...(activeStudentTarget.subAdmin.activeUid ? { subAdminUid: activeStudentTarget.subAdmin.activeUid } : {}),
+        subAdminCode: activeStudentTarget.subAdmin.code,
         subAdminName: activeStudentTarget.subAdmin.name || 'Support',
         courseId: activeStudentTarget.courseId || activeStudentTarget.subAdmin.courseId || '',
         activeCourse: resolvedCourseTitle,
@@ -1424,11 +1358,8 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
       };
 
       if (isSubViewingMainAdmin && subAdminSession) {
-        const myProfileId = getSubProfileId(subAdminSession);
         convPayload.channelType = 'subadmin_mainadmin';
         convPayload.subAdminCode = subAdminSession.code;
-        convPayload.subAdminProfileId = myProfileId;
-        convPayload.subAdminUid = auth.currentUser?.uid || subAdminSession.activeUid || '';
         convPayload.subAdminName = subAdminSession.name;
         convPayload.courseId = subAdminSession.courseId || '';
         convPayload.activeCourse = subAdminSession.courseTitle || '';
@@ -1443,7 +1374,6 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
         const code = targetConv?.subAdminCode || selectedAdminConvId.replace('subadmin_main__', '');
         convPayload.channelType = 'subadmin_mainadmin';
         convPayload.subAdminCode = code;
-        convPayload.subAdminProfileId = targetConv?.subAdminProfileId || getSubAdminPublicProfileId(code);
         convPayload.subAdminName = targetConv?.subAdminName || targetConv?.userName || code;
         convPayload.courseId = targetConv?.courseId || '';
         convPayload.activeCourse = targetConv?.activeCourse || '';
@@ -1452,21 +1382,12 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
         convPayload.unreadAdminCount = 0;
         convPayload.unreadUserCount = increment(1);
       } else if (isSubAdminMode && subAdminSession) {
-        const myProfileId = getSubProfileId(subAdminSession);
-        const studentUid =
-          targetConv?.userId ||
-          selectedAdminConvId
-            .replace(`substudent__${myProfileId}__`, '')
-            .replace(`substudent__${subAdminSession.code}__`, '');
         convPayload.channelType = 'student_subadmin';
         convPayload.subAdminCode = subAdminSession.code;
-        convPayload.subAdminProfileId = myProfileId;
-        convPayload.subAdminUid = auth.currentUser?.uid || subAdminSession.activeUid || '';
         convPayload.subAdminName = subAdminSession.name;
         convPayload.courseId = subAdminSession.courseId || '';
         convPayload.activeCourse = subAdminSession.courseTitle || '';
-        convPayload.userId = studentUid;
-        convPayload.ownerUid = targetConv?.ownerUid || studentUid;
+        convPayload.userId = targetConv?.userId || selectedAdminConvId.replace(`substudent__${subAdminSession.code}__`, '');
         convPayload.userName = realUserName;
         convPayload.userEmail = targetConv?.userEmail || '';
         if (targetConv?.userAvatar && targetConv.userAvatar.length <= 200000) {
@@ -2388,7 +2309,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
                             }}
                             className="inline-flex items-center gap-2 bg-[#00a884] hover:bg-[#02906f] text-[#111b21] font-bold text-xs px-5 py-2.5 rounded-xl shadow-lg cursor-pointer transition active:scale-95"
                           >
-                            <span>Continue with Google</span>
+                            <span>Enter Activation Code</span>
                           </button>
                         )}
                       </div>
@@ -2424,8 +2345,8 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
                           );
                         })
                         .sort((a, b) => {
-                          const ma = studentConvMetaMap[getSubTargetKey(a.subAdmin)];
-                          const mb = studentConvMetaMap[getSubTargetKey(b.subAdmin)];
+                          const ma = studentConvMetaMap[a.subAdmin.code];
+                          const mb = studentConvMetaMap[b.subAdmin.code];
                           const ua = (ma?.unreadUserCount || 0) > 0 ? 1 : 0;
                           const ub = (mb?.unreadUserCount || 0) > 0 ? 1 : 0;
                           if (ub !== ua) return ub - ua;
@@ -2443,20 +2364,18 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
                       }
 
                       return filteredTargets.map((target) => {
-                        const targetKey = getSubTargetKey(target.subAdmin);
-                        const meta = studentConvMetaMap[targetKey];
+                        const meta = studentConvMetaMap[target.subAdmin.code];
                         const unreadCount = meta?.unreadUserCount || 0;
                         const hasUnread = unreadCount > 0;
                         const lastMsg = meta?.lastMessage || 'म्यासेज पठाउन ट्याप गर्नुहोस्';
                         const isLastFromMe = meta?.lastSender === 'user';
                         const isSeenByAdmin = (meta?.unreadAdminCount || 0) === 0;
-                        const isMainBadge = (target.subAdmin as SubAdminAccount).code === 'MAIN_ADMIN' || target.subAdmin.id === 'MAIN_ADMIN';
 
                         return (
                           <button
-                            key={targetKey}
+                            key={target.subAdmin.code}
                             type="button"
-                            onClick={() => setSelectedStudentSubKey(targetKey)}
+                            onClick={() => setSelectedStudentSubCode(target.subAdmin.code)}
                             className="w-full text-left px-4 py-3.5 hover:bg-zinc-950 active:bg-zinc-900 transition flex items-center gap-3.5 cursor-pointer"
                           >
                             <div className="relative shrink-0">
@@ -2482,7 +2401,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
                                 <h5 className="font-bold text-sm text-[#e9edef] flex items-center gap-1.5 min-w-0">
                                   <span className="truncate">{target.subAdmin.name}</span>
                                   <VerifiedBadge
-                                    variant={isMainBadge ? 'main_admin' : 'sub_admin'}
+                                    variant={target.subAdmin.code === 'MAIN_ADMIN' ? 'main_admin' : 'sub_admin'}
                                     className="w-4 h-4"
                                   />
                                 </h5>
@@ -2526,7 +2445,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
                 <div className="flex items-center gap-3 min-w-0">
                   <button
                     type="button"
-                    onClick={() => setSelectedStudentSubKey('')}
+                    onClick={() => setSelectedStudentSubCode('')}
                     className="p-1.5 -ml-1 text-[#aebac1] hover:text-white rounded-full active:bg-[#111b21] transition cursor-pointer flex items-center justify-center shrink-0"
                     aria-label="Back to contacts"
                     title="Back to Contacts"
@@ -2564,7 +2483,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
                       </span>
                       <VerifiedBadge
                         variant={
-                          !activeStudentTarget || (activeStudentTarget.subAdmin as SubAdminAccount).code === 'MAIN_ADMIN' || activeStudentTarget.subAdmin.id === 'MAIN_ADMIN'
+                          !activeStudentTarget || activeStudentTarget.subAdmin.code === 'MAIN_ADMIN'
                             ? 'main_admin'
                             : 'sub_admin'
                         }
@@ -2649,7 +2568,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
                         }}
                         className="inline-flex items-center gap-2 bg-[#00a884] hover:bg-[#02906f] text-[#111b21] font-bold text-xs px-5 py-2.5 rounded-xl shadow-lg cursor-pointer transition active:scale-95"
                       >
-                        <span>Continue with Google</span>
+                        <span>Enter Activation Code</span>
                       </button>
                     )}
                   </div>
@@ -2717,7 +2636,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
                           <h4 className="text-[#e9edef] font-bold text-base inline-flex items-center justify-center gap-1.5">
                             <span>{activeStudentTarget.subAdmin.name}</span>
                             <VerifiedBadge
-                              variant={((activeStudentTarget.subAdmin as SubAdminAccount).code === 'MAIN_ADMIN' || activeStudentTarget.subAdmin.id === 'MAIN_ADMIN') ? 'main_admin' : 'sub_admin'}
+                              variant={activeStudentTarget.subAdmin.code === 'MAIN_ADMIN' ? 'main_admin' : 'sub_admin'}
                               className="w-4 h-4"
                             />
                           </h4>

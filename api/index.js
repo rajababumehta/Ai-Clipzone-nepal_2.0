@@ -1,115 +1,18 @@
 // server/vercelApp.ts
-import express3 from "express";
+import express2 from "express";
+import crypto4 from "crypto";
+import { GoogleGenAI } from "@google/genai";
 import dotenv from "dotenv";
 
-// server/coreApiRoutes.ts
-import express2 from "express";
-import { GoogleGenAI } from "@google/genai";
+// server/liveClassRoutes.ts
+import express from "express";
+import crypto3 from "crypto";
 
-// server/liveCrypto.ts
-import crypto from "crypto";
-var LIVE_TOKEN_KEY = crypto.createHash("sha256").update(
-  process.env.LIVE_TOKEN_SECRET || process.env.GEMINI_API_KEY || "aiclipzone-nepal-live-zoom-key-2026"
-).digest();
-var ENC_PREFIX = "enc_v1:";
-function encryptLivePayload(payload) {
-  const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv("aes-256-gcm", LIVE_TOKEN_KEY, iv);
-  const json = JSON.stringify(payload);
-  const encrypted = Buffer.concat([cipher.update(json, "utf8"), cipher.final()]);
-  const tag = cipher.getAuthTag();
-  return Buffer.concat([iv, tag, encrypted]).toString("base64url");
-}
-function decryptLivePayload(token) {
-  try {
-    const buf = Buffer.from(token, "base64url");
-    if (buf.length < 29) return null;
-    const iv = buf.subarray(0, 12);
-    const tag = buf.subarray(12, 28);
-    const encrypted = buf.subarray(28);
-    const decipher = crypto.createDecipheriv("aes-256-gcm", LIVE_TOKEN_KEY, iv);
-    decipher.setAuthTag(tag);
-    const decrypted = Buffer.concat([decipher.update(encrypted), decipher.final()]).toString("utf8");
-    return JSON.parse(decrypted);
-  } catch {
-    return null;
-  }
-}
-function sanitizeHttpUrl(rawUrl) {
-  try {
-    const trimmed = String(rawUrl || "").trim();
-    if (!trimmed || trimmed.length > 2048) return null;
-    const match = trimmed.match(/https?:\/\/\S+/i);
-    const candidate = match ? match[0] : trimmed;
-    if (!/^https?:\/\//i.test(candidate)) return null;
-    const parsed = new URL(candidate);
-    if (!["http:", "https:"].includes(parsed.protocol)) return null;
-    const host = parsed.hostname.toLowerCase();
-    if (host === "localhost" || host === "127.0.0.1" || host === "0.0.0.0" || host.startsWith("10.") || host.startsWith("192.168.") || host.endsWith(".local") || host.endsWith(".internal")) {
-      return null;
-    }
-    return parsed.toString();
-  } catch {
-    return null;
-  }
-}
-function encryptZoomUrl(rawUrl) {
-  const cleanUrl = sanitizeHttpUrl(rawUrl);
-  if (!cleanUrl) return null;
-  return ENC_PREFIX + encryptLivePayload({ u: cleanUrl, v: 1 });
-}
-function decryptZoomUrl(storedOrPlainUrl) {
-  const val = String(storedOrPlainUrl || "").trim();
-  if (!val) return null;
-  if (val.startsWith(ENC_PREFIX)) {
-    const payload = decryptLivePayload(val.slice(ENC_PREFIX.length));
-    if (payload && typeof payload.u === "string") {
-      return sanitizeHttpUrl(payload.u);
-    }
-    return null;
-  }
-  return sanitizeHttpUrl(val);
-}
-function buildZoomUrls(rawUrl, studentName) {
-  try {
-    const cleanUrl = sanitizeHttpUrl(rawUrl);
-    if (!cleanUrl) return null;
-    const parsed = new URL(cleanUrl);
-    const cleanName = String(studentName || "Student").trim().slice(0, 60) || "Student";
-    const base64Name = Buffer.from(cleanName, "utf8").toString("base64");
-    const idMatch = parsed.pathname.match(/\/(?:j|wc\/join|s)\/(\d{9,12})/i) || parsed.pathname.match(/\/wc\/(\d{9,12})\/join/i);
-    const meetingId = idMatch?.[1] || "";
-    const pwd = parsed.searchParams.get("pwd") || "";
-    const tk = parsed.searchParams.get("tk") || "";
-    if (parsed.hostname.toLowerCase().includes("zoom.")) {
-      parsed.searchParams.set("uname", cleanName);
-    }
-    const webUrl = parsed.toString();
-    let embedUrl = webUrl;
-    if (meetingId) {
-      const wc = new URL(`https://app.zoom.us/wc/${meetingId}/join`);
-      wc.searchParams.set("prefer", "1");
-      wc.searchParams.set("un", base64Name);
-      wc.searchParams.set("uname", cleanName);
-      if (pwd) wc.searchParams.set("pwd", pwd);
-      if (tk) wc.searchParams.set("tk", tk);
-      embedUrl = wc.toString();
-    }
-    return { webUrl, embedUrl };
-  } catch {
-    return null;
-  }
-}
-function escapeHtml(str) {
-  return String(str || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
-}
-function securityHeadersMiddleware(_req, res, next) {
-  res.setHeader("X-Content-Type-Options", "nosniff");
-  res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
-  res.setHeader("Permissions-Policy", "camera=(self), microphone=(self), display-capture=(self)");
-  res.setHeader("X-DNS-Prefetch-Control", "off");
-  next();
-}
+// server/firebaseAdmin.ts
+import { initializeApp, getApps, cert, applicationDefault } from "firebase-admin/app";
+import { getFirestore } from "firebase-admin/firestore";
+import { getAuth } from "firebase-admin/auth";
+import { getMessaging } from "firebase-admin/messaging";
 
 // server/appletConfig.ts
 import fs from "fs";
@@ -142,8 +45,138 @@ function readAppletConfig() {
   return firebase_applet_config_default || {};
 }
 
-// server/firestoreRest.ts
+// server/firebaseAdmin.ts
+var cachedApp = null;
+var cachedDb = null;
+var cachedAuth = null;
+var cachedMessaging = null;
+var initAttempted = false;
+var initError = null;
 function isValidFirestoreDatabaseId(val) {
+  if (!val) return false;
+  const trimmed = val.trim();
+  if (!trimmed) return false;
+  if (/^https?:\/\//i.test(trimmed) || trimmed.includes("/")) return false;
+  return true;
+}
+function getConfiguredDatabaseId() {
+  const appletCfg = readAppletConfig();
+  if (isValidFirestoreDatabaseId(appletCfg.firestoreDatabaseId)) {
+    return appletCfg.firestoreDatabaseId.trim();
+  }
+  if (isValidFirestoreDatabaseId(process.env.FIREBASE_DATABASE_ID)) {
+    return process.env.FIREBASE_DATABASE_ID.trim();
+  }
+  return "(default)";
+}
+function getConfiguredProjectId() {
+  const appletCfg = readAppletConfig();
+  if (appletCfg.projectId?.trim()) {
+    return appletCfg.projectId.trim();
+  }
+  return process.env.FIREBASE_PROJECT_ID?.trim() || "";
+}
+function parseServiceAccountFromEnv() {
+  const rawJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim();
+  if (rawJson) {
+    try {
+      const jsonStr = rawJson.startsWith("{") ? rawJson : Buffer.from(rawJson, "base64").toString("utf-8");
+      const parsed = JSON.parse(jsonStr);
+      if (parsed && parsed.client_email && parsed.private_key) {
+        parsed.private_key = String(parsed.private_key).replace(/\\n/g, "\n");
+        return parsed;
+      }
+    } catch (err) {
+      console.error("[FirebaseAdmin] Failed to parse FIREBASE_SERVICE_ACCOUNT_JSON:", err);
+    }
+  }
+  const clientEmail = process.env.FIREBASE_CLIENT_EMAIL?.trim();
+  const privateKey = process.env.FIREBASE_PRIVATE_KEY?.trim();
+  const projectId = getConfiguredProjectId();
+  if (clientEmail && privateKey && projectId) {
+    return {
+      project_id: projectId,
+      client_email: clientEmail,
+      private_key: privateKey.replace(/\\n/g, "\n")
+    };
+  }
+  return null;
+}
+function initializeFirebaseAdmin() {
+  if (cachedApp) return cachedApp;
+  if (getApps().length > 0) {
+    cachedApp = getApps()[0];
+    return cachedApp;
+  }
+  if (initAttempted) return null;
+  initAttempted = true;
+  const projectId = getConfiguredProjectId();
+  const serviceAccount = parseServiceAccountFromEnv();
+  try {
+    if (serviceAccount) {
+      if (projectId && serviceAccount.project_id && serviceAccount.project_id !== projectId) {
+        initError = `Service account project_id (${serviceAccount.project_id}) does not match configured Firebase project (${projectId}). Using Firestore REST adapter.`;
+        console.warn(`[FirebaseAdmin] ${initError}`);
+        return null;
+      }
+      cachedApp = initializeApp({
+        credential: cert(serviceAccount),
+        projectId: projectId || serviceAccount.project_id || void 0
+      });
+      initError = null;
+      return cachedApp;
+    }
+    if (process.env.GOOGLE_APPLICATION_CREDENTIALS || process.env.FUNCTION_TARGET) {
+      cachedApp = initializeApp({
+        credential: applicationDefault(),
+        projectId: projectId || void 0
+      });
+      initError = null;
+      return cachedApp;
+    }
+    initError = "Using Firestore REST adapter (set FIREBASE_SERVICE_ACCOUNT_JSON for full Admin SDK privileges).";
+    return null;
+  } catch (err) {
+    initError = err?.message || "Failed to initialize Firebase Admin SDK";
+    console.error("[FirebaseAdmin] Initialization error:", initError);
+    return null;
+  }
+}
+function markAdminSdkUnusable(reason) {
+  cachedDb = null;
+  cachedApp = null;
+  initAttempted = true;
+  initError = reason;
+}
+function getAdminDb() {
+  if (cachedDb) return cachedDb;
+  const app2 = initializeFirebaseAdmin();
+  if (!app2) return null;
+  const databaseId = getConfiguredDatabaseId();
+  cachedDb = databaseId && databaseId !== "(default)" ? getFirestore(app2, databaseId) : getFirestore(app2);
+  return cachedDb;
+}
+function getAdminAuth() {
+  if (cachedAuth) return cachedAuth;
+  const app2 = initializeFirebaseAdmin();
+  if (!app2) return null;
+  cachedAuth = getAuth(app2);
+  return cachedAuth;
+}
+function getAdminMessaging() {
+  if (cachedMessaging) return cachedMessaging;
+  const app2 = initializeFirebaseAdmin();
+  if (!app2) return null;
+  cachedMessaging = getMessaging(app2);
+  return cachedMessaging;
+}
+function getFirebaseAdminInitError() {
+  initializeFirebaseAdmin();
+  return initError;
+}
+
+// server/firestoreRest.ts
+function isValidFirestoreDatabaseId2(val) {
   if (!val) return false;
   const trimmed = val.trim();
   if (!trimmed) return false;
@@ -153,7 +186,7 @@ function isValidFirestoreDatabaseId(val) {
 function getFirestoreRestConfig() {
   const cfg = readAppletConfig();
   const projectId = cfg.projectId?.trim() || process.env.FIREBASE_PROJECT_ID?.trim() || "";
-  const databaseId = isValidFirestoreDatabaseId(cfg.firestoreDatabaseId) ? cfg.firestoreDatabaseId.trim() : isValidFirestoreDatabaseId(process.env.FIREBASE_DATABASE_ID) ? process.env.FIREBASE_DATABASE_ID.trim() : "(default)";
+  const databaseId = isValidFirestoreDatabaseId2(cfg.firestoreDatabaseId) ? cfg.firestoreDatabaseId.trim() : isValidFirestoreDatabaseId2(process.env.FIREBASE_DATABASE_ID) ? process.env.FIREBASE_DATABASE_ID.trim() : "(default)";
   const apiKey = cfg.apiKey?.trim() || process.env.FIREBASE_WEB_API_KEY?.trim() || "";
   return { projectId, databaseId, apiKey };
 }
@@ -495,411 +528,8 @@ function createRestFirestore(idToken) {
   };
 }
 
-// server/authAndEnrollment.ts
-var ADMIN_EMAILS = /* @__PURE__ */ new Set([
-  "ai.clipzone.edu@gmail.com",
-  "rajababum426@gmail.com"
-]);
-function isEmailMainAdmin(email) {
-  if (!email) return false;
-  const lower = email.toLowerCase().trim();
-  return ADMIN_EMAILS.has(lower);
-}
-function createRateLimiter(options) {
-  const hits = /* @__PURE__ */ new Map();
-  return (req, res, next) => {
-    const now = Date.now();
-    const ip = req.headers["x-forwarded-for"]?.split(",")[0]?.trim() || req.socket?.remoteAddress || "unknown";
-    const userHint = req.headers["x-student-uid"] || req.headers["x-device-id"] || "";
-    const key = `${options.keyPrefix}:${ip}:${userHint}`;
-    const timestamps = (hits.get(key) || []).filter((ts) => now - ts < options.windowMs);
-    if (timestamps.length >= options.maxRequests) {
-      return res.status(429).json({
-        error: "Too many requests. Please wait a moment and try again.",
-        code: "RATE_LIMITED"
-      });
-    }
-    timestamps.push(now);
-    hits.set(key, timestamps);
-    if (hits.size > 5e3) {
-      for (const [k, list] of hits.entries()) {
-        if (list.length === 0 || now - list[list.length - 1] >= options.windowMs) {
-          hits.delete(k);
-        }
-      }
-    }
-    next();
-  };
-}
-function getBearerToken(req) {
-  const authHeader = req.headers.authorization || "";
-  if (authHeader.startsWith("Bearer ")) {
-    return authHeader.slice(7).trim();
-  }
-  return "";
-}
-function parseActivationCodesHeader(req) {
-  const raw = req.headers["x-activation-codes"] || (req.body && Array.isArray(req.body.activationCodes) ? req.body.activationCodes.join(",") : "") || (req.body && typeof req.body.activationCode === "string" ? req.body.activationCode : "") || "";
-  return Array.from(
-    new Set(
-      raw.split(",").map((c) => c.trim().toUpperCase()).filter((c) => c.length >= 4 && c.length <= 64)
-    )
-  );
-}
-function isActivationKeyExpiredServer(keyData, now = Date.now()) {
-  if (!keyData) return true;
-  if (keyData.status === "expired" || keyData.status === "deleted") return true;
-  const durationMs = keyData.duration === "1day" ? 24 * 60 * 60 * 1e3 : keyData.duration === "1month" ? 30 * 24 * 60 * 60 * 1e3 : 365 * 24 * 60 * 60 * 1e3;
-  const expiresAt = Number(keyData.expiresAt || (keyData.claimedAt ? Number(keyData.claimedAt) + durationMs : 0));
-  if (expiresAt > 0 && now > expiresAt) return true;
-  return false;
-}
-async function verifyAdminIdentity(req, db, adminAuth) {
-  const idToken = getBearerToken(req);
-  if (idToken) {
-    try {
-      const decoded = adminAuth ? await adminAuth.verifyIdToken(idToken) : await verifyFirebaseIdTokenViaRest(idToken);
-      const isAnon = decoded?.firebase?.sign_in_provider === "anonymous";
-      const isEmailVerified = !isAnon && (decoded?.emailVerified === true || decoded?.email_verified === true);
-      if (decoded?.email && isEmailVerified && isEmailMainAdmin(decoded.email)) {
-        return {
-          isAdmin: true,
-          role: "main_admin",
-          uid: decoded.uid,
-          name: decoded.name || "Main Admin",
-          email: decoded.email
-        };
-      }
-      if (!isAnon && isEmailVerified && decoded?.uid) {
-        const adminDoc = await db.collection("admins").doc(decoded.uid).get().catch(() => null);
-        if (adminDoc?.exists) {
-          return {
-            isAdmin: true,
-            role: "main_admin",
-            uid: decoded.uid,
-            name: decoded.name || "Main Admin",
-            email: decoded.email
-          };
-        }
-      }
-    } catch {
-    }
-  }
-  const adminSessionId = String(req.headers["x-admin-session-id"] || "").trim();
-  const deviceId = String(req.headers["x-device-id"] || "").trim();
-  if (adminSessionId) {
-    try {
-      const sessSnap = await db.collection("system").doc("admin_session").get();
-      if (sessSnap.exists) {
-        const sessData = sessSnap.data();
-        if (sessData?.activeSessionId && sessData.activeSessionId === adminSessionId && (!sessData.deviceId || deviceId && sessData.deviceId === deviceId)) {
-          return {
-            isAdmin: true,
-            role: "main_admin",
-            uid: `admin_${adminSessionId.slice(0, 16)}`,
-            name: "Main Admin"
-          };
-        }
-      }
-    } catch (err) {
-      console.warn("[Auth] Admin session verification failed:", err);
-    }
-  }
-  const subAdminCode = String(req.headers["x-subadmin-code"] || "").trim().toUpperCase();
-  if (subAdminCode) {
-    try {
-      const subSnap = await db.collection("sub_admins").doc(subAdminCode).get();
-      if (subSnap.exists) {
-        const subData = subSnap.data();
-        if (subData?.status === "active" && (!subData.activeDeviceId || deviceId && subData.activeDeviceId === deviceId)) {
-          return {
-            isAdmin: true,
-            role: "sub_admin",
-            uid: subAdminCode,
-            name: subData.name || "Sub-Admin",
-            subAdminCode,
-            assignedCourseId: subData.courseId
-          };
-        }
-      }
-    } catch (err) {
-      console.warn("[Auth] Sub-admin verification failed:", err);
-    }
-  }
-  return null;
-}
-async function verifyStudentEnrollment(req, db, adminAuth, requiredCourseId) {
-  const adminCtx = await verifyAdminIdentity(req, db, adminAuth);
-  if (adminCtx) {
-    const adminAllowedCourseIds = adminCtx.role === "main_admin" ? ["course-all"] : adminCtx.assignedCourseId ? [adminCtx.assignedCourseId] : [];
-    const authorized = !requiredCourseId || adminCtx.role === "main_admin" || adminCtx.assignedCourseId === requiredCourseId;
-    return {
-      authorized,
-      userId: adminCtx.uid,
-      studentName: adminCtx.name,
-      studentEmail: adminCtx.email,
-      enrolledCourseIds: adminAllowedCourseIds,
-      isAdminBypass: true,
-      reason: authorized ? void 0 : "Sub-Admin is only authorized for their assigned course."
-    };
-  }
-  let verifiedUid = "";
-  let verifiedEmail = "";
-  let verifiedName = "";
-  const idToken = getBearerToken(req);
-  if (idToken) {
-    try {
-      const decoded = adminAuth ? await adminAuth.verifyIdToken(idToken) : await verifyFirebaseIdTokenViaRest(idToken);
-      const isAnon = decoded?.firebase?.sign_in_provider === "anonymous";
-      if (decoded && !isAnon) {
-        verifiedUid = decoded.uid;
-        verifiedEmail = decoded.email || "";
-        verifiedName = decoded.name || "";
-      }
-    } catch {
-    }
-  }
-  const headerStudentUid = String(req.headers["x-student-uid"] || "").trim();
-  const deviceId = String(req.headers["x-device-id"] || "").trim();
-  const candidateCodes = parseActivationCodesHeader(req);
-  const now = Date.now();
-  const enrolledCourseIds = /* @__PURE__ */ new Set();
-  let matchedCode = "";
-  let resolvedName = verifiedName;
-  let resolvedEmail = verifiedEmail;
-  let resolvedUid = verifiedUid;
-  for (const code of candidateCodes) {
-    try {
-      const keySnap = await db.collection("activation_keys").doc(code).get();
-      if (!keySnap.exists) continue;
-      const keyData = keySnap.data();
-      if (keyData.status !== "used") continue;
-      if (isActivationKeyExpiredServer(keyData, now)) continue;
-      const deviceMatches = !keyData.activeDeviceId || Boolean(deviceId) && keyData.activeDeviceId === deviceId;
-      const uidMatches = Boolean(verifiedUid && keyData.claimedByUid === verifiedUid);
-      if (!deviceMatches && !uidMatches) continue;
-      if (keyData.courseId) {
-        enrolledCourseIds.add(String(keyData.courseId));
-      }
-      if (!matchedCode || keyData.courseId === requiredCourseId || keyData.courseId === "course-all") {
-        matchedCode = code;
-      }
-      if (!resolvedName && (keyData.studentName || keyData.claimedByName)) {
-        resolvedName = String(keyData.studentName || keyData.claimedByName);
-      }
-      if (!resolvedEmail && keyData.claimedByEmail) {
-        resolvedEmail = String(keyData.claimedByEmail);
-      }
-      if (!resolvedUid && keyData.claimedByUid) {
-        resolvedUid = String(keyData.claimedByUid);
-      }
-    } catch (err) {
-      console.warn("[Enrollment] Key check error:", err);
-    }
-  }
-  if (verifiedUid) {
-    try {
-      const claimedSnap = await db.collection("activation_keys").where("claimedByUid", "==", verifiedUid).get();
-      claimedSnap.forEach((docSnap) => {
-        const keyData = docSnap.data();
-        if (keyData.status === "used" && !isActivationKeyExpiredServer(keyData, now)) {
-          if (keyData.courseId) enrolledCourseIds.add(String(keyData.courseId));
-          if (!matchedCode) matchedCode = docSnap.id;
-          if (!resolvedName && (keyData.studentName || keyData.claimedByName)) {
-            resolvedName = String(keyData.studentName || keyData.claimedByName);
-          }
-        }
-      });
-    } catch (err) {
-      console.warn("[Enrollment] UID key lookup error:", err);
-    }
-    try {
-      const enrollSnap = await db.collection("enrollments").where("userId", "==", verifiedUid).where("status", "==", "active").get();
-      enrollSnap.forEach((docSnap) => {
-        const d = docSnap.data();
-        if (!d.expiresAt || Number(d.expiresAt) > now) {
-          if (d.courseId) enrolledCourseIds.add(String(d.courseId));
-        }
-      });
-    } catch (err) {
-      console.warn("[Enrollment] Enrollments lookup error:", err);
-    }
-    try {
-      const reqSnap = await db.collection("course_requests").where("userId", "==", verifiedUid).where("status", "==", "accepted").get();
-      reqSnap.forEach((docSnap) => {
-        const d = docSnap.data();
-        if (!d.expiresAt || Number(d.expiresAt) > now) {
-          if (d.courseId) enrolledCourseIds.add(String(d.courseId));
-        }
-      });
-    } catch (err) {
-      console.warn("[Enrollment] course_requests lookup error:", err);
-    }
-  }
-  const courseList = Array.from(enrolledCourseIds);
-  const effectiveUserId = resolvedUid || (matchedCode ? `key_${matchedCode}` : headerStudentUid || "");
-  if (courseList.length === 0 || !effectiveUserId) {
-    return {
-      authorized: false,
-      userId: effectiveUserId,
-      studentName: resolvedName || "Guest",
-      studentEmail: resolvedEmail,
-      enrolledCourseIds: [],
-      reason: "No active verified course enrollment found for this account."
-    };
-  }
-  const hasCourseAccess = !requiredCourseId || courseList.includes("course-all") || courseList.includes(requiredCourseId);
-  return {
-    authorized: hasCourseAccess,
-    userId: effectiveUserId,
-    studentName: resolvedName || "Enrolled Student",
-    studentEmail: resolvedEmail || void 0,
-    activationCode: matchedCode || void 0,
-    enrolledCourseIds: courseList,
-    reason: hasCourseAccess ? void 0 : "You must purchase and activate this course before accessing its live class."
-  };
-}
-
-// server/liveClassRoutes.ts
-import express from "express";
-import crypto4 from "crypto";
-
-// server/firebaseAdmin.ts
-import { initializeApp, getApps, cert, applicationDefault } from "firebase-admin/app";
-import { getFirestore } from "firebase-admin/firestore";
-import { getAuth } from "firebase-admin/auth";
-import { getMessaging } from "firebase-admin/messaging";
-var cachedApp = null;
-var cachedDb = null;
-var cachedAuth = null;
-var cachedMessaging = null;
-var initAttempted = false;
-var initError = null;
-function isValidFirestoreDatabaseId2(val) {
-  if (!val) return false;
-  const trimmed = val.trim();
-  if (!trimmed) return false;
-  if (/^https?:\/\//i.test(trimmed) || trimmed.includes("/")) return false;
-  return true;
-}
-function getConfiguredDatabaseId() {
-  const appletCfg = readAppletConfig();
-  if (isValidFirestoreDatabaseId2(appletCfg.firestoreDatabaseId)) {
-    return appletCfg.firestoreDatabaseId.trim();
-  }
-  if (isValidFirestoreDatabaseId2(process.env.FIREBASE_DATABASE_ID)) {
-    return process.env.FIREBASE_DATABASE_ID.trim();
-  }
-  return "(default)";
-}
-function getConfiguredProjectId() {
-  const appletCfg = readAppletConfig();
-  if (appletCfg.projectId?.trim()) {
-    return appletCfg.projectId.trim();
-  }
-  return process.env.FIREBASE_PROJECT_ID?.trim() || "";
-}
-function parseServiceAccountFromEnv() {
-  const rawJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim();
-  if (rawJson) {
-    try {
-      const jsonStr = rawJson.startsWith("{") ? rawJson : Buffer.from(rawJson, "base64").toString("utf-8");
-      const parsed = JSON.parse(jsonStr);
-      if (parsed && parsed.client_email && parsed.private_key) {
-        parsed.private_key = String(parsed.private_key).replace(/\\n/g, "\n");
-        return parsed;
-      }
-    } catch (err) {
-      console.error("[FirebaseAdmin] Failed to parse FIREBASE_SERVICE_ACCOUNT_JSON:", err);
-    }
-  }
-  const clientEmail = process.env.FIREBASE_CLIENT_EMAIL?.trim();
-  const privateKey = process.env.FIREBASE_PRIVATE_KEY?.trim();
-  const projectId = getConfiguredProjectId();
-  if (clientEmail && privateKey && projectId) {
-    return {
-      project_id: projectId,
-      client_email: clientEmail,
-      private_key: privateKey.replace(/\\n/g, "\n")
-    };
-  }
-  return null;
-}
-function initializeFirebaseAdmin() {
-  if (cachedApp) return cachedApp;
-  if (getApps().length > 0) {
-    cachedApp = getApps()[0];
-    return cachedApp;
-  }
-  if (initAttempted) return null;
-  initAttempted = true;
-  const projectId = getConfiguredProjectId();
-  const serviceAccount = parseServiceAccountFromEnv();
-  try {
-    if (serviceAccount) {
-      if (projectId && serviceAccount.project_id && serviceAccount.project_id !== projectId) {
-        initError = `Service account project_id (${serviceAccount.project_id}) does not match configured Firebase project (${projectId}). Using Firestore REST adapter.`;
-        console.warn(`[FirebaseAdmin] ${initError}`);
-        return null;
-      }
-      cachedApp = initializeApp({
-        credential: cert(serviceAccount),
-        projectId: projectId || serviceAccount.project_id || void 0
-      });
-      initError = null;
-      return cachedApp;
-    }
-    if (process.env.GOOGLE_APPLICATION_CREDENTIALS || process.env.FUNCTION_TARGET) {
-      cachedApp = initializeApp({
-        credential: applicationDefault(),
-        projectId: projectId || void 0
-      });
-      initError = null;
-      return cachedApp;
-    }
-    initError = "Using Firestore REST adapter (set FIREBASE_SERVICE_ACCOUNT_JSON for full Admin SDK privileges).";
-    return null;
-  } catch (err) {
-    initError = err?.message || "Failed to initialize Firebase Admin SDK";
-    console.error("[FirebaseAdmin] Initialization error:", initError);
-    return null;
-  }
-}
-function markAdminSdkUnusable(reason) {
-  cachedDb = null;
-  cachedApp = null;
-  initAttempted = true;
-  initError = reason;
-}
-function getAdminDb() {
-  if (cachedDb) return cachedDb;
-  const app2 = initializeFirebaseAdmin();
-  if (!app2) return null;
-  const databaseId = getConfiguredDatabaseId();
-  cachedDb = databaseId && databaseId !== "(default)" ? getFirestore(app2, databaseId) : getFirestore(app2);
-  return cachedDb;
-}
-function getAdminAuth() {
-  if (cachedAuth) return cachedAuth;
-  const app2 = initializeFirebaseAdmin();
-  if (!app2) return null;
-  cachedAuth = getAuth(app2);
-  return cachedAuth;
-}
-function getAdminMessaging() {
-  if (cachedMessaging) return cachedMessaging;
-  const app2 = initializeFirebaseAdmin();
-  if (!app2) return null;
-  cachedMessaging = getMessaging(app2);
-  return cachedMessaging;
-}
-function getFirebaseAdminInitError() {
-  initializeFirebaseAdmin();
-  return initError;
-}
-
 // server/zoomService.ts
-import crypto2 from "crypto";
+import crypto from "crypto";
 var ZoomApiError = class extends Error {
   constructor(message, statusCode = 502, code) {
     super(message);
@@ -916,7 +546,7 @@ function isZoomConfigured() {
 }
 function generateZoomPasscode() {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789";
-  const bytes = crypto2.randomBytes(8);
+  const bytes = crypto.randomBytes(8);
   let out = "";
   for (let i = 0; i < 8; i++) {
     out += chars[bytes[i] % chars.length];
@@ -1143,15 +773,277 @@ async function createGoogleMeetSpace(accessToken, fetchFn = fetch) {
   };
 }
 
+// server/authAndEnrollment.ts
+var ADMIN_EMAILS = /* @__PURE__ */ new Set([
+  "ai.clipzone.edu@gmail.com",
+  "rajababum426@gmail.com"
+]);
+function isEmailMainAdmin(email) {
+  if (!email) return false;
+  const lower = email.toLowerCase().trim();
+  return ADMIN_EMAILS.has(lower) || lower.startsWith("admin");
+}
+function createRateLimiter(options) {
+  const hits = /* @__PURE__ */ new Map();
+  return (req, res, next) => {
+    const now = Date.now();
+    const ip = req.headers["x-forwarded-for"]?.split(",")[0]?.trim() || req.socket?.remoteAddress || "unknown";
+    const userHint = req.headers["x-student-uid"] || req.headers["x-device-id"] || "";
+    const key2 = `${options.keyPrefix}:${ip}:${userHint}`;
+    const timestamps = (hits.get(key2) || []).filter((ts) => now - ts < options.windowMs);
+    if (timestamps.length >= options.maxRequests) {
+      return res.status(429).json({
+        error: "Too many requests. Please wait a moment and try again.",
+        code: "RATE_LIMITED"
+      });
+    }
+    timestamps.push(now);
+    hits.set(key2, timestamps);
+    if (hits.size > 5e3) {
+      for (const [k, list] of hits.entries()) {
+        if (list.length === 0 || now - list[list.length - 1] >= options.windowMs) {
+          hits.delete(k);
+        }
+      }
+    }
+    next();
+  };
+}
+function getBearerToken(req) {
+  const authHeader = req.headers.authorization || "";
+  if (authHeader.startsWith("Bearer ")) {
+    return authHeader.slice(7).trim();
+  }
+  return "";
+}
+function parseActivationCodesHeader(req) {
+  const raw = req.headers["x-activation-codes"] || (req.body && Array.isArray(req.body.activationCodes) ? req.body.activationCodes.join(",") : "") || (req.body && typeof req.body.activationCode === "string" ? req.body.activationCode : "") || "";
+  return Array.from(
+    new Set(
+      raw.split(",").map((c) => c.trim().toUpperCase()).filter((c) => c.length >= 4 && c.length <= 64)
+    )
+  );
+}
+function isActivationKeyExpiredServer(keyData, now = Date.now()) {
+  if (!keyData) return true;
+  if (keyData.status === "expired" || keyData.status === "deleted") return true;
+  const durationMs = keyData.duration === "1day" ? 24 * 60 * 60 * 1e3 : keyData.duration === "1month" ? 30 * 24 * 60 * 60 * 1e3 : 365 * 24 * 60 * 60 * 1e3;
+  const expiresAt = Number(keyData.expiresAt || (keyData.claimedAt ? Number(keyData.claimedAt) + durationMs : 0));
+  if (expiresAt > 0 && now > expiresAt) return true;
+  return false;
+}
+async function verifyAdminIdentity(req, db, adminAuth) {
+  const idToken = getBearerToken(req);
+  if (idToken) {
+    try {
+      const decoded = adminAuth ? await adminAuth.verifyIdToken(idToken) : await verifyFirebaseIdTokenViaRest(idToken);
+      if (decoded?.email && isEmailMainAdmin(decoded.email)) {
+        return {
+          isAdmin: true,
+          role: "main_admin",
+          uid: decoded.uid,
+          name: decoded.name || "Main Admin",
+          email: decoded.email
+        };
+      }
+      if (decoded?.uid) {
+        const adminDoc = await db.collection("admins").doc(decoded.uid).get().catch(() => null);
+        if (adminDoc?.exists) {
+          return {
+            isAdmin: true,
+            role: "main_admin",
+            uid: decoded.uid,
+            name: decoded.name || "Main Admin",
+            email: decoded.email
+          };
+        }
+      }
+    } catch {
+    }
+  }
+  const adminSessionId = String(req.headers["x-admin-session-id"] || "").trim();
+  const deviceId = String(req.headers["x-device-id"] || "").trim();
+  if (adminSessionId) {
+    try {
+      const sessSnap = await db.collection("system").doc("admin_session").get();
+      if (sessSnap.exists) {
+        const sessData = sessSnap.data();
+        if (sessData?.activeSessionId && sessData.activeSessionId === adminSessionId && (!sessData.deviceId || !deviceId || sessData.deviceId === deviceId)) {
+          return {
+            isAdmin: true,
+            role: "main_admin",
+            uid: `admin_${adminSessionId.slice(0, 16)}`,
+            name: "Main Admin"
+          };
+        }
+      }
+    } catch (err) {
+      console.warn("[Auth] Admin session verification failed:", err);
+    }
+  }
+  const subAdminCode = String(req.headers["x-subadmin-code"] || "").trim().toUpperCase();
+  if (subAdminCode) {
+    try {
+      const subSnap = await db.collection("sub_admins").doc(subAdminCode).get();
+      if (subSnap.exists) {
+        const subData = subSnap.data();
+        if (subData?.status === "active" && (!subData.activeDeviceId || !deviceId || subData.activeDeviceId === deviceId)) {
+          return {
+            isAdmin: true,
+            role: "sub_admin",
+            uid: subAdminCode,
+            name: subData.name || "Sub-Admin",
+            subAdminCode,
+            assignedCourseId: subData.courseId
+          };
+        }
+      }
+    } catch (err) {
+      console.warn("[Auth] Sub-admin verification failed:", err);
+    }
+  }
+  return null;
+}
+async function verifyStudentEnrollment(req, db, adminAuth, requiredCourseId) {
+  const adminCtx = await verifyAdminIdentity(req, db, adminAuth);
+  if (adminCtx) {
+    const adminAllowedCourseIds = adminCtx.role === "main_admin" ? ["course-all"] : adminCtx.assignedCourseId ? [adminCtx.assignedCourseId] : [];
+    const authorized = !requiredCourseId || adminCtx.role === "main_admin" || adminCtx.assignedCourseId === requiredCourseId;
+    return {
+      authorized,
+      userId: adminCtx.uid,
+      studentName: adminCtx.name,
+      studentEmail: adminCtx.email,
+      enrolledCourseIds: adminAllowedCourseIds,
+      isAdminBypass: true,
+      reason: authorized ? void 0 : "Sub-Admin is only authorized for their assigned course."
+    };
+  }
+  let verifiedUid = "";
+  let verifiedEmail = "";
+  let verifiedName = "";
+  const idToken = getBearerToken(req);
+  if (idToken) {
+    try {
+      const decoded = adminAuth ? await adminAuth.verifyIdToken(idToken) : await verifyFirebaseIdTokenViaRest(idToken);
+      if (decoded) {
+        verifiedUid = decoded.uid;
+        verifiedEmail = decoded.email || "";
+        verifiedName = decoded.name || "";
+      }
+    } catch {
+    }
+  }
+  const headerStudentUid = String(req.headers["x-student-uid"] || "").trim();
+  const deviceId = String(req.headers["x-device-id"] || "").trim();
+  const candidateCodes = parseActivationCodesHeader(req);
+  const now = Date.now();
+  const enrolledCourseIds = /* @__PURE__ */ new Set();
+  let matchedCode = "";
+  let resolvedName = verifiedName;
+  let resolvedEmail = verifiedEmail;
+  let resolvedUid = verifiedUid;
+  for (const code of candidateCodes) {
+    try {
+      const keySnap = await db.collection("activation_keys").doc(code).get();
+      if (!keySnap.exists) continue;
+      const keyData = keySnap.data();
+      if (keyData.status !== "used") continue;
+      if (isActivationKeyExpiredServer(keyData, now)) continue;
+      const deviceMatches = !keyData.activeDeviceId || !deviceId || keyData.activeDeviceId === deviceId;
+      const uidMatches = verifiedUid && keyData.claimedByUid === verifiedUid || headerStudentUid && keyData.claimedByUid === headerStudentUid;
+      if (!deviceMatches && !uidMatches) continue;
+      if (keyData.courseId) {
+        enrolledCourseIds.add(String(keyData.courseId));
+      }
+      if (!matchedCode || keyData.courseId === requiredCourseId || keyData.courseId === "course-all") {
+        matchedCode = code;
+      }
+      if (!resolvedName && (keyData.studentName || keyData.claimedByName)) {
+        resolvedName = String(keyData.studentName || keyData.claimedByName);
+      }
+      if (!resolvedEmail && keyData.claimedByEmail) {
+        resolvedEmail = String(keyData.claimedByEmail);
+      }
+      if (!resolvedUid && keyData.claimedByUid) {
+        resolvedUid = String(keyData.claimedByUid);
+      }
+    } catch (err) {
+      console.warn("[Enrollment] Key check error:", err);
+    }
+  }
+  if (verifiedUid) {
+    try {
+      const claimedSnap = await db.collection("activation_keys").where("claimedByUid", "==", verifiedUid).get();
+      claimedSnap.forEach((docSnap) => {
+        const keyData = docSnap.data();
+        if (keyData.status === "used" && !isActivationKeyExpiredServer(keyData, now)) {
+          if (keyData.courseId) enrolledCourseIds.add(String(keyData.courseId));
+          if (!matchedCode) matchedCode = docSnap.id;
+          if (!resolvedName && (keyData.studentName || keyData.claimedByName)) {
+            resolvedName = String(keyData.studentName || keyData.claimedByName);
+          }
+        }
+      });
+    } catch (err) {
+      console.warn("[Enrollment] UID key lookup error:", err);
+    }
+    try {
+      const enrollSnap = await db.collection("enrollments").where("userId", "==", verifiedUid).where("status", "==", "active").get();
+      enrollSnap.forEach((docSnap) => {
+        const d = docSnap.data();
+        if (!d.expiresAt || Number(d.expiresAt) > now) {
+          if (d.courseId) enrolledCourseIds.add(String(d.courseId));
+        }
+      });
+    } catch (err) {
+      console.warn("[Enrollment] Enrollments lookup error:", err);
+    }
+    try {
+      const reqSnap = await db.collection("course_requests").where("userId", "==", verifiedUid).where("status", "==", "accepted").get();
+      reqSnap.forEach((docSnap) => {
+        const d = docSnap.data();
+        if (!d.expiresAt || Number(d.expiresAt) > now) {
+          if (d.courseId) enrolledCourseIds.add(String(d.courseId));
+        }
+      });
+    } catch (err) {
+      console.warn("[Enrollment] course_requests lookup error:", err);
+    }
+  }
+  const courseList = Array.from(enrolledCourseIds);
+  const effectiveUserId = resolvedUid || (matchedCode ? `key_${matchedCode}` : headerStudentUid || "");
+  if (courseList.length === 0 || !effectiveUserId) {
+    return {
+      authorized: false,
+      userId: effectiveUserId,
+      studentName: resolvedName || "Guest",
+      studentEmail: resolvedEmail,
+      enrolledCourseIds: [],
+      reason: "No active verified course enrollment found for this account."
+    };
+  }
+  const hasCourseAccess = !requiredCourseId || courseList.includes("course-all") || courseList.includes(requiredCourseId);
+  return {
+    authorized: hasCourseAccess,
+    userId: effectiveUserId,
+    studentName: resolvedName || "Enrolled Student",
+    studentEmail: resolvedEmail || void 0,
+    activationCode: matchedCode || void 0,
+    enrolledCourseIds: courseList,
+    reason: hasCourseAccess ? void 0 : "You must purchase and activate this course before accessing its live class."
+  };
+}
+
 // server/liveRoomHub.ts
-import crypto3 from "crypto";
-var BOOT_SECRET = crypto3.randomBytes(32).toString("hex");
+import crypto2 from "crypto";
+var BOOT_SECRET = crypto2.randomBytes(32).toString("hex");
 function getRoomSecret() {
   return process.env.ROOM_TOKEN_SECRET?.trim() || BOOT_SECRET;
 }
 function mintRoomToken(payload) {
   const body = Buffer.from(JSON.stringify(payload), "utf-8").toString("base64url");
-  const sig = crypto3.createHmac("sha256", getRoomSecret()).update(body).digest("base64url");
+  const sig = crypto2.createHmac("sha256", getRoomSecret()).update(body).digest("base64url");
   return `${body}.${sig}`;
 }
 function verifyRoomToken(token, expectedClassId) {
@@ -1161,10 +1053,10 @@ function verifyRoomToken(token, expectedClassId) {
   const body = raw.slice(0, dotIdx);
   const sig = raw.slice(dotIdx + 1);
   if (!body || !sig) return null;
-  const expectedSig = crypto3.createHmac("sha256", getRoomSecret()).update(body).digest("base64url");
+  const expectedSig = crypto2.createHmac("sha256", getRoomSecret()).update(body).digest("base64url");
   const sigBuf = Buffer.from(sig);
   const expBuf = Buffer.from(expectedSig);
-  if (sigBuf.length !== expBuf.length || !crypto3.timingSafeEqual(sigBuf, expBuf)) {
+  if (sigBuf.length !== expBuf.length || !crypto2.timingSafeEqual(sigBuf, expBuf)) {
     return null;
   }
   try {
@@ -1456,7 +1348,7 @@ async function dispatchLiveClassNotifications(params) {
     liveClassId: classId,
     deliveryKey,
     reminderType,
-    author: classData.instructorName || "HamroLms",
+    author: classData.instructorName || "AI Clipzone",
     createdAt: now
   });
   if (reminderType === "30m") {
@@ -1470,15 +1362,17 @@ async function dispatchLiveClassNotifications(params) {
   let deliveredCount = 0;
   if (messaging) {
     try {
-      const targetCourseId = String(classData.courseId || "").trim();
-      const filterCourses = targetCourseId && targetCourseId !== "course-all" ? [targetCourseId, "course-all"] : ["course-all"];
-      const fcmSnap = await db.collection("fcmTokens").where("enrolledCourseIds", "array-contains-any", filterCourses).limit(1e3).get();
+      const fcmSnap = await db.collection("fcmTokens").get();
       const targetTokens = [];
       for (const docSnap of fcmSnap.docs) {
         const d = docSnap.data();
         const token = typeof d.token === "string" ? d.token.trim() : "";
         if (!token) continue;
-        targetTokens.push({ docId: docSnap.id, token });
+        const enrolledCourses = Array.isArray(d.enrolledCourseIds) ? d.enrolledCourseIds : [];
+        const hasCourse = enrolledCourses.includes("course-all") || enrolledCourses.includes(String(classData.courseId));
+        if (hasCourse) {
+          targetTokens.push({ docId: docSnap.id, token });
+        }
       }
       tokenCount = targetTokens.length;
       if (targetTokens.length > 0) {
@@ -1619,7 +1513,7 @@ function createLiveClassRouter(deps = {}) {
       }
       const adminAuth = resolveAuth();
       const studentCtx = await verifyStudentEnrollment(req, db, adminAuth);
-      const tokenDocId = crypto4.createHash("sha256").update(token).digest("hex").slice(0, 40);
+      const tokenDocId = crypto3.createHash("sha256").update(token).digest("hex").slice(0, 40);
       try {
         await db.collection("fcmTokens").doc(tokenDocId).set(
           {
@@ -1694,7 +1588,7 @@ function createLiveClassRouter(deps = {}) {
           courseTitle: data.courseTitle,
           title: data.title,
           description: data.description || "",
-          instructorName: data.instructorName || "HamroLms",
+          instructorName: data.instructorName || "AI Clipzone",
           provider: normalizeProvider(data.provider, "zoom"),
           scheduledStartAt: Number(data.scheduledStartAt),
           durationMinutes: Number(data.durationMinutes || 40),
@@ -1756,7 +1650,7 @@ function createLiveClassRouter(deps = {}) {
     const title = String(req.body?.title || "").trim();
     const description = String(req.body?.description || "").trim();
     const courseId = String(req.body?.courseId || "").trim();
-    const instructorName = String(req.body?.instructorName || adminCtx.name || "HamroLms").trim();
+    const instructorName = String(req.body?.instructorName || adminCtx.name || "AI Clipzone").trim();
     const scheduledStartAt = Number(req.body?.scheduledStartAt || 0);
     const durationMinutes = Math.min(Math.max(Number(req.body?.durationMinutes || 40), 10), 300);
     const maxCapacity = Math.min(Math.max(Number(req.body?.maxCapacity || 80), 1), 1e3);
@@ -2312,9 +2206,9 @@ function createLiveClassRouter(deps = {}) {
         const k = docSnap.data();
         if (isActivationKeyExpiredServer(k, now)) return;
         if (k.courseId !== classData.courseId && k.courseId !== "course-all") return;
-        const key = String(k.claimedByUid || docSnap.id);
-        if (seenStudents.has(key)) return;
-        seenStudents.add(key);
+        const key2 = String(k.claimedByUid || docSnap.id);
+        if (seenStudents.has(key2)) return;
+        seenStudents.add(key2);
         enrolledStudents.push({
           code: docSnap.id,
           studentName: k.studentName || k.claimedByName || "Enrolled Student",
@@ -2530,7 +2424,7 @@ function createLiveClassRouter(deps = {}) {
         roomToken,
         participantName,
         participantRole,
-        instructorName: classData.instructorName || "HamroLms Mentor"
+        instructorName: classData.instructorName || "AI Clipzone Mentor"
       });
     } catch (err) {
       console.error("[LiveClasses] Join error:", err);
@@ -2685,685 +2579,120 @@ function createLiveClassRouter(deps = {}) {
   return router;
 }
 
-// src/data.ts
-var normalizeLegacyBrandText = (val) => {
-  if (!val || typeof val !== "string") return "";
-  return val.replace(/AI\s*CLIPZONE\s*NEPAL/g, "HAMROLMS").replace(/AI\s*CLIPZONE/g, "HAMROLMS").replace(/a[il]\s*clipzone\s*nepal/gi, "HamroLms").replace(/a[il]\s*clipzone/gi, "HamroLms").replace(/clipzone\s*nepal/gi, "HamroLms").replace(/clipzone/gi, "HamroLms");
-};
-var COURSES = [
-  {
-    id: "Ai master class course by Ai clipzone",
-    title: "AI Master Class Course by HamroLms",
-    order: 0,
-    price: "Rs. 449",
-    amount: 449,
-    message: "I want to buy AI Master Class Course by HamroLms",
-    learn: [
-      "30+ Al Tools Mastery",
-      "Al Video & Image Generation",
-      "Al Songs Creation",
-      "Presentation & Website Design"
-    ],
-    image: "https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEiMBjnyDK0lXwuSXOriM05OQPKeCOWsX3jnnrZUrQMK-RlYRTM91s3c-tpEwRCOzGlyUUS3c3fpqMmQRtMiVweJRI2x1W7IW_7rwTv5D5cDK4h_jHUKOG2chJQEMkJA2rEoH60zX9vsZZqJlB53bn7n9DYa2_cdL67FbtC3qjzbH1EQEbjJdaigkzFgL2Zn/s1685/37585.png",
-    isPopular: true,
-    popularText: "\u{1F525} MOST POPULAR - BEST SELLER",
-    language: "Hindi",
-    videos: [
-      {
-        videoUrl: "https://youtu.be/QivoSbWmD9o?si=34&t=34",
-        chapterTitle: "Chapter 1: Course Introduction",
-        title: "AI Master Class Full Course by HamroLms (2026 September 6)",
-        duration: "3:07:37"
-      },
-      {
-        title: "AI Master Class Full Course by HamroLms (2026 January)",
-        videoUrl: "https://youtu.be/EqbNaDUVdqA?si=A-5giAweE0pRsPPm",
-        duration: "3:11:13",
-        chapterTitle: "Chapter 1: Course Introduction"
-      }
-    ],
-    pdfs: [
-      {
-        title: "Ai tools & promt technique pdf",
-        chapterTitle: "Chapter 1: Course Notes",
-        pdfUrl: "https://drive.google.com/file/d/1jET6Ddfkgqn26QSisuLhaE3G6AMJw5u2/view?usp=drivesdk",
-        fileSize: "PDF Document"
-      },
-      {
-        fileSize: "PDF Document",
-        pdfUrl: "https://drive.google.com/file/d/1TDQtnir-6HonKOagoi1Vw5mQ9ez1Xu0b/view?usp=drivesdk",
-        chapterTitle: "Chapter 1: Course Notes",
-        title: "Course about pdf ai tools "
-      }
-    ]
-  },
-  {
-    id: "youtube-blueprint-course-by-al-clipzone",
-    title: "YouTube Blueprint Course by HamroLms",
-    order: 1,
-    price: "Rs. 849",
-    amount: 849,
-    message: "I want to buy YouTube blue print course",
-    learn: [
-      "Channel setup \u0930 niche \u091B\u0928\u094B\u091F",
-      "Video idea \u0916\u094B\u091C\u094D\u0928\u0947 \u0924\u0930\u093F\u0915\u093E",
-      "Script writing storytelling",
-      "Shooting presentation",
-      "Editing skills",
-      "Thumbnail title",
-      "YouTube growth strategy",
-      "Monetizationearning methods",
-      "Al tools \u092A\u094D\u0930\u092F\u094B\u0917 \u0917\u0930\u0947\u0930 content \u092C\u0928\u093E\u0909\u0928\u0947  \u0924\u0930\u093F\u0915\u093E"
-    ],
-    image: "https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEh0HHAMfJvAn3a08BTUd1ayj-Jo1A0C8abgyeft2SGJw_Q-AeiLwxD0DY6Ho8IcmU62EXVnzDtHJ4bZErIVuFi8vGipXH9AxO6vRwesLUcHIVLLbozUyVwq4mZFEixr2vEduC-RxIQ5q13R-tngJPDFgCA0oJr9EbVuivCA6VCTz1BLb3Y9DcZJQtcroANa/s1672/37587.png",
-    isPopular: false,
-    language: "Hindi",
-    videos: [],
-    pdfs: []
-  }
-];
-
-// src/data/blogArticles.ts
-var BLOG_POSTS = [
-  {
-    slug: "mastering-prompt-engineering-for-practical-ai-workflows",
-    title: "Mastering Prompt Engineering for Practical AI Workflows",
-    seoTitle: "Prompt Engineering Guide for Practical AI Workflows | HamroLms",
-    seoDescription: "Learn structured prompt engineering frameworks for writing, visual generation, coding, and productivity using modern AI tools.",
-    excerpt: "Move beyond basic one-line prompts with a repeatable framework covering role framing, context blocks, constraints, and iterative refinement.",
-    category: "AI & Automation",
-    tags: ["Prompt Engineering", "AI Tools", "Productivity", "ChatGPT"],
-    authorSlug: "rajababu-mehta",
-    publishedAt: "2026-09-18",
-    updatedAt: "2026-11-15",
-    readTimeMinutes: 6,
-    coverImage: "/institute-logo.png",
-    coverAlt: "HamroLms guide on structured prompt engineering workflows",
-    relatedCourseIds: ["Ai master class course by Ai clipzone"],
-    sections: [
-      {
-        heading: "Why Structured Prompts Outperform One-Line Queries",
-        paragraphs: [
-          "Most beginners treat AI assistants like traditional keyword search engines and receive generic output as a result. When you specify role, audience, output schema, and quality constraints upfront, model accuracy improves dramatically across writing, research, and code generation.",
-          "A reliable prompt architecture works consistently across ChatGPT, Claude, Gemini, and multimodal creative tools because it removes ambiguity before generation begins."
-        ]
-      },
-      {
-        heading: "The 4-Part Production Prompt Formula",
-        paragraphs: [
-          "Before running complex tasks, organize your instruction into four modular blocks that can be reused across projects:"
-        ],
-        bullets: [
-          "Role & Domain: Define who the model should act as and the standard of rigor expected.",
-          "Context & Inputs: Supply source facts, audience level, and desired tone without jargon.",
-          "Format & Constraints: Specify headings, length boundaries, JSON or markdown layout, and what to exclude.",
-          "Verification Pass: Ask the model to check assumptions or highlight missing data before finalizing."
-        ]
-      },
-      {
-        heading: "Applying Prompt Workflows to Visual & Video Production",
-        paragraphs: [
-          "The same structured approach powers AI image generators, voice synthesis, and short-form video scripts. Separating subject description, camera angle, lighting mood, and pacing cues ensures repeatable visual consistency across an entire campaign."
-        ]
-      }
-    ]
-  },
-  {
-    slug: "high-retention-video-editing-workflow-for-creators",
-    title: "High-Retention Video Editing Workflow for Digital Creators",
-    seoTitle: "High-Retention Video Editing Workflow Guide | HamroLms",
-    seoDescription: "Step-by-step guide to pacing, hooks, sound design, and visual storytelling that keep viewers watching educational and creator videos.",
-    excerpt: "Discover how structured hooks, clean audio layering, and intentional visual pacing turn raw footage into engaging educational stories.",
-    category: "Video Editing",
-    tags: ["Video Editing", "Storytelling", "CapCut", "YouTube"],
-    authorSlug: "rajababu-mehta",
-    publishedAt: "2026-10-04",
-    updatedAt: "2026-11-18",
-    readTimeMinutes: 7,
-    coverImage: "/institute-logo.png",
-    coverAlt: "High-retention video editing and visual storytelling workflow",
-    relatedCourseIds: ["youtube-blueprint-course-by-al-clipzone", "Ai master class course by Ai clipzone"],
-    sections: [
-      {
-        heading: "Start with Narrative Clarity Before Timeline Effects",
-        paragraphs: [
-          "Transitions and motion presets cannot save a weak opening. Strong educational videos open with a clear promise in the first 10 seconds, establishing what problem the viewer will solve by watching through to the end.",
-          "During your rough cut, remove pauses, repeated phrases, and off-topic tangents first before adding any B-roll or graphics."
-        ]
-      },
-      {
-        heading: "Core Pillars of Retention-Focused Editing",
-        paragraphs: [
-          "Consistent viewer engagement depends on balancing audio clarity with visual variety:"
-        ],
-        bullets: [
-          "Audio First: Level dialogue cleanly, apply subtle compression, and use ambient music at low volume.",
-          "Visual Anchors: Introduce annotated screenshots, charts, or motion callouts whenever explaining abstract steps.",
-          "Intentional Pacing: Shift framing or graphic layout every 5 to 12 seconds during dense explanations.",
-          "Clear Transitions: Use sound effects and clean J-cuts/L-cuts to carry attention smoothly between chapters."
-        ]
-      }
-    ]
-  },
-  {
-    slug: "building-a-sustainable-youtube-education-channel",
-    title: "Building a Sustainable YouTube Education Channel from Scratch",
-    seoTitle: "How to Build a YouTube Education Channel | HamroLms",
-    seoDescription: "Learn practical niche positioning, topic research, packaging, and ethical monetization workflows for educational YouTube creators.",
-    excerpt: "A realistic blueprint for selecting an educational niche, planning searchable topics, designing clear thumbnails, and building long-term audience trust.",
-    category: "Creator Growth",
-    tags: ["YouTube Growth", "Thumbnails", "Content Strategy", "Creator Economy"],
-    authorSlug: "rajababu-mehta",
-    publishedAt: "2026-10-22",
-    updatedAt: "2026-11-19",
-    readTimeMinutes: 8,
-    coverImage: "/institute-logo.png",
-    coverAlt: "YouTube educational channel strategy and packaging workflow",
-    relatedCourseIds: ["youtube-blueprint-course-by-al-clipzone"],
-    sections: [
-      {
-        heading: "Choosing an Intersection of Skill and Learner Demand",
-        paragraphs: [
-          "Long-lasting channels solve recurring problems for a specific audience. Rather than chasing short-lived trends, map out 20 evergreen questions beginners ask in your field and build clear tutorials answering each one."
-        ]
-      },
-      {
-        heading: "Packaging: Honest Titles and High-Clarity Thumbnails",
-        paragraphs: [
-          "Click-through rate starts with clarity, not clickbait. Pair a readable 2-to-4-word thumbnail concept with a title that delivers an explicit outcome."
-        ],
-        bullets: [
-          "Use high-contrast typography readable at mobile feed size.",
-          "Highlight one focal subject or before/after visual contrast.",
-          "Deliver immediately on the title promise in the intro to protect watch-time trust."
-        ]
-      }
-    ]
-  },
-  {
-    slug: "ai-assisted-web-development-best-practices-for-beginners",
-    title: "AI-Assisted Web Development Best Practices for Beginners",
-    seoTitle: "AI-Assisted Web Development Best Practices | HamroLms",
-    seoDescription: "Understand how to combine HTML, CSS, React, and AI coding assistants responsibly to build fast, accessible, production-ready web apps.",
-    excerpt: "Learn how modern developers pair foundational web architecture with AI-assisted coding without sacrificing security, performance, or accessibility.",
-    category: "Career & Skills",
-    tags: ["Web Development", "React", "Frontend", "AI Coding"],
-    authorSlug: "rajababu-mehta",
-    publishedAt: "2026-11-05",
-    updatedAt: "2026-11-20",
-    readTimeMinutes: 6,
-    coverImage: "/institute-logo.png",
-    coverAlt: "Modern web development architecture and best practices guide",
-    relatedCourseIds: ["Ai master class course by Ai clipzone"],
-    sections: [
-      {
-        heading: "Foundations Still Determine Application Quality",
-        paragraphs: [
-          "AI coding tools accelerate scaffolding, styling, and refactoring, yet shipping reliable web software still requires understanding semantic HTML, responsive CSS layout, client/server boundaries, and input validation."
-        ]
-      },
-      {
-        heading: "Production Checklist Every Builder Should Follow",
-        paragraphs: [
-          "Treat every AI-assisted feature as a draft until verified against core engineering standards:"
-        ],
-        bullets: [
-          "Semantic Landmarks & Headings: Use one clear H1 per page and logical H2/H3 nesting.",
-          "Bundle Hygiene: Lazy-load secondary routes and avoid render-blocking stylesheet imports.",
-          "Credential Boundaries: Keep API keys and private tokens on the server, never in frontend bundles."
-        ]
-      }
-    ]
-  }
-];
-
-// src/utils/seoRouting.ts
-function slugifyText(input) {
-  const raw = String(input || "").normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
-  return raw || "item";
+// server/vercelApp.ts
+dotenv.config();
+var LIVE_TOKEN_KEY = crypto4.createHash("sha256").update(process.env.LIVE_TOKEN_SECRET || process.env.GEMINI_API_KEY || "aiclipzone-nepal-live-zoom-key-2026").digest();
+function encryptLivePayload(payload) {
+  const iv = crypto4.randomBytes(12);
+  const cipher = crypto4.createCipheriv("aes-256-gcm", LIVE_TOKEN_KEY, iv);
+  const json = JSON.stringify(payload);
+  const encrypted = Buffer.concat([cipher.update(json, "utf8"), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return Buffer.concat([iv, tag, encrypted]).toString("base64url");
 }
-function getCourseSlug(course) {
-  if (course.slug && course.slug.trim()) {
-    return slugifyText(course.slug);
-  }
-  const baseTitle = course.title || course.id || "course";
-  const cleaned = slugifyText(baseTitle);
-  return cleaned;
-}
-function buildLocalizedPath(cleanPath, locale = "en") {
-  const normalized = cleanPath.startsWith("/") ? cleanPath : `/${cleanPath}`;
-  const trimmed = normalized === "/" ? "/" : normalized.replace(/\/+$/, "");
-  if (locale === "en") {
-    return trimmed;
-  }
-  return trimmed === "/" ? `/${locale}` : `/${locale}${trimmed}`;
-}
-
-// src/data/instructors.ts
-var CORE_INSTRUCTORS = [
-  {
-    slug: "rajababu-mehta",
-    name: "Rajababu Mehta",
-    role: "Founder & Lead AI Instructor",
-    headline: "AI Website Developer, AI Educator & Digital Content Creator",
-    bio: "Rajababu Mehta is the Founder of HamroLms and an AI Website Developer specializing in practical generative AI workflows, educational explainer production, web development, and creator growth strategies.",
-    expertise: [
-      "Generative AI Tools",
-      "Prompt Engineering",
-      "AI Website Development",
-      "Visual Storytelling & Explainers",
-      "Digital Product Architecture"
-    ],
-    avatarUrl: "/institute-logo.png",
-    location: "South Asia (Global Online)",
-    languages: ["English", "Nepali", "Hindi"],
-    courseIds: [
-      "Ai master class course by Ai clipzone",
-      "youtube-blueprint-course-by-al-clipzone"
-    ],
-    isFounder: true,
-    socialLinks: {
-      website: "https://rajababumehta.com.np",
-      facebook: "https://www.facebook.com/profile.php?id=61583901232576"
-    }
-  }
-];
-function buildPublicInstructors(courses, activeSubAdmins = []) {
-  const bySlug = /* @__PURE__ */ new Map();
-  CORE_INSTRUCTORS.forEach((inst) => {
-    const matchedCourseIds = courses.filter((c) => c.instructorSlug === inst.slug || inst.courseIds.includes(c.id)).map((c) => c.id);
-    bySlug.set(inst.slug, {
-      ...inst,
-      courseIds: Array.from(/* @__PURE__ */ new Set([...inst.courseIds, ...matchedCourseIds]))
-    });
-  });
-  activeSubAdmins.forEach((sub) => {
-    if (!sub || sub.status !== "active" || !sub.name?.trim()) return;
-    const cleanName = sub.name.trim();
-    const slug = slugifyText(cleanName);
-    if (!slug || slug === "item") return;
-    const existing = bySlug.get(slug);
-    if (existing) {
-      if (sub.courseId && !existing.courseIds.includes(sub.courseId)) {
-        existing.courseIds.push(sub.courseId);
-      }
-      return;
-    }
-    const assignedCourse = courses.find((c) => c.id === sub.courseId);
-    bySlug.set(slug, {
-      slug,
-      name: cleanName,
-      role: "Course Instructor & Mentor",
-      headline: assignedCourse ? `Instructor for ${assignedCourse.title}` : `Verified Mentor on HamroLms`,
-      bio: `${cleanName} teaches and mentors learners on HamroLms, supporting students with practical feedback, project reviews, and course guidance.`,
-      expertise: assignedCourse?.learn?.slice(0, 4) || ["Digital Skills", "Mentorship"],
-      avatarUrl: sub.avatarUrl || "/institute-logo.png",
-      languages: assignedCourse?.language ? [assignedCourse.language] : ["English", "Nepali"],
-      courseIds: sub.courseId ? [sub.courseId] : [],
-      isFounder: false
-    });
-  });
-  courses.forEach((c) => {
-    if (c.instructorName && c.instructorSlug) {
-      const slug = slugifyText(c.instructorSlug);
-      const existing = bySlug.get(slug);
-      if (existing) {
-        if (!existing.courseIds.includes(c.id)) existing.courseIds.push(c.id);
-      } else {
-        bySlug.set(slug, {
-          slug,
-          name: c.instructorName.trim(),
-          role: "Course Instructor",
-          headline: `Instructor for ${c.title}`,
-          bio: `${c.instructorName.trim()} leads ${c.title} on HamroLms with structured lessons and practical assignments.`,
-          expertise: c.learn?.slice(0, 4) || ["Online Education"],
-          languages: c.language ? [c.language] : ["English"],
-          courseIds: [c.id],
-          isFounder: false
-        });
-      }
-    }
-  });
-  return Array.from(bySlug.values());
-}
-
-// server/seoRoutes.ts
-var DEFAULT_PUBLIC_ORIGIN = "https://hamrolms.vercel.app";
-var SUPPORTED_LOCALES = ["en", "ne", "hi"];
-function escapeXml(str) {
-  return String(str).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
-}
-function resolvePublicOrigin(req) {
-  if (!req) return DEFAULT_PUBLIC_ORIGIN;
-  const host = String(req.headers["x-forwarded-host"] || req.headers.host || "").trim();
-  if (!host || host.includes("localhost") || host.includes("127.0.0.1") || host.includes("0.0.0.0")) {
-    return DEFAULT_PUBLIC_ORIGIN;
-  }
-  const proto = String(req.headers["x-forwarded-proto"] || "https").split(",")[0].trim() || "https";
-  if (host.includes("aiclipzone.vercel.app")) {
-    return DEFAULT_PUBLIC_ORIGIN;
-  }
-  return `${proto}://${host}`;
-}
-async function fetchPublicCatalogSnapshot() {
-  let deletedIds = [];
-  let courses = [...COURSES];
-  let sanitizedSubAdmins = [];
+function decryptLivePayload(token) {
   try {
-    const db = getAdminDb() || createRestFirestore();
-    const timeoutPromise = new Promise(
-      (_, reject) => setTimeout(() => reject(new Error("SEO_CATALOG_TIMEOUT")), 2500)
-    );
-    const [configSnap, coursesSnap, subAdminsSnap] = await Promise.race([
-      Promise.all([
-        db.collection("system").doc("config").get().catch(() => null),
-        db.collection("courses").get().catch(() => null),
-        db.collection("sub_admins").where("status", "==", "active").get().catch(() => null)
-      ]),
-      timeoutPromise
-    ]);
-    if (configSnap && configSnap.exists) {
-      const cfg = configSnap.data() || {};
-      if (Array.isArray(cfg.deletedCourseIds)) {
-        deletedIds = cfg.deletedCourseIds.map(String);
-      }
-    }
-    if (coursesSnap && !coursesSnap.empty) {
-      const liveCourses = [];
-      coursesSnap.forEach((docSnap) => {
-        const d = docSnap.data() || {};
-        const cid = String(docSnap.id || d.id || "");
-        if (!cid || deletedIds.includes(cid)) return;
-        const normalizedTitle = normalizeLegacyBrandText(String(d.title || "Course")).replace(/\s+/g, " ").trim();
-        liveCourses.push({
-          ...d,
-          id: cid,
-          title: normalizedTitle || "Course",
-          price: String(d.price || "FREE"),
-          learn: Array.isArray(d.learn) ? d.learn : [],
-          image: String(d.image || "/institute-logo.png"),
-          videos: Array.isArray(d.videos) ? d.videos.map((v) => ({
-            title: String(v?.title || ""),
-            duration: String(v?.duration || ""),
-            chapterTitle: v?.chapterTitle ? String(v.chapterTitle) : void 0,
-            videoUrl: ""
-          })) : [],
-          pdfs: []
-        });
-      });
-      if (liveCourses.length > 0) {
-        courses = liveCourses.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-      }
-    } else if (deletedIds.length > 0) {
-      courses = courses.filter((c) => !deletedIds.includes(c.id));
-    }
-    if (subAdminsSnap && !subAdminsSnap.empty) {
-      subAdminsSnap.forEach((docSnap) => {
-        const d = docSnap.data() || {};
-        if (d.status !== "active" || !d.name) return;
-        sanitizedSubAdmins.push({
-          id: String(docSnap.id || ""),
-          code: "",
-          name: String(d.name),
-          courseId: String(d.courseId || ""),
-          courseTitle: String(d.courseTitle || ""),
-          avatarUrl: d.avatarUrl ? String(d.avatarUrl) : void 0,
-          status: "active",
-          createdAt: Number(d.createdAt || 0)
-        });
-      });
-    }
+    const buf = Buffer.from(token, "base64url");
+    if (buf.length < 29) return null;
+    const iv = buf.subarray(0, 12);
+    const tag = buf.subarray(12, 28);
+    const encrypted = buf.subarray(28);
+    const decipher = crypto4.createDecipheriv("aes-256-gcm", LIVE_TOKEN_KEY, iv);
+    decipher.setAuthTag(tag);
+    const decrypted = Buffer.concat([decipher.update(encrypted), decipher.final()]).toString("utf8");
+    return JSON.parse(decrypted);
   } catch {
+    return null;
   }
-  const instructors = buildPublicInstructors(courses, sanitizedSubAdmins);
-  return { courses, instructors };
 }
-async function generateSitemapXml(origin) {
-  const { courses, instructors } = await fetchPublicCatalogSnapshot();
-  const today = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
-  const specs = [
-    { cleanPath: "/", lastmod: today, changefreq: "daily", priority: "1.0" },
-    { cleanPath: "/instructors", lastmod: today, changefreq: "weekly", priority: "0.85" },
-    { cleanPath: "/blog", lastmod: today, changefreq: "weekly", priority: "0.85" }
-  ];
-  const seenCourseSlugs = /* @__PURE__ */ new Set();
-  for (const course of courses) {
-    const slug = getCourseSlug(course);
-    if (!slug || seenCourseSlugs.has(slug)) continue;
-    seenCourseSlugs.add(slug);
-    specs.push({
-      cleanPath: `/courses/${slug}`,
-      lastmod: course.updatedAt ? String(course.updatedAt).slice(0, 10) : today,
-      changefreq: "weekly",
-      priority: "0.9"
+function buildZoomUrls(rawUrl, studentName) {
+  try {
+    const trimmed = String(rawUrl || "").trim();
+    if (!/^https?:\/\//i.test(trimmed)) return null;
+    const parsed = new URL(trimmed);
+    if (!["http:", "https:"].includes(parsed.protocol)) return null;
+    const cleanName = String(studentName || "Student").trim().slice(0, 60) || "Student";
+    const base64Name = Buffer.from(cleanName, "utf8").toString("base64");
+    const idMatch = parsed.pathname.match(/\/(?:j|wc\/join|s)\/(\d{9,12})/i) || parsed.pathname.match(/\/wc\/(\d{9,12})\/join/i);
+    const meetingId = idMatch?.[1] || "";
+    const pwd = parsed.searchParams.get("pwd") || "";
+    const tk = parsed.searchParams.get("tk") || "";
+    if (parsed.hostname.toLowerCase().includes("zoom.")) {
+      parsed.searchParams.set("uname", cleanName);
+    }
+    const webUrl = parsed.toString();
+    let embedUrl = webUrl;
+    if (meetingId) {
+      const wc = new URL(`https://app.zoom.us/wc/${meetingId}/join`);
+      wc.searchParams.set("prefer", "1");
+      wc.searchParams.set("un", base64Name);
+      wc.searchParams.set("uname", cleanName);
+      if (pwd) wc.searchParams.set("pwd", pwd);
+      if (tk) wc.searchParams.set("tk", tk);
+      embedUrl = wc.toString();
+    }
+    return { webUrl, embedUrl };
+  } catch {
+    return null;
+  }
+}
+function escapeHtml(str) {
+  return String(str || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+var app = express2();
+app.use(express2.json());
+app.get(["/api", "/api/health"], (_req, res) => {
+  res.json({ status: "ok", timestamp: Date.now() });
+});
+app.post("/api/live-join-token", (req, res) => {
+  try {
+    const { zoomLink, studentName, sessionTitle, courseTitle } = req.body || {};
+    const urls = buildZoomUrls(zoomLink, studentName || "Student");
+    if (!urls) {
+      return res.status(400).json({ error: "Invalid meeting URL" });
+    }
+    const token = encryptLivePayload({
+      w: urls.webUrl,
+      e: urls.embedUrl,
+      s: String(studentName || "Student").slice(0, 60),
+      t: String(sessionTitle || "Live Class Session").slice(0, 100),
+      c: String(courseTitle || "AI Clipzone Live").slice(0, 100),
+      exp: Date.now() + 15 * 60 * 1e3
     });
-  }
-  const seenInstructorSlugs = /* @__PURE__ */ new Set();
-  for (const inst of instructors) {
-    if (!inst.slug || seenInstructorSlugs.has(inst.slug)) continue;
-    seenInstructorSlugs.add(inst.slug);
-    specs.push({
-      cleanPath: `/instructors/${inst.slug}`,
-      lastmod: today,
-      changefreq: "monthly",
-      priority: "0.75"
+    const encoded = encodeURIComponent(token);
+    res.json({
+      embedUrl: `/api/live-embed?t=${encoded}`,
+      launchUrl: `/api/live-launch?t=${encoded}`
     });
+  } catch {
+    res.status(500).json({ error: "Unable to create live session pass" });
   }
-  for (const post of BLOG_POSTS) {
-    specs.push({
-      cleanPath: `/blog/${post.slug}`,
-      lastmod: post.updatedAt || post.publishedAt || today,
-      changefreq: "monthly",
-      priority: "0.8"
-    });
+});
+app.get("/api/live-embed", (req, res) => {
+  const token = String(req.query.t || "");
+  const payload = token ? decryptLivePayload(token) : null;
+  const target = payload?.e || payload?.w;
+  if (!payload || !target || !payload.exp || Date.now() > Number(payload.exp)) {
+    res.status(410).type("html").send(`<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Session Expired</title><style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#09090b;color:#f4f4f5;font-family:system-ui,-apple-system,sans-serif;padding:24px;text-align:center}.card{max-width:380px;background:#18181b;border:1px solid #27272a;border-radius:16px;padding:24px}h1{font-size:16px;margin:0 0 8px}p{font-size:13px;color:#a1a1aa;margin:0}</style></head><body><div class="card"><h1>Live Session Pass Expired</h1><p>Please click Leave Class and click Join again.</p></div></body></html>`);
+    return;
   }
-  specs.push(
-    { cleanPath: "/privacy-policy", lastmod: "2026-01-01", changefreq: "yearly", priority: "0.4" },
-    { cleanPath: "/terms", lastmod: "2026-01-01", changefreq: "yearly", priority: "0.4" }
-  );
-  const urlNodes = [];
-  for (const spec of specs) {
-    const alternatesXml = [
-      ...SUPPORTED_LOCALES.map((loc) => {
-        const href = `${origin}${buildLocalizedPath(spec.cleanPath, loc)}`;
-        return `    <xhtml:link rel="alternate" hreflang="${loc}" href="${escapeXml(href)}" />`;
-      }),
-      `    <xhtml:link rel="alternate" hreflang="x-default" href="${escapeXml(
-        `${origin}${buildLocalizedPath(spec.cleanPath, "en")}`
-      )}" />`
-    ].join("\n");
-    for (const loc of SUPPORTED_LOCALES) {
-      const fullLoc = `${origin}${buildLocalizedPath(spec.cleanPath, loc)}`;
-      urlNodes.push(
-        `  <url>
-    <loc>${escapeXml(fullLoc)}</loc>
-` + (spec.lastmod ? `    <lastmod>${escapeXml(spec.lastmod)}</lastmod>
-` : "") + `    <changefreq>${spec.changefreq}</changefreq>
-    <priority>${loc === "en" ? spec.priority : (Number(spec.priority) * 0.9).toFixed(2)}</priority>
-${alternatesXml}
-  </url>`
-      );
-    }
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+  res.setHeader("Referrer-Policy", "no-referrer");
+  res.redirect(302, String(target));
+});
+app.get("/api/live-launch", (req, res) => {
+  const token = String(req.query.t || "");
+  const payload = token ? decryptLivePayload(token) : null;
+  const target = payload?.e || payload?.w;
+  if (!payload || !target || !payload.exp || Date.now() > Number(payload.exp)) {
+    res.status(410).type("html").send(`<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Session Link Expired</title><style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#09090b;color:#f4f4f5;font-family:system-ui,-apple-system,sans-serif;padding:24px;text-align:center}.card{max-width:400px;background:#18181b;border:1px solid #27272a;border-radius:20px;padding:28px}h1{font-size:18px;margin:0 0 8px}p{font-size:13px;color:#a1a1aa;margin:0}</style></head><body><div class="card"><h1>Live Pass Expired</h1><p>Please return to your course section and click Join again.</p></div></body></html>`);
+    return;
   }
-  return `<?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
-        xmlns:xhtml="http://www.w3.org/1999/xhtml">
-${urlNodes.join("\n")}
-</urlset>
-`;
-}
-function generateRobotsTxt(origin) {
-  return [
-    "User-agent: *",
-    "Allow: /",
-    "Disallow: /api/",
-    "Disallow: /admin",
-    "Disallow: /classroom",
-    "Disallow: /account",
-    "Disallow: /enroll",
-    "Disallow: /live",
-    "Disallow: /ask",
-    "Disallow: /delete-account",
-    "",
-    `Sitemap: ${origin}/sitemap.xml`,
-    ""
-  ].join("\n");
-}
-function mountSeoRoutes(app2) {
-  app2.get("/sitemap.xml", async (req, res) => {
-    try {
-      const origin = resolvePublicOrigin(req);
-      const xml = await generateSitemapXml(origin);
-      res.setHeader("Content-Type", "application/xml; charset=utf-8");
-      res.setHeader("Cache-Control", "public, max-age=1800, s-maxage=3600, stale-while-revalidate=86400");
-      res.status(200).send(xml);
-    } catch {
-      res.status(500).type("text/plain").send("Failed to generate sitemap");
-    }
-  });
-  app2.get("/robots.txt", (req, res) => {
-    const origin = resolvePublicOrigin(req);
-    res.setHeader("Content-Type", "text/plain; charset=utf-8");
-    res.setHeader("Cache-Control", "public, max-age=3600");
-    res.status(200).send(generateRobotsTxt(origin));
-  });
-}
-
-// server/coreApiRoutes.ts
-function getServerFirestoreForReq(req) {
-  const adminDb = getAdminDb();
-  if (adminDb) return adminDb;
-  const authHeader = req.headers.authorization || "";
-  const idToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
-  return createRestFirestore(idToken || void 0);
-}
-function mountSharedApiMiddlewareAndRoutes(app2) {
-  app2.use(securityHeadersMiddleware);
-  mountSeoRoutes(app2);
-  app2.use(express2.json({ limit: "150kb" }));
-  const liveEncryptLimiter = createRateLimiter({
-    windowMs: 6e4,
-    maxRequests: 30,
-    keyPrefix: "live-encrypt"
-  });
-  const liveJoinLimiter = createRateLimiter({
-    windowMs: 6e4,
-    maxRequests: 45,
-    keyPrefix: "live-join"
-  });
-  const chatLimiter = createRateLimiter({
-    windowMs: 6e4,
-    maxRequests: 25,
-    keyPrefix: "ai-chat"
-  });
-  app2.get(["/api", "/api/health"], (_req, res) => {
-    res.json({ status: "ok", timestamp: Date.now() });
-  });
-  app2.post("/api/live-encrypt", liveEncryptLimiter, async (req, res) => {
-    try {
-      const { zoomLink } = req.body || {};
-      const adminSessionId = String(req.headers["x-admin-session-id"] || "").trim();
-      const subAdminCode = String(req.headers["x-subadmin-code"] || "").trim();
-      const hasBearer = Boolean(req.headers.authorization?.startsWith("Bearer "));
-      if (!adminSessionId && !subAdminCode && !hasBearer) {
-        return res.status(401).json({ error: "Unauthorized: instructor credentials required." });
-      }
-      if (adminSessionId || subAdminCode || hasBearer) {
-        try {
-          const db = getServerFirestoreForReq(req);
-          const verifiedAdmin = await verifyAdminIdentity(req, db, getAdminAuth());
-          if (!verifiedAdmin && hasBearer && !adminSessionId && !subAdminCode) {
-            return res.status(403).json({ error: "Forbidden: admin or sub-admin required." });
-          }
-        } catch {
-        }
-      }
-      const encryptedZoomLink = encryptZoomUrl(String(zoomLink || ""));
-      if (!encryptedZoomLink) {
-        return res.status(400).json({ error: "Invalid meeting URL. Must be a valid https:// URL." });
-      }
-      res.setHeader("Cache-Control", "no-store");
-      res.json({ encryptedZoomLink });
-    } catch {
-      res.status(500).json({ error: "Unable to encrypt meeting URL" });
-    }
-  });
-  app2.post("/api/live-decrypt-admin", liveEncryptLimiter, async (req, res) => {
-    try {
-      const { encryptedZoomLink } = req.body || {};
-      const db = getServerFirestoreForReq(req);
-      const adminCtx = await verifyAdminIdentity(req, db, getAdminAuth());
-      if (!adminCtx) {
-        return res.status(403).json({ error: "Forbidden: verified instructor session required." });
-      }
-      const zoomLink = decryptZoomUrl(String(encryptedZoomLink || ""));
-      if (!zoomLink) {
-        return res.status(400).json({ error: "Invalid or unreadable encrypted meeting URL." });
-      }
-      res.setHeader("Cache-Control", "no-store");
-      res.json({ zoomLink });
-    } catch {
-      res.status(500).json({ error: "Unable to decrypt meeting URL" });
-    }
-  });
-  app2.post("/api/live-join-token", liveJoinLimiter, (req, res) => {
-    try {
-      const { encryptedZoomLink, zoomLink, studentName, sessionTitle, courseTitle } = req.body || {};
-      const decrypted = decryptZoomUrl(String(encryptedZoomLink || zoomLink || ""));
-      if (!decrypted) {
-        return res.status(400).json({ error: "Invalid meeting URL" });
-      }
-      const urls = buildZoomUrls(decrypted, String(studentName || "Student"));
-      if (!urls) {
-        return res.status(400).json({ error: "Invalid meeting URL" });
-      }
-      const token = encryptLivePayload({
-        w: urls.webUrl,
-        e: urls.embedUrl,
-        s: String(studentName || "Student").slice(0, 60),
-        t: String(sessionTitle || "Live Class Session").slice(0, 100),
-        c: String(courseTitle || "HamroLms Live").slice(0, 100),
-        exp: Date.now() + 15 * 60 * 1e3
-      });
-      const encoded = encodeURIComponent(token);
-      res.setHeader("Cache-Control", "no-store");
-      res.json({
-        embedUrl: `/api/live-embed?t=${encoded}`,
-        launchUrl: `/api/live-launch?t=${encoded}`
-      });
-    } catch {
-      res.status(500).json({ error: "Unable to create live session pass" });
-    }
-  });
-  app2.get("/api/live-embed", (req, res) => {
-    const token = String(req.query.t || "");
-    const payload = token ? decryptLivePayload(token) : null;
-    const target = payload?.e || payload?.w;
-    if (!payload || !target || !payload.exp || Date.now() > Number(payload.exp)) {
-      res.status(410).type("html").send(
-        `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Session Expired</title><style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#09090b;color:#f4f4f5;font-family:system-ui,-apple-system,sans-serif;padding:24px;text-align:center}.card{max-width:380px;background:#18181b;border:1px solid #27272a;border-radius:16px;padding:24px}h1{font-size:16px;margin:0 0 8px}p{font-size:13px;color:#a1a1aa;margin:0}</style></head><body><div class="card"><h1>Live Session Pass Expired</h1><p>Please click Leave Class and click Join again.</p></div></body></html>`
-      );
-      return;
-    }
-    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
-    res.setHeader("Referrer-Policy", "no-referrer");
-    res.redirect(302, String(target));
-  });
-  app2.get("/api/live-launch", (req, res) => {
-    const token = String(req.query.t || "");
-    const payload = token ? decryptLivePayload(token) : null;
-    const target = payload?.e || payload?.w;
-    if (!payload || !target || !payload.exp || Date.now() > Number(payload.exp)) {
-      res.status(410).type("html").send(
-        `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Session Link Expired</title><style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#09090b;color:#f4f4f5;font-family:system-ui,-apple-system,sans-serif;padding:24px;text-align:center}.card{max-width:400px;background:#18181b;border:1px solid #27272a;border-radius:20px;padding:28px}h1{font-size:18px;margin:0 0 8px}p{font-size:13px;color:#a1a1aa;margin:0}</style></head><body><div class="card"><h1>Live Pass Expired</h1><p>Please return to your course section and click Join again.</p></div></body></html>`
-      );
-      return;
-    }
-    const safeTitle = escapeHtml(payload.t || "Live Class Session");
-    const embedSrc = `/api/live-embed?t=${encodeURIComponent(token)}`;
-    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
-    res.setHeader("Referrer-Policy", "no-referrer");
-    res.type("html").send(`<!DOCTYPE html>
+  const safeTitle = escapeHtml(payload.t || "Live Class Session");
+  const embedSrc = `/api/live-embed?t=${encodeURIComponent(token)}`;
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+  res.setHeader("Referrer-Policy", "no-referrer");
+  res.type("html").send(`<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
@@ -3375,98 +2704,99 @@ function mountSharedApiMiddlewareAndRoutes(app2) {
   <iframe src="${embedSrc}" allow="camera *; microphone *; display-capture *; autoplay *; clipboard-write *; fullscreen *" allowfullscreen referrerpolicy="no-referrer"></iframe>
 </body>
 </html>`);
-  });
-  app2.use("/api/live-classes", createLiveClassRouter());
-  let ai = null;
-  if (process.env.GEMINI_API_KEY) {
-    ai = new GoogleGenAI({
-      apiKey: process.env.GEMINI_API_KEY,
-      httpOptions: {
-        headers: {
-          "User-Agent": "aistudio-build"
-        }
+});
+app.use("/api/live-classes", createLiveClassRouter());
+var ai = null;
+var key = process.env.GEMINI_API_KEY;
+if (key) {
+  ai = new GoogleGenAI({
+    apiKey: key,
+    httpOptions: {
+      headers: {
+        "User-Agent": "aistudio-build"
       }
-    });
-  }
-  app2.post("/api/chat", chatLimiter, async (req, res) => {
-    try {
-      const rawMessage = req.body?.message;
-      const history = req.body?.history;
-      const message = typeof rawMessage === "string" ? rawMessage.trim().slice(0, 1500) : "";
-      if (!message) {
-        return res.status(400).json({ error: "Message is required" });
-      }
-      const currentApiKey = process.env.GEMINI_API_KEY;
-      if (!ai && currentApiKey) {
-        ai = new GoogleGenAI({
-          apiKey: currentApiKey,
-          httpOptions: {
-            headers: {
-              "User-Agent": "aistudio-build"
-            }
-          }
-        });
-      }
-      if (!ai) {
-        return res.json({
-          reply: "\u0928\u092E\u0938\u094D\u0924\u0947! \u{1F64F} HamroLms \u092E\u093E \u092F\u0939\u093E\u0901\u0932\u093E\u0908 \u0938\u094D\u0935\u093E\u0917\u0924 \u091B\u0964 \u0939\u093E\u092E\u094D\u0930\u093E \u092A\u094D\u0930\u093F\u092E\u093F\u092F\u092E \u0915\u094B\u0930\u094D\u0937\u0939\u0930\u0942 (AI Masterclass, YouTube Blueprint, AI Video & Song Creation), Activation Key, \u0935\u093E eSewa \u092D\u0941\u0915\u094D\u0924\u093E\u0928\u0940 \u0938\u092E\u094D\u092C\u0928\u094D\u0927\u0940 \u091C\u093E\u0928\u0915\u093E\u0930\u0940\u0915\u093E \u0932\u093E\u0917\u093F \u0938\u093F\u0927\u0948 \u0939\u093E\u092E\u094D\u0930\u094B \u0906\u0927\u093F\u0915\u093E\u0930\u093F\u0915 WhatsApp \u0928\u092E\u094D\u092C\u0930 976-3323268 \u092E\u093E \u0938\u092E\u094D\u092A\u0930\u094D\u0915 \u0917\u0930\u094D\u0928\u0941\u0939\u094B\u0938\u094D\u0964"
-        });
-      }
-      const contents = [];
-      if (Array.isArray(history)) {
-        for (const turn of history.slice(-10)) {
-          const text = typeof turn?.text === "string" ? turn.text.trim().slice(0, 1500) : "";
-          if (!text) continue;
-          contents.push({
-            role: turn.sender === "user" ? "user" : "model",
-            parts: [{ text }]
-          });
-        }
-      }
-      contents.push({
-        role: "user",
-        parts: [{ text: message }]
-      });
-      const systemInstruction = `You are "HamroLms Assistant" \u{1F916}, a helpful, smart, and friendly customer support representative for "HamroLms", Nepal's premier online AI & Digital Skills Academy.
-
-Our Course Catalog:
-1. "AI Master Class by HamroLms" \u2014 Rs. 449
-2. "AI Video, Image & Song Creation" \u2014 Rs. 350
-3. "AI Song Creation Course" \u2014 Rs. 299
-4. "AI Presentation Making Course" \u2014 Rs. 199
-5. "YouTube Blueprint Course" \u2014 Rs. 549
-
-Payment & Activation Flow:
-- Payment Modes: eSewa (9763323268 - Ayush Chaurasiya), Khalti, IME Pay, Bank Transfer.
-- Activation: Send payment screenshot to official WhatsApp 976-3323268 to receive instant course activation code.
-- Live Classes are available inside the website classroom for live-enabled courses; recorded courses include completion certificates.
-
-Respond concisely and politely in the user's language (Nepali or English).`;
-      const response = await ai.models.generateContent({
-        model: "gemini-2.5-flash",
-        contents,
-        config: {
-          systemInstruction,
-          temperature: 0.7,
-          maxOutputTokens: 800
-        }
-      });
-      const replyText = response.text || "\u0925\u092A \u091C\u093E\u0928\u0915\u093E\u0930\u0940\u0915\u093E \u0932\u093E\u0917\u093F \u0915\u0943\u092A\u092F\u093E \u0939\u093E\u092E\u094D\u0930\u094B \u0906\u0927\u093F\u0915\u093E\u0930\u093F\u0915 WhatsApp \u0928\u092E\u094D\u092C\u0930 976-3323268 \u092E\u093E \u0938\u092E\u094D\u092A\u0930\u094D\u0915 \u0917\u0930\u094D\u0928\u0941\u0939\u094B\u0938\u094D\u0964";
-      res.json({ reply: replyText });
-    } catch (error) {
-      console.error("Gemini API Error:", error);
-      res.json({
-        reply: "\u0928\u092E\u0938\u094D\u0924\u0947! \u{1F64F} HamroLms \u092E\u093E \u092F\u0939\u093E\u0901\u0932\u093E\u0908 \u0938\u094D\u0935\u093E\u0917\u0924 \u091B\u0964 \u0939\u093E\u092E\u094D\u0930\u093E \u092A\u094D\u0930\u093F\u092E\u093F\u092F\u092E \u0915\u094B\u0930\u094D\u0937\u0939\u0930\u0942 (AI Masterclass, YouTube Blueprint, AI Video & Song Creation), Activation Key, \u0935\u093E eSewa \u092D\u0941\u0915\u094D\u0924\u093E\u0928\u0940 \u0938\u092E\u094D\u092C\u0928\u094D\u0927\u0940 \u091C\u093E\u0928\u0915\u093E\u0930\u0940\u0915\u093E \u0932\u093E\u0917\u093F \u0938\u093F\u0927\u0948 \u0939\u093E\u092E\u094D\u0930\u094B \u0906\u0927\u093F\u0915\u093E\u0930\u093F\u0915 WhatsApp \u0928\u092E\u094D\u092C\u0930 976-3323268 \u092E\u093E \u0938\u092E\u094D\u092A\u0930\u094D\u0915 \u0917\u0930\u094D\u0928\u0941\u0939\u094B\u0938\u094D\u0964"
-      });
     }
   });
 }
+app.post("/api/chat", async (req, res) => {
+  try {
+    const { message, history } = req.body;
+    if (!message) {
+      return res.status(400).json({ error: "Message is required" });
+    }
+    if (!ai && process.env.GEMINI_API_KEY) {
+      ai = new GoogleGenAI({
+        apiKey: process.env.GEMINI_API_KEY,
+        httpOptions: {
+          headers: {
+            "User-Agent": "aistudio-build"
+          }
+        }
+      });
+    }
+    if (!ai) {
+      return res.json({
+        reply: "\u0928\u092E\u0938\u094D\u0924\u0947! \u{1F64F} AI Clipzone Nepal \u092E\u093E \u092F\u0939\u093E\u0901\u0932\u093E\u0908 \u0938\u094D\u0935\u093E\u0917\u0924 \u091B\u0964 \u0939\u093E\u092E\u094D\u0930\u093E \u092A\u094D\u0930\u093F\u092E\u093F\u092F\u092E \u0915\u094B\u0930\u094D\u0937\u0939\u0930\u0942 (AI Masterclass, YouTube Blueprint, AI Video & Song Creation), Activation Key, \u0935\u093E eSewa \u092D\u0941\u0915\u094D\u0924\u093E\u0928\u0940 \u0938\u092E\u094D\u092C\u0928\u094D\u0927\u0940 \u091C\u093E\u0928\u0915\u093E\u0930\u0940\u0915\u093E \u0932\u093E\u0917\u093F \u0938\u093F\u0927\u0948 \u0939\u093E\u092E\u094D\u0930\u094B \u0906\u0927\u093F\u0915\u093E\u0930\u093F\u0915 WhatsApp \u0928\u092E\u094D\u092C\u0930 976-3323268 \u092E\u093E \u0938\u092E\u094D\u092A\u0930\u094D\u0915 \u0917\u0930\u094D\u0928\u0941\u0939\u094B\u0938\u094D\u0964"
+      });
+    }
+    const contents = [];
+    if (history && Array.isArray(history)) {
+      for (const turn of history) {
+        contents.push({
+          role: turn.sender === "user" ? "user" : "model",
+          parts: [{ text: turn.text }]
+        });
+      }
+    }
+    contents.push({
+      role: "user",
+      parts: [{ text: message }]
+    });
+    const systemInstruction = `You are "AI Clipzone Assistant" \u{1F916}, a helpful, incredibly smart, and friendly customer support representative for "AI Clipzone Nepal", Nepal's premier online AI Academy.
 
-// server/vercelApp.ts
-dotenv.config();
-var app = express3();
-app.disable("x-powered-by");
-mountSharedApiMiddlewareAndRoutes(app);
+Your primary goal is to assist prospective students, answer inquiries, explain course contents, and provide clear details about purchasing and access.
+
+Here is your exact, accurate source-of-truth knowledge base. ONLY share information compatible with this:
+
+Our Course Catalog:
+1. "AI Master Class by AI Clipzone" \u2014 Rs. 449 (Hindi & Nepali, Best Seller, covers 30+ AI Tools, Midjourney, Runway, ElevenLabs, ChatGPT, voice cloning, animations).
+2. "AI Video, Image & Song Creation" \u2014 Rs. 350 (Nepali, covers realistic avatar video creation, text-to-video, Suno, Udio, CapCut).
+3. "AI Song Creation Course" \u2014 Rs. 299 (Nepali/Hindi, covers Suno v3/v4, lyrics creation, voice cloning, mixing & mastering, launching songs).
+4. "AI Presentation Making Course" \u2014 Rs. 199 (Nepali/Hindi, covers Gamma App, Tome, PowerPoint AI, creating animated professional presentation slide decks).
+5. "YouTube Blueprint Course" \u2014 Rs. 549 (Hindi & Nepali, covers YouTube growth, niche selection, editing, monetization, and AI automation).
+
+Important Core Selling Points (HIGHLIGHT THESE):
+- Recorded lectures (Watch anytime, anywhere) plus Live Interactive Classes for courses with live sessions enabled.
+- Professional Completion Certificate for every course with student name & unique verification code.
+- 24/7 dedicated student help and premium support via WhatsApp.
+
+Payment & Activation Flow:
+- Payment Modes: eSewa (9763323268 - Ayush Chaurasiya), Khalti, IME Pay, Bank Transfer.
+- Scan QR: Users can click "Pay & Join Now" on any card to scan the official FonePay QR code.
+- Activation: Once paid, students MUST send a screenshot of the payment transaction to our official WhatsApp support number: 976-3323268 (or +977 9763323268) to receive instant course credentials and secret activation code.
+
+Tone and Language Guidelines:
+- Respond in the language of the user. If they write in Nepali, reply in warm, respectful Nepali (using Unicode or Romanized/English mixed words). If they write in English, reply in English.
+- Keep responses relatively concise, exciting, and structured. Use formatting (bullet points, bold text) to make replies beautiful.
+- Keep the tone polite, optimistic, and encouraging. Never invent mock courses, mock links, or fake pricing.`;
+    const response = await ai.models.generateContent({
+      model: "gemini-2.5-flash",
+      contents,
+      config: {
+        systemInstruction,
+        temperature: 0.7,
+        maxOutputTokens: 800
+      }
+    });
+    const replyText = response.text || "\u0925\u092A \u091C\u093E\u0928\u0915\u093E\u0930\u0940\u0915\u093E \u0932\u093E\u0917\u093F \u0915\u0943\u092A\u092F\u093E \u0939\u093E\u092E\u094D\u0930\u094B \u0906\u0927\u093F\u0915\u093E\u0930\u093F\u0915 WhatsApp \u0928\u092E\u094D\u092C\u0930 976-3323268 \u092E\u093E \u0938\u092E\u094D\u092A\u0930\u094D\u0915 \u0917\u0930\u094D\u0928\u0941\u0939\u094B\u0938\u094D\u0964";
+    res.json({ reply: replyText });
+  } catch (error) {
+    console.error("Gemini API Error:", error);
+    res.json({
+      reply: "\u0928\u092E\u0938\u094D\u0924\u0947! \u{1F64F} AI Clipzone Nepal \u092E\u093E \u092F\u0939\u093E\u0901\u0932\u093E\u0908 \u0938\u094D\u0935\u093E\u0917\u0924 \u091B\u0964 \u0939\u093E\u092E\u094D\u0930\u093E \u092A\u094D\u0930\u093F\u092E\u093F\u092F\u092E \u0915\u094B\u0930\u094D\u0937\u0939\u0930\u0942 (AI Masterclass, YouTube Blueprint, AI Video & Song Creation), Activation Key, \u0935\u093E eSewa \u092D\u0941\u0915\u094D\u0924\u093E\u0928\u0940 \u0938\u092E\u094D\u092C\u0928\u094D\u0927\u0940 \u091C\u093E\u0928\u0915\u093E\u0930\u0940\u0915\u093E \u0932\u093E\u0917\u093F \u0938\u093F\u0927\u0948 \u0939\u093E\u092E\u094D\u0930\u094B \u0906\u0927\u093F\u0915\u093E\u0930\u093F\u0915 WhatsApp \u0928\u092E\u094D\u092C\u0930 976-3323268 \u092E\u093E \u0938\u092E\u094D\u092A\u0930\u094D\u0915 \u0917\u0930\u094D\u0928\u0941\u0939\u094B\u0938\u094D\u0964"
+    });
+  }
+});
 app.use("/api", (_req, res) => {
   res.status(404).json({ error: "API endpoint not found" });
 });
