@@ -1,233 +1,194 @@
 {
   "entities": {
-    "CourseRequest": {
-      "title": "CourseRequest",
-      "description": "Represents a student's access request for a premium AI course",
+    "AdminGrant": {
+      "title": "AdminGrant",
+      "description": "Explicit Firestore-backed Main Administrator role grant keyed by Firebase Auth UID",
       "type": "object",
       "properties": {
-        "userId": {
-          "type": "string",
-          "description": "The unique Firebase Authentication UID of the student"
-        },
-        "userEmail": {
-          "type": "string",
-          "format": "email",
-          "description": "The email address of the student"
-        },
-        "courseId": {
-          "type": "string",
-          "description": "The custom string ID of the course requested"
-        },
-        "courseTitle": {
-          "type": "string",
-          "description": "The title of the requested course"
-        },
-        "status": {
-          "type": "string",
-          "enum": ["pending", "accepted", "declined"],
-          "description": "The current verification and activation status of the request"
-        },
-        "requestedAt": {
-          "type": "number",
-          "description": "The timestamp when the request was made"
-        }
+        "uid": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "role": { "type": "string", "enum": ["main_admin"] },
+        "createdAt": { "type": "number" }
       },
-      "required": ["userId", "userEmail", "courseId", "courseTitle", "status", "requestedAt"]
+      "required": ["uid", "email", "role", "createdAt"]
+    },
+    "CourseRequest": {
+      "title": "CourseRequest",
+      "description": "Represents a student's access or free-enrollment request for a course",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "userEmail": { "type": "string", "maxLength": 254 },
+        "email": { "type": "string", "maxLength": 254 },
+        "fullName": { "type": "string", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "transactionId": { "type": "string", "maxLength": 120 },
+        "screenshotUrl": { "type": "string", "maxLength": 350000 },
+        "courseId": { "type": "string", "maxLength": 128 },
+        "courseTitle": { "type": "string", "maxLength": 200 },
+        "coursePrice": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["pending", "accepted", "declined"] },
+        "requestedAt": { "type": "number" },
+        "createdAt": { "type": "number" },
+        "expiresAt": { "type": "number" },
+        "duration": { "type": "string", "enum": ["1day", "1month", "1year"] }
+      },
+      "required": ["userId", "courseId", "courseTitle", "status"]
     },
     "ActivationKey": {
       "title": "ActivationKey",
-      "description": "Represents a generated unique subscription license key/code",
+      "description": "Subscription license key merged to a student's verified Google account and single active device",
       "type": "object",
       "properties": {
-        "code": {
-          "type": "string",
-          "description": "The unique code like AI45NP"
-        },
-        "activeDeviceId": {
-          "type": "string",
-          "description": "The ID of the device currently active with this code for single-device restriction"
-        },
-        "status": {
-          "type": "string",
-          "enum": ["unused", "used"],
-          "description": "Whether the key has been claimed"
-        },
-        "duration": {
-          "type": "string",
-          "enum": ["1month", "1year"],
-          "description": "Duration of the license"
-        },
-        "createdAt": {
-          "type": "number",
-          "description": "Timestamp when key was created"
-        },
-        "claimedByEmail": {
-          "type": "string",
-          "format": "email",
-          "description": "The email of the student who claimed the key"
-        },
-        "claimedByUid": {
-          "type": "string",
-          "description": "The Firebase Auth UID of the student who claimed the key"
-        },
-        "claimedAt": {
-          "type": "number",
-          "description": "Timestamp when the key was claimed"
-        },
-        "expiresAt": {
-          "type": "number",
-          "description": "Timestamp when the license expires"
-        },
-        "courseId": {
-          "type": "string",
-          "description": "The course ID associated with this activation key"
-        },
-        "courseTitle": {
-          "type": "string",
-          "description": "The title of the course associated with this activation key"
-        },
-        "createdByRole": {
-          "type": "string",
-          "enum": ["main_admin", "sub_admin"],
-          "description": "Whether the key was generated by the Main Admin or a course-scoped Sub-Admin"
-        },
-        "createdBySubAdminCode": {
-          "type": "string",
-          "description": "The secret code of the Sub-Admin who generated this key, if applicable"
-        },
-        "createdByName": {
-          "type": "string",
-          "description": "Display name of the Sub-Admin who generated this key"
-        },
-        "studentName": {
-          "type": "string",
-          "description": "Student name assigned to this activation key"
-        },
-        "studentPhone": {
-          "type": "string",
-          "description": "Student phone number captured during enrollment"
-        },
-        "isFreeEnrollment": {
-          "type": "boolean",
-          "description": "Whether this key was automatically issued for a free course enrollment"
-        },
-        "studentAvatar": {
-          "type": "string",
-          "description": "Saved profile photo or logo data URI/URL for the student"
-        }
+        "id": { "type": "string", "maxLength": 128 },
+        "code": { "type": "string", "maxLength": 128 },
+        "activeDeviceId": { "type": "string", "maxLength": 128 },
+        "deviceClaimedAt": { "type": "number" },
+        "forceLogoutAt": { "type": "number" },
+        "status": { "type": "string", "enum": ["unused", "used", "expired", "deleted"] },
+        "isExpired": { "type": "boolean" },
+        "duration": { "type": "string", "enum": ["1day", "1month", "1year"] },
+        "createdAt": { "type": "number" },
+        "claimedByEmail": { "type": "string", "maxLength": 254 },
+        "claimedByUid": { "type": "string", "maxLength": 128 },
+        "claimedByName": { "type": "string", "maxLength": 160 },
+        "originalOwnerUid": { "type": "string", "maxLength": 128 },
+        "claimedAt": { "type": "number" },
+        "expiresAt": { "type": "number" },
+        "courseId": { "type": "string", "maxLength": 128 },
+        "courseTitle": { "type": "string", "maxLength": 200 },
+        "createdByRole": { "type": "string", "enum": ["main_admin", "sub_admin"] },
+        "createdBySubAdminCode": { "type": "string", "maxLength": 128 },
+        "createdByName": { "type": "string", "maxLength": 160 },
+        "studentName": { "type": "string", "maxLength": 160 },
+        "studentPhone": { "type": "string", "maxLength": 40 },
+        "isFreeEnrollment": { "type": "boolean" },
+        "studentAvatar": { "type": "string", "maxLength": 250000 },
+        "studentAvatarUpdatedAt": { "type": "number" }
       },
-      "required": ["code", "status", "duration", "createdAt"]
+      "required": ["code", "status", "duration", "createdAt", "courseId"]
     },
     "SubAdminAccount": {
       "title": "SubAdminAccount",
-      "description": "Course-scoped Sub-Admin credentials created by the Main Admin",
+      "description": "Private course-scoped Sub-Admin credential document (secret code, never publicly listable)",
       "type": "object",
       "properties": {
-        "id": { "type": "string" },
-        "code": { "type": "string", "description": "Unique Sub-Admin login secret code (e.g. SUB-XXXXXX)" },
-        "name": { "type": "string", "description": "Display label/name for the Sub-Admin" },
-        "courseId": { "type": "string", "description": "The single course ID this Sub-Admin is permitted to manage" },
-        "courseTitle": { "type": "string", "description": "The title of the assigned course" },
-        "avatarUrl": { "type": "string", "description": "Custom logo or profile image URL/data URI for the Sub-Admin" },
+        "id": { "type": "string", "maxLength": 128 },
+        "code": { "type": "string", "maxLength": 128 },
+        "publicProfileId": { "type": "string", "maxLength": 128 },
+        "activeUid": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 160 },
+        "courseId": { "type": "string", "maxLength": 128 },
+        "courseTitle": { "type": "string", "maxLength": 200 },
+        "avatarUrl": { "type": "string", "maxLength": 250000 },
         "status": { "type": "string", "enum": ["active", "disabled"] },
         "createdAt": { "type": "number" },
         "updatedAt": { "type": "number" },
         "lastLoginAt": { "type": "number" },
-        "activeDeviceId": { "type": "string" }
+        "activeDeviceId": { "type": "string", "maxLength": 128 }
       },
       "required": ["code", "name", "courseId", "courseTitle", "status", "createdAt"]
     },
-    "Course": {
-      "title": "Course",
-      "description": "Represents a dynamic course offered by AI Clipzone",
+    "SubAdminByUid": {
+      "title": "SubAdminByUid",
+      "description": "Verified Google UID binding for active course-scoped Sub-Admins (authorizes scoped rules)",
       "type": "object",
       "properties": {
-        "id": {
-          "type": "string",
-          "description": "The unique course slug ID"
-        },
-        "title": {
-          "type": "string",
-          "description": "The title of the course"
-        },
-        "price": {
-          "type": "string",
-          "description": "The displayed price tag of the course"
-        },
-        "amount": {
-          "type": "number",
-          "description": "Numerical price value for calculation"
-        },
-        "isFree": {
-          "type": "boolean",
-          "description": "Whether this course is free (no payment QR or screenshot required)"
-        },
-        "message": {
-          "type": "string",
-          "description": "Suffix message for WhatsApp purchases"
-        },
-        "learn": {
-          "type": "array",
-          "items": { "type": "string" },
-          "description": "Key learn highlights of the course"
-        },
-        "image": {
-          "type": "string",
-          "description": "URL to the course display thumbnail"
-        },
-        "isPopular": {
-          "type": "boolean",
-          "description": "Whether this is marked as a popular bestseller"
-        },
-        "popularText": {
-          "type": "string",
-          "description": "Display banner text for popular courses"
-        },
-        "videos": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "properties": {
-              "title": { "type": "string" },
-              "duration": { "type": "string" },
-              "videoUrl": { "type": "string" }
-            },
-            "required": ["title", "duration", "videoUrl"]
-          },
-          "description": "List of instructional videos in this course"
-        },
-        "includeLive": {
-          "type": "boolean",
-          "description": "Whether live Zoom sessions are enabled for this course (replaces Certificate for activated students)"
-        },
-        "includeCertificate": {
-          "type": "boolean",
-          "description": "Whether completion certificate is enabled for this course"
-        },
-        "paymentConfig": {
-          "type": "object",
-          "description": "Optional per-course payment QR, eSewa, bank, and WhatsApp override"
-        }
+        "uid": { "type": "string", "maxLength": 128 },
+        "code": { "type": "string", "maxLength": 128 },
+        "courseId": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["active", "disabled"] },
+        "publicProfileId": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["uid", "code", "courseId", "status", "updatedAt"]
+    },
+    "SubAdminPublicProfile": {
+      "title": "SubAdminPublicProfile",
+      "description": "Student-safe public instructor support profile (never stores secret SUB-* code)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "courseId": { "type": "string", "maxLength": 128 },
+        "courseTitle": { "type": "string", "maxLength": 200 },
+        "name": { "type": "string", "maxLength": 160 },
+        "avatarUrl": { "type": "string", "maxLength": 250000 },
+        "status": { "type": "string", "enum": ["active", "disabled"] },
+        "activeUid": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["id", "courseId", "courseTitle", "name", "status"]
+    },
+    "Course": {
+      "title": "Course",
+      "description": "Course catalog item offered by the academy",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 240 },
+        "price": { "type": "string", "maxLength": 60 },
+        "amount": { "type": "number" },
+        "isFree": { "type": "boolean" },
+        "message": { "type": "string", "maxLength": 2000 },
+        "learn": { "type": "array" },
+        "image": { "type": "string", "maxLength": 450000 },
+        "isPopular": { "type": "boolean" },
+        "popularText": { "type": "string", "maxLength": 80 },
+        "order": { "type": "number" },
+        "language": { "type": "string", "maxLength": 40 },
+        "videos": { "type": "array" },
+        "pdfs": { "type": "array" },
+        "includeLive": { "type": "boolean" },
+        "includeCertificate": { "type": "boolean" },
+        "hasLiveSessions": { "type": "boolean" },
+        "certificateTitle": { "type": "string", "maxLength": 200 },
+        "certificateSubtitle": { "type": "string", "maxLength": 200 },
+        "certificateInstituteName": { "type": "string", "maxLength": 200 },
+        "certificateCourseTitle": { "type": "string", "maxLength": 200 },
+        "certificateDescription": { "type": "string", "maxLength": 1000 },
+        "certificateTheme": { "type": "string", "maxLength": 40 },
+        "certificateLogoUrl": { "type": "string", "maxLength": 300000 },
+        "certificateDirectorName": { "type": "string", "maxLength": 120 },
+        "certificateDirectorTitle": { "type": "string", "maxLength": 120 },
+        "certificateDirectorSignatureUrl": { "type": "string", "maxLength": 300000 },
+        "certificateCeoName": { "type": "string", "maxLength": 120 },
+        "certificateCeoTitle": { "type": "string", "maxLength": 120 },
+        "certificateCeoSignatureUrl": { "type": "string", "maxLength": 300000 },
+        "certificateStampUrl": { "type": "string", "maxLength": 300000 },
+        "certificateSealText": { "type": "string", "maxLength": 120 },
+        "paymentConfig": { "type": "object" },
+        "lastEditedBySubAdminCode": { "type": "string", "maxLength": 128 },
+        "slug": { "type": "string", "maxLength": 160 },
+        "seoTitle": { "type": "string", "maxLength": 240 },
+        "seoDescription": { "type": "string", "maxLength": 600 },
+        "overview": { "type": "string", "maxLength": 4000 },
+        "prerequisites": { "type": "array" },
+        "instructorSlug": { "type": "string", "maxLength": 128 },
+        "instructorName": { "type": "string", "maxLength": 160 },
+        "category": { "type": "string", "maxLength": 120 },
+        "level": { "type": "string", "maxLength": 60 },
+        "updatedAt": { "type": "number" }
       },
       "required": ["id", "title", "price", "amount", "message", "learn", "image", "videos"]
     },
     "LiveSession": {
       "title": "LiveSession",
-      "description": "Public student-facing metadata for a course live Zoom class (never stores raw Zoom link)",
+      "description": "Public student-facing live session schedule metadata (never stores raw Zoom link)",
       "type": "object",
       "properties": {
-        "id": { "type": "string" },
-        "courseId": { "type": "string" },
-        "courseTitle": { "type": "string" },
-        "title": { "type": "string" },
-        "description": { "type": "string" },
-        "scheduledDate": { "type": "string" },
-        "scheduledTime": { "type": "string" },
-        "durationMinutes": { "type": "string" },
+        "id": { "type": "string", "maxLength": 128 },
+        "courseId": { "type": "string", "maxLength": 128 },
+        "courseTitle": { "type": "string", "maxLength": 200 },
+        "title": { "type": "string", "maxLength": 240 },
+        "description": { "type": "string", "maxLength": 2000 },
+        "scheduledDate": { "type": "string", "maxLength": 40 },
+        "scheduledTime": { "type": "string", "maxLength": 40 },
+        "durationMinutes": { "type": "string", "maxLength": 40 },
         "status": { "type": "string", "enum": ["live", "scheduled", "ended"] },
-        "hostName": { "type": "string" },
+        "hostName": { "type": "string", "maxLength": 160 },
         "createdByRole": { "type": "string", "enum": ["main_admin", "sub_admin"] },
-        "createdBySubAdminCode": { "type": "string" },
+        "createdBySubAdminCode": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "number" },
         "updatedAt": { "type": "number" }
       },
@@ -235,103 +196,157 @@
     },
     "LiveSessionSecret": {
       "title": "LiveSessionSecret",
-      "description": "Protected document holding the Zoom join URL for a live session, resolved into opaque launch tokens",
+      "description": "Protected document holding the Zoom join URL or ciphertext for a live session",
       "type": "object",
       "properties": {
-        "sessionId": { "type": "string" },
-        "courseId": { "type": "string" },
-        "zoomLink": { "type": "string" },
+        "sessionId": { "type": "string", "maxLength": 128 },
+        "courseId": { "type": "string", "maxLength": 128 },
+        "zoomLink": { "type": "string", "maxLength": 4000 },
+        "encryptedZoomLink": { "type": "string", "maxLength": 4000 },
         "updatedAt": { "type": "number" }
       },
-      "required": ["sessionId", "courseId", "zoomLink", "updatedAt"]
+      "required": ["sessionId", "courseId", "updatedAt"]
+    },
+    "UserProgress": {
+      "title": "UserProgress",
+      "description": "Per-student course video and PDF completion progress",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "courses": { "type": "object" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["userId", "courses", "updatedAt"]
+    },
+    "PushNotification": {
+      "title": "PushNotification",
+      "description": "Broadcast and course-targeted notification feed items",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 240 },
+        "body": { "type": "string", "maxLength": 2000 },
+        "type": { "type": "string", "maxLength": 40 },
+        "badge": { "type": "string", "maxLength": 60 },
+        "url": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "number" },
+        "author": { "type": "string", "maxLength": 160 },
+        "createdBySubAdminCode": { "type": "string", "maxLength": 128 },
+        "target": { "type": "string", "enum": ["all", "students", "course_students"] },
+        "courseId": { "type": "string", "maxLength": 128 },
+        "courseTitle": { "type": "string", "maxLength": 200 },
+        "sessionId": { "type": "string", "maxLength": 128 },
+        "liveClassId": { "type": "string", "maxLength": 128 },
+        "icon": { "type": "string", "maxLength": 80 }
+      },
+      "required": ["id", "title", "body", "type", "createdAt"]
+    },
+    "SystemConfig": {
+      "title": "SystemConfig",
+      "description": "Global platform initialization flags, deleted course blacklist, and session reset timestamp",
+      "type": "object",
+      "properties": {
+        "courses_seeded": { "type": "boolean" },
+        "deletedCourseIds": { "type": "array" },
+        "global_session_reset_at": { "type": "number" }
+      }
+    },
+    "AdminSessionConfig": {
+      "title": "AdminSessionConfig",
+      "description": "Single-device session lock state for the verified Main Admin",
+      "type": "object",
+      "properties": {
+        "activeSessionId": { "type": "string", "maxLength": 160 },
+        "deviceId": { "type": "string", "maxLength": 160 },
+        "loginTime": { "type": "number" },
+        "updatedAt": { "type": "number" },
+        "loggedOutAt": { "type": "number" }
+      }
     },
     "PaymentQrConfig": {
       "title": "PaymentQrConfig",
-      "description": "System payment QR code, eSewa ID, bank and payment checkout configuration",
+      "description": "Global payment QR, eSewa, bank, and WhatsApp checkout settings",
       "type": "object",
       "properties": {
-        "esewaId": { "type": "string" },
-        "accountName": { "type": "string" },
-        "bankName": { "type": "string" },
-        "bankAccountNo": { "type": "string" },
-        "bankBranch": { "type": "string" },
-        "whatsappNumber": { "type": "string" },
-        "qrImageUrl": { "type": "string" },
-        "paymentInstruction": { "type": "string" },
+        "esewaId": { "type": "string", "maxLength": 120 },
+        "accountName": { "type": "string", "maxLength": 160 },
+        "bankName": { "type": "string", "maxLength": 160 },
+        "bankAccountNo": { "type": "string", "maxLength": 120 },
+        "bankBranch": { "type": "string", "maxLength": 160 },
+        "whatsappNumber": { "type": "string", "maxLength": 40 },
+        "qrImageUrl": { "type": "string", "maxLength": 400000 },
+        "paymentInstruction": { "type": "string", "maxLength": 1000 },
         "updatedAt": { "type": "number" }
       },
       "required": ["esewaId", "accountName", "whatsappNumber"]
     },
     "FAQConfig": {
       "title": "FAQConfig",
-      "description": "Dynamic FAQs collection and questions list configuration",
+      "description": "Dynamic public FAQ list",
       "type": "object",
       "properties": {
-        "items": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "properties": {
-              "question": { "type": "string" },
-              "answer": { "type": "string" }
-            },
-            "required": ["question", "answer"]
-          }
-        },
+        "items": { "type": "array" },
         "updatedAt": { "type": "number" }
       },
       "required": ["items"]
     },
     "SiteSettingsConfig": {
       "title": "SiteSettingsConfig",
-      "description": "Global website banner, contact info, institute branding, logo URLs, and certificate design & signatures",
+      "description": "Global website branding, notice banner, contact info, APK download, and certificate defaults",
       "type": "object",
       "properties": {
-        "siteTitle": { "type": "string" },
-        "siteTagline": { "type": "string" },
-        "instituteName": { "type": "string" },
-        "instituteLogoUrl": { "type": "string" },
-        "noticeBannerText": { "type": "string" },
+        "siteTitle": { "type": "string", "maxLength": 200 },
+        "siteTagline": { "type": "string", "maxLength": 400 },
+        "instituteName": { "type": "string", "maxLength": 200 },
+        "instituteLogoUrl": { "type": "string", "maxLength": 350000 },
+        "noticeBannerText": { "type": "string", "maxLength": 1000 },
         "showNoticeBanner": { "type": "boolean" },
-        "supportEmail": { "type": "string" },
-        "supportPhone": { "type": "string" },
-        "certificateTitle": { "type": "string" },
-        "certificateSubtitle": { "type": "string" },
-        "certificateInstituteName": { "type": "string" },
-        "certificateLogoUrl": { "type": "string" },
-        "certificateDescription": { "type": "string" },
-        "certificateDirectorName": { "type": "string" },
-        "certificateDirectorTitle": { "type": "string" },
-        "certificateDirectorSignatureUrl": { "type": "string" },
-        "certificateCeoName": { "type": "string" },
-        "certificateCeoTitle": { "type": "string" },
-        "certificateCeoSignatureUrl": { "type": "string" },
-        "certificateTheme": { "type": "string" },
-        "certificateStampUrl": { "type": "string" },
-        "certificateSealText": { "type": "string" },
-        "apkDownloadUrl": { "type": "string" },
-        "androidPackageName": { "type": "string" },
-        "androidSha256Fingerprints": { "type": "string" },
+        "supportEmail": { "type": "string", "maxLength": 254 },
+        "supportPhone": { "type": "string", "maxLength": 60 },
+        "contactPhone": { "type": "string", "maxLength": 60 },
+        "certificateTitle": { "type": "string", "maxLength": 200 },
+        "certificateSubtitle": { "type": "string", "maxLength": 200 },
+        "certificateInstituteName": { "type": "string", "maxLength": 200 },
+        "certificateLogoUrl": { "type": "string", "maxLength": 350000 },
+        "certificateDescription": { "type": "string", "maxLength": 1000 },
+        "certificateDirectorName": { "type": "string", "maxLength": 160 },
+        "certificateDirectorTitle": { "type": "string", "maxLength": 160 },
+        "certificateDirectorSignatureUrl": { "type": "string", "maxLength": 350000 },
+        "certificateCeoName": { "type": "string", "maxLength": 160 },
+        "certificateCeoTitle": { "type": "string", "maxLength": 160 },
+        "certificateCeoSignatureUrl": { "type": "string", "maxLength": 350000 },
+        "certificateTheme": { "type": "string", "maxLength": 60 },
+        "certificateStampUrl": { "type": "string", "maxLength": 350000 },
+        "certificateSealText": { "type": "string", "maxLength": 160 },
+        "apkDownloadUrl": { "type": "string", "maxLength": 1000 },
+        "androidPackageName": { "type": "string", "maxLength": 160 },
+        "androidSha256Fingerprints": { "type": "string", "maxLength": 2000 },
         "updatedAt": { "type": "number" }
       }
     },
     "SupportConversation": {
       "title": "SupportConversation",
-      "description": "Represents a role-isolated support conversation (Sub-Admin <-> Student or Main Admin <-> Sub-Admin)",
+      "description": "Role-isolated support conversation (Student <-> Sub-Admin or Sub-Admin <-> Main Admin)",
       "type": "object",
       "properties": {
-        "userId": { "type": "string" },
-        "userName": { "type": "string" },
-        "userEmail": { "type": "string" },
-        "userAvatar": { "type": "string" },
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "userName": { "type": "string", "maxLength": 160 },
+        "userEmail": { "type": "string", "maxLength": 254 },
+        "userPhone": { "type": "string", "maxLength": 40 },
+        "userAvatar": { "type": "string", "maxLength": 250000 },
+        "purchasedCourses": { "type": "array" },
         "channelType": { "type": "string", "enum": ["student_mainadmin", "student_subadmin", "subadmin_mainadmin"] },
-        "subAdminCode": { "type": "string" },
-        "subAdminName": { "type": "string" },
-        "courseId": { "type": "string" },
-        "activeCourse": { "type": "string" },
-        "lastMessage": { "type": "string" },
+        "subAdminCode": { "type": "string", "maxLength": 128 },
+        "subAdminProfileId": { "type": "string", "maxLength": 128 },
+        "subAdminUid": { "type": "string", "maxLength": 128 },
+        "subAdminName": { "type": "string", "maxLength": 160 },
+        "courseId": { "type": "string", "maxLength": 128 },
+        "activeCourse": { "type": "string", "maxLength": 200 },
+        "lastMessage": { "type": "string", "maxLength": 1000 },
         "lastMessageAt": { "type": "number" },
-        "lastSender": { "type": "string" },
+        "lastSender": { "type": "string", "enum": ["user", "admin", "system"] },
         "unreadAdminCount": { "type": "number" },
         "unreadUserCount": { "type": "number" },
         "createdAt": { "type": "number" },
@@ -343,70 +358,111 @@
     },
     "SupportMessage": {
       "title": "SupportMessage",
-      "description": "A single chat message in a support conversation",
+      "description": "A single message in a support conversation",
       "type": "object",
       "properties": {
-        "conversationId": { "type": "string" },
-        "sender": { "type": "string" },
-        "senderName": { "type": "string" },
-        "senderAvatar": { "type": "string" },
-        "text": { "type": "string" },
+        "id": { "type": "string", "maxLength": 128 },
+        "conversationId": { "type": "string", "maxLength": 128 },
+        "sender": { "type": "string", "enum": ["user", "admin"] },
+        "senderName": { "type": "string", "maxLength": 160 },
+        "senderAvatar": { "type": "string", "maxLength": 200000 },
+        "text": { "type": "string", "maxLength": 5000 },
         "timestamp": { "type": "number" },
         "isSeen": { "type": "boolean" },
         "status": { "type": "string", "enum": ["sent", "delivered", "seen"] },
         "seenAt": { "type": "number" },
         "attachmentType": { "type": "string", "enum": ["image", "document"] },
-        "attachmentUrl": { "type": "string" },
-        "attachmentName": { "type": "string" },
+        "attachmentUrl": { "type": "string", "maxLength": 900000 },
+        "attachmentName": { "type": "string", "maxLength": 255 },
         "attachmentSize": { "type": "number" }
       },
       "required": ["conversationId", "sender", "senderName", "text", "timestamp"]
+    },
+    "ConnectionTest": {
+      "title": "ConnectionTest",
+      "description": "Connectivity health-check document",
+      "type": "object",
+      "properties": {
+        "ok": { "type": "boolean" }
+      }
     }
   },
   "firestore": {
+    "admins/{uid}": {
+      "schema": "AdminGrant",
+      "description": "Explicit Main Admin grant docs keyed by Firebase Auth UID"
+    },
+    "test/connection": {
+      "schema": "ConnectionTest",
+      "description": "Startup Firestore server connectivity probe"
+    },
     "course_requests/{requestId}": {
       "schema": "CourseRequest",
-      "description": "Collection tracking student payment and activation course requests"
+      "description": "Student payment and free-course enrollment requests"
     },
     "activation_keys/{code}": {
       "schema": "ActivationKey",
-      "description": "Collection tracking subscription activation codes"
+      "description": "Subscription activation codes bound to student Google UIDs and single active devices"
+    },
+    "user_progress/{userId}": {
+      "schema": "UserProgress",
+      "description": "Private student video and PDF completion progress"
     },
     "courses/{courseId}": {
       "schema": "Course",
-      "description": "Collection tracking dynamic courses available for enrollment"
+      "description": "Public dynamic courses catalog"
     },
     "live_sessions/{sessionId}": {
       "schema": "LiveSession",
-      "description": "Collection storing public live class session metadata without exposing Zoom links"
+      "description": "Public live class session metadata without exposing Zoom links"
     },
     "live_session_secrets/{sessionId}": {
       "schema": "LiveSessionSecret",
-      "description": "Collection storing raw Zoom meeting URLs separately for opaque token resolution"
+      "description": "Protected Zoom meeting URLs resolved only for authenticated participants"
+    },
+    "notifications/{notificationId}": {
+      "schema": "PushNotification",
+      "description": "Broadcast and course-targeted notification feed"
+    },
+    "system/config": {
+      "schema": "SystemConfig",
+      "description": "Platform initialization state, deleted course blacklist, and global logout timestamp"
+    },
+    "system/admin_session": {
+      "schema": "AdminSessionConfig",
+      "description": "Single-device Main Admin session lock (Main Admin access only)"
     },
     "system/payment_qr": {
       "schema": "PaymentQrConfig",
-      "description": "Document holding dynamic payment QR and checkout credentials"
+      "description": "Public payment QR and checkout settings"
     },
     "system/faqs": {
       "schema": "FAQConfig",
-      "description": "Document holding dynamic FAQs list"
+      "description": "Public FAQ configuration"
     },
     "system/site_settings": {
       "schema": "SiteSettingsConfig",
-      "description": "Document holding global website branding and settings"
+      "description": "Public branding and site configuration"
     },
     "support_conversations/{conversationId}": {
       "schema": "SupportConversation",
-      "description": "Collection of student support threads"
+      "description": "Role-isolated support conversations"
     },
     "support_conversations/{conversationId}/messages/{messageId}": {
       "schema": "SupportMessage",
-      "description": "Real-time messages between student and admin"
+      "description": "Real-time messages within a support conversation"
     },
     "sub_admins/{code}": {
       "schema": "SubAdminAccount",
-      "description": "Collection of course-scoped sub-admin accounts managed by the Main Admin"
+      "description": "Private course-scoped sub-admin credentials (listing restricted to Main Admin)"
+    },
+    "sub_admins_by_uid/{uid}": {
+      "schema": "SubAdminByUid",
+      "description": "Google UID to active Sub-Admin mapping for scoped Firestore authorization"
+    },
+    "sub_admin_profiles/{profileId}": {
+      "schema": "SubAdminPublicProfile",
+      "description": "Public non-secret instructor profiles used by students to route chats"
     }
   }
 }

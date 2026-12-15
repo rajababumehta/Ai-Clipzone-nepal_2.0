@@ -1,9 +1,10 @@
 // HamroLms - High-Speed PWA Service Worker
-const CACHE_NAME = 'hamrolms-pwa-v41';
+const CACHE_NAME = 'hamrolms-pwa-v46';
 const STATIC_ASSETS = [
   '/manifest.json',
-  '/logo.png',
-  '/institute-logo.png',
+  '/logo.webp',
+  '/institute-logo.webp',
+  '/institute-logo-512.webp',
   '/pwa-icon.svg',
   '/pwa-48x48.png',
   '/pwa-72x72.png',
@@ -58,8 +59,10 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
 
   if (!url.protocol.startsWith('http')) return;
+  if (url.origin !== location.origin) return;
   if (url.hostname === 'localhost' || url.hostname === '127.0.0.1' || url.hostname.startsWith('ais-dev-')) return;
-  if (url.pathname.startsWith('/api/')) return;
+  const isPublicMediaApi = url.pathname.startsWith('/api/media/');
+  if (url.pathname.startsWith('/api/') && !isPublicMediaApi) return;
   if (
     url.pathname.startsWith('/@') ||
     url.pathname.startsWith('/src/') ||
@@ -71,6 +74,35 @@ self.addEventListener('fetch', (event) => {
   }
   if (url.pathname.endsWith('sw.js') || url.pathname.endsWith('firebase-messaging-sw.js')) return;
 
+  if (isPublicMediaApi) {
+    event.respondWith(
+      caches.open(CACHE_NAME).then(async (cache) => {
+        const cachedResponse = await cache.match(event.request);
+        const fetchAndCache = fetch(event.request)
+          .then((networkResponse) => {
+            const contentType = (networkResponse.headers.get('content-type') || '').toLowerCase();
+            if (
+              networkResponse &&
+              networkResponse.status === 200 &&
+              !networkResponse.redirected &&
+              contentType.startsWith('image/')
+            ) {
+              cache.put(event.request, networkResponse.clone());
+            }
+            return networkResponse;
+          })
+          .catch(() => cachedResponse || Response.error());
+
+        if (cachedResponse) {
+          event.waitUntil(fetchAndCache.catch(() => {}));
+          return cachedResponse;
+        }
+        return fetchAndCache;
+      })
+    );
+    return;
+  }
+
   // A. HTML Page Navigation requests (Network-First so new builds never get stuck on old HTML)
   const isNavigation =
     event.request.mode === 'navigate' ||
@@ -79,18 +111,7 @@ self.addEventListener('fetch', (event) => {
 
   if (isNavigation) {
     event.respondWith(
-      caches.open(CACHE_NAME).then(async (cache) => {
-        try {
-          const networkResponse = await fetch(event.request, { cache: 'no-store' });
-          if (networkResponse && networkResponse.status === 200) {
-            cache.put(event.request, networkResponse.clone());
-          }
-          return networkResponse;
-        } catch {
-          const cached = (await cache.match(event.request)) || (await cache.match('/')) || (await cache.match('/index.html'));
-          return cached || Response.error();
-        }
-      })
+      fetch(event.request, { cache: 'no-store' }).catch(() => Response.error())
     );
     return;
   }
@@ -127,26 +148,40 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // C. Other Static Assets (Images, SVGs, Fonts) - Stale-while-revalidate
+  // C. Strict Static Assets Only (Images, Fonts, Manifest) - never cache HTML or dynamic extensionless pages
+  const isStaticFileExt = /\.(?:png|jpe?g|webp|gif|svg|ico|woff2?|ttf|json)$/i.test(url.pathname);
+  const isStaticDest =
+    event.request.destination === 'image' ||
+    event.request.destination === 'font' ||
+    event.request.destination === 'manifest';
+
+  if (!isStaticFileExt && !isStaticDest) {
+    return;
+  }
+
   event.respondWith(
     caches.match(event.request).then((cachedResponse) => {
-      if (cachedResponse) {
-        // Fetch in background to keep cache fresh
+      const fetchFresh = () =>
         fetch(event.request).then((networkResponse) => {
-          if (networkResponse && networkResponse.status === 200) {
-            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, networkResponse));
+          const contentType = (networkResponse.headers.get('content-type') || '').toLowerCase();
+          if (
+            networkResponse &&
+            networkResponse.status === 200 &&
+            !contentType.includes('text/html') &&
+            (url.origin === location.origin || url.hostname.includes('unsplash.com'))
+          ) {
+            const responseClone = networkResponse.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, responseClone));
           }
-        }).catch(() => {});
+          return networkResponse;
+        });
+
+      if (cachedResponse) {
+        event.waitUntil(fetchFresh().catch(() => {}));
         return cachedResponse;
       }
 
-      return fetch(event.request).then((networkResponse) => {
-        if (networkResponse && networkResponse.status === 200 && (url.origin === location.origin || url.hostname.includes('unsplash.com'))) {
-          const responseClone = networkResponse.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, responseClone));
-        }
-        return networkResponse;
-      }).catch((err) => {
+      return fetchFresh().catch((err) => {
         console.warn('[SW] Fetch failed offline:', event.request.url, err);
         return Response.error();
       });

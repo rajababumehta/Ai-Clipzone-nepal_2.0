@@ -11,7 +11,6 @@ import {
   User,
 } from 'lucide-react';
 import { collection, doc, setDoc } from 'firebase/firestore';
-import { signInAnonymously } from 'firebase/auth';
 import { auth, db } from '../firebase';
 import { Course, PaymentQrConfig } from '../types';
 import { compressImageFile, formatFileSize } from '../utils/chatMedia';
@@ -221,12 +220,9 @@ export const CourseEnrollPage: React.FC<CourseEnrollPageProps> = ({
 
   const saveEnrollmentRequestInBackground = async (capturedScreenshotFile: File | null) => {
     try {
-      let uid = auth.currentUser?.uid;
-      if (!uid) {
-        const cred = await signInAnonymously(auth).catch(() => null);
-        uid = cred?.user?.uid;
-      }
-      if (!uid) return;
+      const user = auth.currentUser;
+      if (!user || user.isAnonymous || !user.emailVerified) return;
+      const uid = user.uid;
 
       let compressedUrl = '';
       if (capturedScreenshotFile) {

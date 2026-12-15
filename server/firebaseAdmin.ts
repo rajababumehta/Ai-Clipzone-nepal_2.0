@@ -1,7 +1,7 @@
-import { initializeApp, getApps, cert, applicationDefault, type App } from 'firebase-admin/app';
-import { getFirestore, type Firestore } from 'firebase-admin/firestore';
-import { getAuth, type Auth } from 'firebase-admin/auth';
-import { getMessaging, type Messaging } from 'firebase-admin/messaging';
+import type { App } from 'firebase-admin/app';
+import type { Firestore } from 'firebase-admin/firestore';
+import type { Auth } from 'firebase-admin/auth';
+import type { Messaging } from 'firebase-admin/messaging';
 import { readAppletConfig } from './appletConfig.ts';
 
 let cachedApp: App | null = null;
@@ -9,6 +9,7 @@ let cachedDb: Firestore | null = null;
 let cachedAuth: Auth | null = null;
 let cachedMessaging: Messaging | null = null;
 let initAttempted = false;
+let initPromise: Promise<App | null> | null = null;
 let initError: string | null = null;
 
 function isValidFirestoreDatabaseId(val?: string): val is string {
@@ -69,91 +70,131 @@ function parseServiceAccountFromEnv(): Record<string, any> | null {
   return null;
 }
 
-export function initializeFirebaseAdmin(): App | null {
+export function hasAdminSdkCredentialsConfigured(): boolean {
+  return Boolean(
+    parseServiceAccountFromEnv() ||
+      process.env.GOOGLE_APPLICATION_CREDENTIALS?.trim() ||
+      process.env.FUNCTION_TARGET?.trim()
+  );
+}
+
+export async function ensureFirebaseAdminReady(): Promise<App | null> {
   if (cachedApp) return cachedApp;
-  if (getApps().length > 0) {
-    cachedApp = getApps()[0];
-    return cachedApp;
-  }
-  if (initAttempted) return null;
-  initAttempted = true;
+  if (initAttempted) return cachedApp;
+  if (initPromise) return initPromise;
 
   const projectId = getConfiguredProjectId();
   const serviceAccount = parseServiceAccountFromEnv();
+  const hasAdc = Boolean(
+    process.env.GOOGLE_APPLICATION_CREDENTIALS?.trim() || process.env.FUNCTION_TARGET?.trim()
+  );
 
-  try {
-    if (serviceAccount) {
-      if (projectId && serviceAccount.project_id && serviceAccount.project_id !== projectId) {
-        initError = `Service account project_id (${serviceAccount.project_id}) does not match configured Firebase project (${projectId}). Using Firestore REST adapter.`;
-        console.warn(`[FirebaseAdmin] ${initError}`);
-        return null;
-      }
-      cachedApp = initializeApp({
-        credential: cert(serviceAccount as any),
-        projectId: projectId || serviceAccount.project_id || undefined,
-      });
-      initError = null;
-      return cachedApp;
-    }
-
-    // Only use ADC when explicit credentials file or Firebase Cloud Functions runtime is active
-    // (AI Studio Cloud Run K_SERVICE default ADC belongs to the host project, not the provisioned Firebase project)
-    if (process.env.GOOGLE_APPLICATION_CREDENTIALS || process.env.FUNCTION_TARGET) {
-      cachedApp = initializeApp({
-        credential: applicationDefault(),
-        projectId: projectId || undefined,
-      });
-      initError = null;
-      return cachedApp;
-    }
-
+  if (!serviceAccount && !hasAdc) {
+    initAttempted = true;
     initError =
       'Using Firestore REST adapter (set FIREBASE_SERVICE_ACCOUNT_JSON for full Admin SDK privileges).';
     return null;
-  } catch (err: any) {
-    initError = err?.message || 'Failed to initialize Firebase Admin SDK';
-    console.error('[FirebaseAdmin] Initialization error:', initError);
+  }
+
+  if (serviceAccount && projectId && serviceAccount.project_id && serviceAccount.project_id !== projectId) {
+    initAttempted = true;
+    initError = `Service account project_id (${serviceAccount.project_id}) does not match configured Firebase project (${projectId}). Using Firestore REST adapter.`;
+    console.warn(`[FirebaseAdmin] ${initError}`);
     return null;
   }
+
+  initPromise = (async () => {
+    try {
+      const [appMod, fsMod, authMod, msgMod] = await Promise.all([
+        import('firebase-admin/app'),
+        import('firebase-admin/firestore'),
+        import('firebase-admin/auth'),
+        import('firebase-admin/messaging'),
+      ]);
+
+      if (appMod.getApps().length > 0) {
+        cachedApp = appMod.getApps()[0];
+      } else if (serviceAccount) {
+        cachedApp = appMod.initializeApp({
+          credential: appMod.cert(serviceAccount as any),
+          projectId: projectId || serviceAccount.project_id || undefined,
+        });
+      } else {
+        cachedApp = appMod.initializeApp({
+          credential: appMod.applicationDefault(),
+          projectId: projectId || undefined,
+        });
+      }
+
+      if (cachedApp) {
+        const databaseId = getConfiguredDatabaseId();
+        cachedDb =
+          databaseId && databaseId !== '(default)'
+            ? fsMod.getFirestore(cachedApp, databaseId)
+            : fsMod.getFirestore(cachedApp);
+        cachedAuth = authMod.getAuth(cachedApp);
+        cachedMessaging = msgMod.getMessaging(cachedApp);
+      }
+
+      initError = null;
+      return cachedApp;
+    } catch (err: any) {
+      initError = err?.message || 'Failed to initialize Firebase Admin SDK';
+      console.error('[FirebaseAdmin] Initialization error:', initError);
+      return null;
+    } finally {
+      initAttempted = true;
+      initPromise = null;
+    }
+  })();
+
+  return initPromise;
+}
+
+export function initializeFirebaseAdmin(): App | null {
+  if (!initAttempted && hasAdminSdkCredentialsConfigured()) {
+    void ensureFirebaseAdminReady();
+  }
+  return cachedApp;
 }
 
 export function markAdminSdkUnusable(reason: string): void {
   cachedDb = null;
+  cachedAuth = null;
+  cachedMessaging = null;
   cachedApp = null;
   initAttempted = true;
   initError = reason;
 }
 
 export function getAdminDb(): Firestore | null {
-  if (cachedDb) return cachedDb;
-  const app = initializeFirebaseAdmin();
-  if (!app) return null;
-  const databaseId = getConfiguredDatabaseId();
-  cachedDb = databaseId && databaseId !== '(default)' ? getFirestore(app, databaseId) : getFirestore(app);
+  if (!cachedDb && !initAttempted && hasAdminSdkCredentialsConfigured()) {
+    void ensureFirebaseAdminReady();
+  }
   return cachedDb;
 }
 
 export function getAdminAuth(): Auth | null {
-  if (cachedAuth) return cachedAuth;
-  const app = initializeFirebaseAdmin();
-  if (!app) return null;
-  cachedAuth = getAuth(app);
+  if (!cachedAuth && !initAttempted && hasAdminSdkCredentialsConfigured()) {
+    void ensureFirebaseAdminReady();
+  }
   return cachedAuth;
 }
 
 export function getAdminMessaging(): Messaging | null {
-  if (cachedMessaging) return cachedMessaging;
-  const app = initializeFirebaseAdmin();
-  if (!app) return null;
-  cachedMessaging = getMessaging(app);
+  if (!cachedMessaging && !initAttempted && hasAdminSdkCredentialsConfigured()) {
+    void ensureFirebaseAdminReady();
+  }
   return cachedMessaging;
 }
 
 export function isFirebaseAdminConfigured(): boolean {
-  return Boolean(getAdminDb());
+  return Boolean(cachedDb || hasAdminSdkCredentialsConfigured());
 }
 
 export function getFirebaseAdminInitError(): string | null {
-  initializeFirebaseAdmin();
+  if (!initAttempted) {
+    initializeFirebaseAdmin();
+  }
   return initError;
 }
