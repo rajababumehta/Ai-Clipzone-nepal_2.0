@@ -81,6 +81,29 @@ service cloud.firestore {
         subAdminLinkData().subAdminCode == code;
     }
 
+    function hasVerifiedEmailMatch(data) {
+      return isSignedIn() &&
+        !isAnonymous() &&
+        'email' in request.auth.token &&
+        request.auth.token.email != null &&
+        request.auth.token.email_verified == true &&
+        'claimedByEmail' in data &&
+        data.claimedByEmail is string &&
+        data.claimedByEmail.size() > 0 && (
+          data.claimedByEmail == request.auth.token.email.lower() ||
+          data.claimedByEmail == request.auth.token.email
+        );
+    }
+
+    function isActivationKeyOwner(data) {
+      return isSignedIn() &&
+        !isAnonymous() && (
+          ('claimedByUid' in data && data.claimedByUid == request.auth.uid) ||
+          ('originalOwnerUid' in data && data.originalOwnerUid == request.auth.uid) ||
+          hasVerifiedEmailMatch(data)
+        );
+    }
+
     function isValidActivationKey(data) {
       return data is map &&
         data.keys().size() <= 40 &&
@@ -88,8 +111,44 @@ service cloud.firestore {
         (!('status' in data) || data.status in ['unused', 'used', 'expired', 'deleted']) &&
         (!('duration' in data) || data.duration in ['1day', '1month', '1year']) &&
         (!('courseId' in data) || (data.courseId is string && data.courseId.size() <= 180)) &&
+        (!('courseTitle' in data) || (data.courseTitle is string && data.courseTitle.size() <= 240)) &&
         (!('studentName' in data) || (data.studentName is string && data.studentName.size() <= 120)) &&
-        (!('studentAvatar' in data) || (data.studentAvatar is string && data.studentAvatar.size() <= 300000));
+        (!('claimedByName' in data) || (data.claimedByName is string && data.claimedByName.size() <= 120)) &&
+        (!('claimedByUid' in data) || data.claimedByUid == null || (data.claimedByUid is string && data.claimedByUid.size() <= 180)) &&
+        (!('originalOwnerUid' in data) || data.originalOwnerUid == null || (data.originalOwnerUid is string && data.originalOwnerUid.size() <= 180)) &&
+        (!('claimedByEmail' in data) || data.claimedByEmail == null || (data.claimedByEmail is string && data.claimedByEmail.size() <= 180)) &&
+        (!('activeDeviceId' in data) || data.activeDeviceId == null || (data.activeDeviceId is string && data.activeDeviceId.size() <= 140)) &&
+        (!('isFreeEnrollment' in data) || data.isFreeEnrollment is bool) &&
+        (!('claimedAt' in data) || data.claimedAt is number) &&
+        (!('deviceClaimedAt' in data) || data.deviceClaimedAt is number) &&
+        (!('expiresAt' in data) || data.expiresAt is number) &&
+        (!('forceLogoutAt' in data) || data.forceLogoutAt == null || data.forceLogoutAt is number) &&
+        (!('studentAvatar' in data) || (data.studentAvatar is string && data.studentAvatar.size() <= 520000));
+    }
+
+    function activationKeyImmutablesUnchanged() {
+      return (!('code' in existing()) || incoming().code == existing().code) &&
+        (!('courseId' in existing()) || incoming().courseId == existing().courseId) &&
+        (!('courseTitle' in existing()) || incoming().courseTitle == existing().courseTitle) &&
+        (!('duration' in existing()) || incoming().duration == existing().duration) &&
+        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+        (!('createdByRole' in existing()) || incoming().createdByRole == existing().createdByRole) &&
+        (!('createdBySubAdminCode' in existing()) || incoming().createdBySubAdminCode == existing().createdBySubAdminCode) &&
+        (!('isFreeEnrollment' in existing()) || incoming().isFreeEnrollment == existing().isFreeEnrollment) &&
+        ('isFreeEnrollment' in existing() || !('isFreeEnrollment' in incoming()));
+    }
+
+    function activationKeyClaimEmailSafe() {
+      return !('claimedByEmail' in incoming()) ||
+        incoming().claimedByEmail == null ||
+        incoming().claimedByEmail == '' ||
+        ('claimedByEmail' in existing() && incoming().claimedByEmail == existing().claimedByEmail) ||
+        (
+          'email' in request.auth.token &&
+          request.auth.token.email != null &&
+          request.auth.token.email_verified == true &&
+          incoming().claimedByEmail == request.auth.token.email.lower()
+        );
     }
 
     function isValidCourse(data) {
@@ -278,29 +337,109 @@ service cloud.firestore {
       allow delete: if isMainAdmin() && isValidId(userId);
     }
 
-    // Premium activation/license keys (never publicly readable/listable; claim/release run via server APIs)
+    // Premium activation/license keys (never publicly readable/listable; Google students can claim/restore own keys)
     match /activation_keys/{code} {
       allow get: if isSignedIn() && isValidId(code) && (
         isMainAdmin() ||
         (resource != null && (
           ('courseId' in existing() && isSubAdminForCourse(existing().courseId)) ||
-          ('claimedByUid' in existing() && existing().claimedByUid == request.auth.uid) ||
-          ('originalOwnerUid' in existing() && existing().originalOwnerUid == request.auth.uid)
+          (!isAnonymous() && (
+            existing().status == 'unused' ||
+            !('activeDeviceId' in existing()) ||
+            existing().activeDeviceId == '' ||
+            isActivationKeyOwner(existing())
+          ))
         ))
       );
       allow list: if isSignedIn() && (
         isMainAdmin() ||
         ('courseId' in existing() && isSubAdminForCourse(existing().courseId)) ||
-        (!isAnonymous() && 'claimedByUid' in existing() && existing().claimedByUid == request.auth.uid)
+        (!isAnonymous() && isActivationKeyOwner(existing()))
       );
       allow create: if isValidId(code) && isValidActivationKey(incoming()) && (
         isMainAdmin() ||
-        ('courseId' in incoming() && isSubAdminForCourse(incoming().courseId))
+        ('courseId' in incoming() && isSubAdminForCourse(incoming().courseId)) ||
+        (
+          isSignedIn() &&
+          !isAnonymous() &&
+          code.matches('^FREE-[A-Z0-9]{4,24}$') &&
+          incoming().code == code &&
+          incoming().status == 'used' &&
+          incoming().isFreeEnrollment == true &&
+          incoming().claimedByUid == request.auth.uid &&
+          incoming().originalOwnerUid == request.auth.uid &&
+          'courseId' in incoming() &&
+          isValidCourseId(incoming().courseId) &&
+          exists(/databases/$(database)/documents/courses/$(incoming().courseId)) &&
+          get(/databases/$(database)/documents/courses/$(incoming().courseId)).data.isFree == true &&
+          get(/databases/$(database)/documents/courses/$(incoming().courseId)).data.isHidden != true
+        )
       );
       allow update: if isValidId(code) && isValidActivationKey(incoming()) && (
         isMainAdmin() ||
         ('courseId' in existing() && isSubAdminForCourse(existing().courseId) &&
-         incoming().courseId == existing().courseId)
+         incoming().courseId == existing().courseId) ||
+        (
+          isSignedIn() &&
+          !isAnonymous() &&
+          existing().status != 'deleted' &&
+          activationKeyImmutablesUnchanged() &&
+          activationKeyClaimEmailSafe() &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'status',
+            'claimedByUid',
+            'originalOwnerUid',
+            'claimedByEmail',
+            'studentName',
+            'claimedByName',
+            'claimedAt',
+            'activeDeviceId',
+            'deviceClaimedAt',
+            'expiresAt',
+            'forceLogoutAt',
+            'studentAvatar',
+            'studentAvatarUpdatedAt'
+          ]) && (
+            // 1. First-time claim of an unused key
+            (
+              existing().status == 'unused' &&
+              incoming().status == 'used' &&
+              incoming().claimedByUid == request.auth.uid &&
+              (
+                ('originalOwnerUid' in existing() && existing().originalOwnerUid is string && existing().originalOwnerUid.size() > 0 && incoming().originalOwnerUid == existing().originalOwnerUid) ||
+                ((!('originalOwnerUid' in existing()) || existing().originalOwnerUid == null || existing().originalOwnerUid == '') && incoming().originalOwnerUid == request.auth.uid)
+              )
+            ) ||
+            // 2. Owner syncing device/avatar, re-claiming on return, marking expired, or releasing device
+            (
+              isActivationKeyOwner(existing()) &&
+              (
+                ('originalOwnerUid' in existing() && existing().originalOwnerUid is string && existing().originalOwnerUid.size() > 0 && incoming().originalOwnerUid == existing().originalOwnerUid) ||
+                ((!('originalOwnerUid' in existing()) || existing().originalOwnerUid == null || existing().originalOwnerUid == '') && incoming().originalOwnerUid == request.auth.uid)
+              ) &&
+              (incoming().status == existing().status || (existing().status == 'used' && incoming().status == 'expired')) &&
+              (
+                incoming().claimedByUid == request.auth.uid ||
+                (incoming().activeDeviceId == '' && (incoming().claimedByUid == '' || incoming().claimedByUid == existing().claimedByUid))
+              ) &&
+              (!('expiresAt' in existing()) || existing().expiresAt == null || existing().expiresAt == 0 || incoming().expiresAt == existing().expiresAt) &&
+              (!('claimedAt' in existing()) || existing().claimedAt == null || existing().claimedAt == 0 || incoming().claimedAt == existing().claimedAt)
+            ) ||
+            // 3. Re-claiming a key whose device was explicitly released
+            (
+              existing().status == 'used' &&
+              (!('activeDeviceId' in existing()) || existing().activeDeviceId == null || existing().activeDeviceId == '') &&
+              incoming().status == 'used' &&
+              incoming().claimedByUid == request.auth.uid &&
+              (
+                ('originalOwnerUid' in existing() && existing().originalOwnerUid is string && existing().originalOwnerUid.size() > 0 && incoming().originalOwnerUid == existing().originalOwnerUid) ||
+                ((!('originalOwnerUid' in existing()) || existing().originalOwnerUid == null || existing().originalOwnerUid == '') && incoming().originalOwnerUid == request.auth.uid)
+              ) &&
+              (!('expiresAt' in existing()) || existing().expiresAt == null || existing().expiresAt == 0 || incoming().expiresAt == existing().expiresAt) &&
+              (!('claimedAt' in existing()) || existing().claimedAt == null || existing().claimedAt == 0 || incoming().claimedAt == existing().claimedAt)
+            )
+          )
+        )
       );
       allow delete: if isValidId(code) && (
         isMainAdmin() ||
@@ -378,8 +517,17 @@ service cloud.firestore {
 
     // Ask & Support conversations and messages
     match /support_conversations/{conversationId} {
-      allow get: if isSignedIn() && isValidId(conversationId) &&
-        (resource != null && canReadConversation(conversationId, existing()));
+      allow get: if isSignedIn() && isValidId(conversationId) && (
+        isMainAdmin() ||
+        (resource != null && canReadConversation(conversationId, existing())) ||
+        (resource == null && (
+          conversationId.matches('^substudent.*__' + request.auth.uid + '$') ||
+          (hasActiveSubAdminLink() && (
+            conversationId == ('subadmin_main__' + subAdminLinkData().subAdminCode) ||
+            conversationId.matches('^substudent__' + subAdminLinkData().subAdminCode + '__.*$')
+          ))
+        ))
+      );
       allow list: if isSignedIn() && canReadConversation(conversationId, existing());
       allow create: if isSignedIn() && isValidId(conversationId) &&
         isValidConversation(incoming()) && (

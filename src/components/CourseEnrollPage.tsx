@@ -11,11 +11,9 @@ import {
   User,
 } from 'lucide-react';
 import { collection, doc, setDoc } from 'firebase/firestore';
-import { signInAnonymously, signInWithCustomToken } from 'firebase/auth';
 import { auth, db } from '../firebase';
 import { Course, PaymentQrConfig } from '../types';
 import { compressImageFile, formatFileSize } from '../utils/chatMedia';
-import { ensureStudentAuthSession } from '../utils/authHelpers';
 
 interface CourseEnrollPageProps {
   course: Course;
@@ -227,21 +225,8 @@ export const CourseEnrollPage: React.FC<CourseEnrollPageProps> = ({
 
   const saveEnrollmentRequestInBackground = async (capturedScreenshotFile: File | null) => {
     try {
-      let uid = auth.currentUser?.uid;
-      if (!uid) {
-        const deviceId =
-          typeof localStorage !== 'undefined'
-            ? localStorage.getItem('clipzone_device_id') || 'enroll_guest'
-            : 'enroll_guest';
-        const authResult = await ensureStudentAuthSession({
-          auth,
-          signInAnonymouslyFn: signInAnonymously,
-          signInWithCustomTokenFn: signInWithCustomToken,
-          deviceId,
-        });
-        uid = authResult.user?.uid;
-      }
-      if (!uid) return;
+      const uid = auth.currentUser?.uid;
+      if (!uid || auth.currentUser?.isAnonymous) return;
 
       let compressedUrl = '';
       if (capturedScreenshotFile) {

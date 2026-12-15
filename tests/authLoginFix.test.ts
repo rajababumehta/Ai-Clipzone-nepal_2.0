@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   normalizeAdminSecretInput,
   extractAndCleanCode,
@@ -11,6 +13,7 @@ import {
   ENTER_COURSE_CODE_MESSAGE,
   resolveStudentGoogleAuthAction,
 } from '../src/utils/authHelpers.ts';
+import { parseActivationCodesHeader } from '../server/authAndEnrollment.ts';
 
 test('normalizeAdminSecretInput preserves full admin secrets without truncation', () => {
   assert.equal(normalizeAdminSecretInput('  clipzone-admin-2026  '), 'CLIPZONE-ADMIN-2026');
@@ -158,5 +161,32 @@ test('resolveStudentGoogleAuthAction blocks new user without a course code with 
     message: ENTER_COURSE_CODE_MESSAGE,
   });
   assert.equal(ENTER_COURSE_CODE_MESSAGE, 'Please enter your course code to continue.');
+});
+
+test('parseActivationCodesHeader parses CSV, JSON array strings, array headers, and body fields with deduplication', () => {
+  assert.deepEqual(
+    parseActivationCodesHeader({ headers: { 'x-activation-codes': 'clip-xhzuu3, CLIP-ABC123 ,clip-xhzuu3' } }),
+    ['CLIP-XHZUU3', 'CLIP-ABC123']
+  );
+  assert.deepEqual(
+    parseActivationCodesHeader({ headers: { 'x-activation-codes': '["clip-111", "CLIP-222"]' } }),
+    ['CLIP-111', 'CLIP-222']
+  );
+  assert.deepEqual(
+    parseActivationCodesHeader({
+      headers: { 'x-activation-codes': ['clip-a', 'clip-b,clip-c'] },
+      body: { activationCodes: ['clip-b', 'clip-d'], activationCode: 'clip-e' },
+    }),
+    ['CLIP-A', 'CLIP-B', 'CLIP-C', 'CLIP-D', 'CLIP-E']
+  );
+});
+
+test('Client auth flow contains zero signInAnonymously calls and sends CSV x-activation-codes', () => {
+  const appSource = fs.readFileSync(path.join(process.cwd(), 'src', 'App.tsx'), 'utf-8');
+  const enrollSource = fs.readFileSync(path.join(process.cwd(), 'src', 'components', 'CourseEnrollPage.tsx'), 'utf-8');
+  assert.equal(appSource.includes('signInAnonymously'), false);
+  assert.equal(enrollSource.includes('signInAnonymously'), false);
+  assert.match(appSource, /headers\['x-activation-codes'\]\s*=\s*activeCodes\.join\(', '\)|headers\['x-activation-codes'\]\s*=\s*activeCodes\.join\(','\)/);
+  assert.doesNotMatch(appSource, /headers\['x-activation-codes'\]\s*=\s*JSON\.stringify/);
 });
 

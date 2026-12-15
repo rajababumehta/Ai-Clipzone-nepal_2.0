@@ -87,6 +87,7 @@ interface AskChatModalProps {
   onOpenActivationModal?: () => void;
   studentAvatar?: string;
   embedded?: boolean;
+  canUseDirectFirestore?: boolean;
   onChatOpenChange?: (isOpenChat: boolean) => void;
 }
 
@@ -134,6 +135,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
   onOpenActivationModal,
   studentAvatar = '',
   embedded = false,
+  canUseDirectFirestore = true,
   onChatOpenChange
 }) => {
   const isMainAdminMode = Boolean(isAdmin && adminRole === 'main_admin');
@@ -437,13 +439,13 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
 
   // Fetch conversation summaries once on modal open (single bounded getDocs instead of N separate listeners)
   useEffect(() => {
-    if (!isOpen || isAdmin || studentSubAdminTargets.length === 0) {
+    if (!isOpen || isAdmin || !canUseDirectFirestore || studentSubAdminTargets.length === 0) {
       setStudentConvMetaMap({});
       setLegacyConvIdMap({});
       return;
     }
     const uid = effectiveUserId || currentUserId;
-    if (!uid || isFirestoreQuotaCooldownActive()) return;
+    if (!uid || uid.startsWith('local_') || isFirestoreQuotaCooldownActive()) return;
 
     let cancelled = false;
     getDocs(query(collection(db, 'support_conversations'), where('userId', '==', uid), limit(15)))
@@ -490,7 +492,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [isOpen, isAdmin, studentSubAdminTargets, effectiveUserId, currentUserId]);
+  }, [isOpen, isAdmin, canUseDirectFirestore, studentSubAdminTargets, effectiveUserId, currentUserId]);
 
   const activeStudentTarget = useMemo(() => {
     if (!selectedStudentSubCode || studentSubAdminTargets.length === 0) return null;
@@ -555,7 +557,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
   // Sync student avatar at most once per conversation/avatar mismatch
   useEffect(() => {
     const effectivePhoto = studentAvatar || localStorage.getItem('clipzone_student_avatar') || '';
-    if (!isOpen || isAdmin || !studentConvId || !effectivePhoto || effectivePhoto.length > 200000 || studentMessages.length === 0) {
+    if (!isOpen || isAdmin || !canUseDirectFirestore || !studentConvId || !effectivePhoto || effectivePhoto.length > 200000 || studentMessages.length === 0) {
       return;
     }
     if (
@@ -570,11 +572,11 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
       userAvatar: effectivePhoto,
       updatedAt: Date.now()
     }).catch(() => {});
-  }, [isOpen, isAdmin, studentConvId, studentAvatar, studentMessages.length]);
+  }, [isOpen, isAdmin, canUseDirectFirestore, studentConvId, studentAvatar, studentMessages.length]);
 
   // Listen to student conversation doc for remote cleared timestamp
   useEffect(() => {
-    if (!isOpen || isAdmin || !studentConvId || isFirestoreQuotaCooldownActive()) return;
+    if (!isOpen || isAdmin || !canUseDirectFirestore || !studentConvId || isFirestoreQuotaCooldownActive()) return;
     const convRef = doc(db, 'support_conversations', studentConvId);
     const unsub = onSnapshot(
       convRef,
@@ -592,7 +594,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
       }
     );
     return () => unsub();
-  }, [isOpen, isAdmin, studentConvId]);
+  }, [isOpen, isAdmin, canUseDirectFirestore, studentConvId]);
 
   useEffect(() => {
     setStudentMsgLimit(30);
@@ -619,7 +621,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
   // 1. STUDENT MODE: Listener strictly for student's assigned Sub-Admin thread
   // ==========================================================================
   useEffect(() => {
-    if (!isOpen || isAdmin || !studentConvId) {
+    if (!isOpen || isAdmin || !canUseDirectFirestore || !studentConvId) {
       if (!isAdmin) setStudentMessages([]);
       return;
     }
@@ -691,7 +693,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
     );
 
     return () => unsubscribe();
-  }, [isOpen, isAdmin, studentConvId, studentMsgLimit]);
+  }, [isOpen, isAdmin, canUseDirectFirestore, studentConvId, studentMsgLimit]);
 
   // Filter messages based on WhatsApp-style local cleared timestamp
   const displayedStudentMessages = studentMessages.filter(
@@ -719,7 +721,13 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
   }, [selectedAdminConvId]);
 
   useEffect(() => {
-    if (!isOpen || !isAdmin) return;
+    if (!isOpen || !isAdmin || !canUseDirectFirestore) {
+      if (isAdmin) {
+        setAdminConversations([]);
+        setIsLoadingAdminConvs(false);
+      }
+      return;
+    }
     if (isFirestoreQuotaCooldownActive()) {
       setIsLoadingAdminConvs(false);
       return;
@@ -1114,14 +1122,15 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
     courses,
     allActivationKeys,
     brandName,
-    officialLogoUrl
+    officialLogoUrl,
+    canUseDirectFirestore
   ]);
 
   // ==========================================================================
   // 3. ADMIN / SUB-ADMIN MODE: Listener for messages in selected conversation
   // ==========================================================================
   useEffect(() => {
-    if (!isOpen || !isAdmin || !selectedAdminConvId) {
+    if (!isOpen || !isAdmin || !canUseDirectFirestore || !selectedAdminConvId) {
       setAdminMessages([]);
       setHasMoreAdminMsgs(false);
       return;
@@ -1201,7 +1210,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
     );
 
     return () => unsubscribe();
-  }, [isOpen, isAdmin, isSubAdminMode, selectedAdminConvId, adminMsgLimit]);
+  }, [isOpen, isAdmin, isSubAdminMode, canUseDirectFirestore, selectedAdminConvId, adminMsgLimit]);
 
   // Filter admin messages based on WhatsApp-style local cleared timestamp
   const displayedAdminMessages = adminMessages.filter(

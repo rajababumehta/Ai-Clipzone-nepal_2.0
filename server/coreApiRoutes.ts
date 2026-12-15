@@ -1083,6 +1083,14 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
       if (!caller) {
         return res.status(401).json({ error: 'Authentication required to activate a course key.' });
       }
+      const adminDb = getAdminDb();
+      if (!adminDb && caller.isAnonymous) {
+        return res.status(403).json({
+          error: 'Please sign in with Google to activate and link your course code.',
+          code: 'GOOGLE_SIGNIN_REQUIRED',
+        });
+      }
+
       const cleanCode = normalizeAdminSecret(req.body?.code);
       const deviceId = String(req.body?.deviceId || req.headers['x-device-id'] || '').trim().slice(0, 128);
       const cleanStudentName = String(req.body?.studentName || caller.name || '').trim().slice(0, 80);
@@ -1093,14 +1101,22 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
         return res.status(400).json({ error: 'Device identifier is required.' });
       }
 
-      const db = (getAdminDb() || getServerFirestoreForReq(req)) as any;
+      const db = (adminDb || getServerFirestoreForReq(req)) as any;
       const keyRef = db.collection('activation_keys').doc(cleanCode);
       let keySnap;
       try {
         keySnap = await keyRef.get();
-      } catch {
+      } catch (readErr: any) {
+        const msg = String(readErr?.message || '');
+        console.warn('[activation-keys/claim] get failed:', msg);
+        if (/PERMISSION_DENIED|insufficient permissions/i.test(msg)) {
+          return res.status(409).json({
+            error: 'This activation code is already linked to another Gmail account or device.',
+            code: 'KEY_OWNED_BY_OTHER',
+          });
+        }
         return res.status(503).json({
-          error: 'Activation server cannot access database right now. Configure Firebase Admin credentials.',
+          error: 'Activation server cannot access database right now. Please try again.',
           code: 'SERVER_CONFIG_REQUIRED',
         });
       }
@@ -1146,13 +1162,20 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
         }
       }
 
+      const resolvedName = String(
+        keyData.studentName || cleanStudentName || caller.name || 'Enrolled Student'
+      ).trim().slice(0, 120) || 'Enrolled Student';
+      const resolvedClaimedName = String(
+        keyData.claimedByName || cleanStudentName || caller.name || 'Enrolled Student'
+      ).trim().slice(0, 120) || 'Enrolled Student';
+
       const updatePayload: Record<string, any> = {
         status: 'used',
         claimedByUid: caller.uid,
         originalOwnerUid: keyData.originalOwnerUid || caller.uid,
         claimedByEmail: callerEmailLower || keyClaimedEmailLower || null,
-        studentName: keyData.studentName || cleanStudentName || caller.name || 'Enrolled Student',
-        claimedByName: keyData.claimedByName || cleanStudentName || caller.name || 'Enrolled Student',
+        studentName: resolvedName,
+        claimedByName: resolvedClaimedName,
         claimedAt: keyData.claimedAt || now,
         activeDeviceId: deviceId,
         deviceClaimedAt: now,
@@ -1162,9 +1185,17 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
 
       try {
         await keyRef.set(updatePayload, { merge: true });
-      } catch {
+      } catch (writeErr: any) {
+        const msg = String(writeErr?.message || '');
+        console.warn('[activation-keys/claim] set failed:', msg);
+        if (/PERMISSION_DENIED|insufficient permissions/i.test(msg)) {
+          return res.status(409).json({
+            error: 'This activation code is already linked to another Gmail account.',
+            code: 'KEY_OWNED_BY_OTHER',
+          });
+        }
         return res.status(503).json({
-          error: 'Activation write denied without server Firebase Admin SDK credentials.',
+          error: 'Unable to save activation key right now. Please try again.',
           code: 'SERVER_CONFIG_REQUIRED',
         });
       }
@@ -1213,9 +1244,12 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
         const snap = await keyRef.get().catch(() => null);
         if (!snap?.exists) continue;
         const data = snap.data() as Record<string, any>;
+        const callerEmailLower = caller.email ? caller.email.toLowerCase().trim() : '';
+        const keyEmailLower = data.claimedByEmail ? String(data.claimedByEmail).toLowerCase().trim() : '';
         const canRelease =
           data.claimedByUid === caller.uid ||
           data.originalOwnerUid === caller.uid ||
+          Boolean(caller.emailVerified && callerEmailLower && keyEmailLower && callerEmailLower === keyEmailLower) ||
           (Boolean(deviceId) && data.activeDeviceId === deviceId);
         if (!canRelease) continue;
 
@@ -1298,13 +1332,9 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
 
       const snapshots = await Promise.all([
         db.collection('activation_keys').where('claimedByUid', '==', caller.uid).limit(50).get().catch(() => null),
-        ...(adminDb
-          ? [
-              adminDb.collection('activation_keys').where('originalOwnerUid', '==', caller.uid).limit(50).get().catch(() => null),
-              ...(caller.emailVerified && callerEmailLower
-                ? [adminDb.collection('activation_keys').where('claimedByEmail', '==', callerEmailLower).limit(50).get().catch(() => null)]
-                : []),
-            ]
+        db.collection('activation_keys').where('originalOwnerUid', '==', caller.uid).limit(50).get().catch(() => null),
+        ...(caller.emailVerified && callerEmailLower
+          ? [db.collection('activation_keys').where('claimedByEmail', '==', callerEmailLower).limit(50).get().catch(() => null)]
           : []),
       ]);
 
@@ -1361,12 +1391,19 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
       if (!caller) {
         return res.status(401).json({ error: 'Authentication required.' });
       }
+      const adminDb = getAdminDb();
+      if (!adminDb && caller.isAnonymous) {
+        return res.status(403).json({
+          error: 'Please sign in with Google to enroll in this free course.',
+          code: 'GOOGLE_SIGNIN_REQUIRED',
+        });
+      }
       const courseId = String(req.body?.courseId || '').trim();
       const deviceId = String(req.body?.deviceId || req.headers['x-device-id'] || '').trim().slice(0, 128);
-      const cleanStudentName = String(req.body?.studentName || caller.name || 'Student').trim().slice(0, 80);
+      const cleanStudentName = String(req.body?.studentName || caller.name || 'Student').trim().slice(0, 80) || 'Student';
       if (!courseId) return res.status(400).json({ error: 'Course ID is required.' });
 
-      const db = (getAdminDb() || getServerFirestoreForReq(req)) as any;
+      const db = (adminDb || getServerFirestoreForReq(req)) as any;
       const courseSnap = await db.collection('courses').doc(courseId).get().catch(() => null);
       const localSnap = readLocalCatalogSnapshot();
       const localCourse = Array.isArray(localSnap?.courses)
@@ -1381,16 +1418,16 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
       const existingFree = await db
         .collection('activation_keys')
         .where('claimedByUid', '==', caller.uid)
-        .where('courseId', '==', courseId)
-        .limit(5)
+        .limit(50)
         .get()
         .catch(() => null);
 
       const now = Date.now();
       let reusableKey: Record<string, any> | null = null;
       existingFree?.forEach?.((docSnap: any) => {
+        if (reusableKey) return;
         const d = docSnap.data();
-        if (d?.status === 'used' && !isActivationKeyExpiredServer(d, now)) {
+        if (d?.courseId === courseId && d?.status === 'used' && !isActivationKeyExpiredServer(d, now)) {
           reusableKey = { id: docSnap.id, code: docSnap.id, ...d };
         }
       });
@@ -1406,12 +1443,12 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
       const freeKeyDoc = {
         code: freeCode,
         courseId,
-        courseTitle: String(courseData.title || courseId),
+        courseTitle: String(courseData.title || courseId).slice(0, 220),
         studentName: cleanStudentName,
         claimedByName: cleanStudentName,
         claimedByUid: caller.uid,
         originalOwnerUid: caller.uid,
-        claimedByEmail: caller.email || null,
+        claimedByEmail: caller.email ? caller.email.toLowerCase().trim() : null,
         isFreeEnrollment: true,
         duration: '1year',
         status: 'used',
@@ -1424,9 +1461,10 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
 
       try {
         await db.collection('activation_keys').doc(freeCode).set(freeKeyDoc);
-      } catch {
+      } catch (writeErr: any) {
+        console.warn('[courses/free-enroll] set failed:', writeErr?.message || writeErr);
         return res.status(503).json({
-          error: 'Free enrollment write denied without server Firebase Admin SDK credentials.',
+          error: 'Unable to complete free enrollment right now. Please try again.',
           code: 'SERVER_CONFIG_REQUIRED',
         });
       }

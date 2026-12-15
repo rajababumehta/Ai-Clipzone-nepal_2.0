@@ -80,7 +80,6 @@ import {
   signOut,
   updateProfile,
   User as FirebaseUser,
-  signInAnonymously,
   signInWithCustomToken,
   GoogleAuthProvider,
   signInWithPopup,
@@ -88,15 +87,15 @@ import {
 import {
   normalizeAdminSecretInput,
   extractAndCleanCode,
-  formatAuthInitFailureMessage,
   formatGoogleSignInErrorMessage,
-  ensureStudentAuthSession,
   ENTER_COURSE_CODE_MESSAGE,
   resolveStudentGoogleAuthAction,
 } from './utils/authHelpers';
 import {
   db,
   auth,
+  OperationType,
+  reportFirestoreNonFatal,
   clearCachedRestBootstrap,
   consumeEarlyCoreBootstrap,
   consumeEarlySecondaryBootstrap,
@@ -222,52 +221,7 @@ const courseGridCardVariants: Variants = {
   },
 };
 
-enum OperationType {
-  CREATE = 'create',
-  UPDATE = 'update',
-  DELETE = 'delete',
-  LIST = 'list',
-  GET = 'get',
-  WRITE = 'write',
-}
-
-interface FirestoreErrorInfo {
-  error: string;
-  operationType: OperationType;
-  path: string | null;
-  authInfo: {
-    userId?: string | null;
-    email?: string | null;
-    emailVerified?: boolean | null;
-    isAnonymous?: boolean | null;
-    tenantId?: string | null;
-    providerInfo?: {
-      providerId?: string | null;
-      email?: string | null;
-    }[];
-  };
-}
-
-function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null) {
-  const errInfo: FirestoreErrorInfo = {
-    error: error instanceof Error ? error.message : String(error),
-    authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
-      emailVerified: auth.currentUser?.emailVerified,
-      isAnonymous: auth.currentUser?.isAnonymous,
-      tenantId: auth.currentUser?.tenantId,
-      providerInfo: auth.currentUser?.providerData?.map(provider => ({
-        providerId: provider.providerId,
-        email: provider.email,
-      })) || []
-    },
-    operationType,
-    path
-  };
-  console.error('Firestore Error Details:', JSON.stringify(errInfo, null, 2));
-  throw new Error(JSON.stringify(errInfo));
-}
+// Firestore error helpers imported from ./firebase
 
 interface SsrBootstrapPayload {
   courses?: Course[];
@@ -595,7 +549,6 @@ export default function App() {
   const [showAdminLoginModal, setShowAdminLoginModal] = useState(false);
   const [adminCodeInput, setAdminCodeInput] = useState('');
   const [isVerifyingAdminLogin, setIsVerifyingAdminLogin] = useState(false);
-  const [needsStudentGoogleSignIn, setNeedsStudentGoogleSignIn] = useState(false);
   const [isStudentGoogleSigningIn, setIsStudentGoogleSigningIn] = useState(false);
   const studentGoogleLoginInProgressRef = useRef(false);
   const [isAdminActivated, setIsAdminActivated] = useState(() => {
@@ -625,6 +578,7 @@ export default function App() {
     } catch {}
     return null;
   });
+  const [isSubAdminFirebaseVerified, setIsSubAdminFirebaseVerified] = useState<boolean>(false);
   const [subAdminList, setSubAdminList] = useState<SubAdminAccount[]>(() => {
     try {
       const saved = localStorage.getItem('clipzone_sub_admins_cache');
@@ -905,21 +859,16 @@ export default function App() {
       return updated;
     });
 
-    // 2. Sync to existing assigned Course Sub-Admin support_conversations in Firestore
-    if (cleanAvatar.length > 200000) return;
-
-    const keyClaimedUids = userActivationKeys
-      .map((k: any) => k?.claimedByUid)
-      .filter((uid: any) => typeof uid === 'string' && uid.length > 0);
-    const primaryUid =
-      localStorage.getItem('clipzone_student_uid') ||
-      keyClaimedUids[0] ||
-      currentUser?.uid ||
-      deviceId;
-
-    const candidateUids = Array.from(
-      new Set([primaryUid, ...keyClaimedUids, currentUser?.uid, deviceId].filter(Boolean))
-    ) as string[];
+    // 2. Sync to existing assigned Course Sub-Admin support_conversations in Firestore (only when signed in with verified Firebase account)
+    const verifiedFbUid = auth.currentUser?.uid || '';
+    if (
+      cleanAvatar.length > 200000 ||
+      !verifiedFbUid ||
+      verifiedFbUid.startsWith('local_') ||
+      auth.currentUser?.isAnonymous
+    ) {
+      return;
+    }
 
     const normText = (v?: string) => (v || '').replace(/\s+/g, ' ').trim().toLowerCase();
     const expandAliases = (cid: string): string[] => {
@@ -979,22 +928,34 @@ export default function App() {
 
     targetSubs.forEach((sub) => {
       const profileId = sub.publicProfileId || sub.id;
-      candidateUids.forEach((uid) => {
-        if (sub.code) {
-          updateDoc(doc(db, 'support_conversations', `substudent__${sub.code}__${uid}`), {
-            userName: realName,
-            userAvatar: cleanAvatar,
-            updatedAt: Date.now()
-          }).catch(() => {});
-        }
-        if (profileId) {
-          updateDoc(doc(db, 'support_conversations', `substudent_p__${profileId}__${uid}`), {
-            userName: realName,
-            userAvatar: cleanAvatar,
-            updatedAt: Date.now()
-          }).catch(() => {});
-        }
-      });
+      if (sub.code) {
+        const convRef = doc(db, 'support_conversations', `substudent__${sub.code}__${verifiedFbUid}`);
+        void getDoc(convRef)
+          .then((snap) => {
+            if (snap.exists()) {
+              return updateDoc(convRef, {
+                userName: realName,
+                userAvatar: cleanAvatar,
+                updatedAt: Date.now()
+              });
+            }
+          })
+          .catch(() => {});
+      }
+      if (profileId) {
+        const convRef = doc(db, 'support_conversations', `substudent_p__${profileId}__${verifiedFbUid}`);
+        void getDoc(convRef)
+          .then((snap) => {
+            if (snap.exists()) {
+              return updateDoc(convRef, {
+                userName: realName,
+                userAvatar: cleanAvatar,
+                updatedAt: Date.now()
+              });
+            }
+          })
+          .catch(() => {});
+      }
     });
   };
 
@@ -1275,7 +1236,7 @@ export default function App() {
           try {
             const activeCodes = JSON.parse(localStorage.getItem('clipzone_active_codes') || '[]');
             if (Array.isArray(activeCodes) && activeCodes.length > 0) {
-              headers['x-activation-codes'] = JSON.stringify(activeCodes);
+              headers['x-activation-codes'] = activeCodes.join(',');
             }
           } catch {}
           const studentUid =
@@ -2138,7 +2099,7 @@ export default function App() {
     setShowAdminDashboard(false);
     showToast('Logged out of Admin mode', 'info');
 
-    if (currentSessionId && !isFirestoreQuotaCooldownActive()) {
+    if (currentSessionId && hasVerifiedFirebaseAdminSession() && !isFirestoreQuotaCooldownActive()) {
       try {
         const snap = await getDoc(doc(db, 'system', 'admin_session'));
         if (snap.exists() && snap.data()?.activeSessionId === currentSessionId) {
@@ -2163,7 +2124,7 @@ export default function App() {
     }
   };
 
-  // Realtime enforcement: Single-device Admin Login (only watch when authenticated to Firestore admins)
+  // Realtime enforcement: Single-device Admin Login (only watch when authenticated as verified Main Admin in Firebase)
   useEffect(() => {
     const localSessionId = localStorage.getItem('clipzone_admin_session_id');
     const legacyAdmin = localStorage.getItem('clipzone_admin_activated');
@@ -2174,7 +2135,7 @@ export default function App() {
       return;
     }
     if (!localSessionId && !isAdminActivated) return;
-    if (isFirestoreQuotaCooldownActive()) return;
+    if (!hasVerifiedFirebaseAdminSession() || isFirestoreQuotaCooldownActive()) return;
 
     const unsubAdminSession = onSnapshot(doc(db, 'system', 'admin_session'), (snap) => {
       if ((snap as any)?.metadata?.fromCache && (typeof navigator === 'undefined' || navigator.onLine)) return;
@@ -2197,7 +2158,7 @@ export default function App() {
     });
 
     return () => unsubAdminSession();
-  }, [isAdminActivated, showToast]);
+  }, [isAdminActivated, currentUser?.uid, currentUser?.email, showToast]);
 
   const getOrCreateLocalUser = (displayName: string) => {
     // 1. Check if an existing activated key matches this student to guarantee persistent canonical UID
@@ -2244,8 +2205,15 @@ export default function App() {
 
   // Check active device sessions to enforce single device login and admin revocation
   const checkActiveDeviceSessions = async () => {
-    // If device is offline, skip remote check and keep all active sessions and courses intact!
+    // If device is offline or not signed in with a non-anonymous Firebase account, skip remote check
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      return;
+    }
+    if (
+      !auth.currentUser ||
+      auth.currentUser.isAnonymous ||
+      String(auth.currentUser.uid || '').startsWith('local_')
+    ) {
       return;
     }
     if (isFirestoreQuotaCooldownActive()) {
@@ -2334,7 +2302,6 @@ export default function App() {
                       }).catch(() => {});
                     }).catch(() => {});
                   }
-                  updateDoc(doc(db, 'activation_keys', code), { activeDeviceId: deviceId }).catch(() => {});
                 }
               } else {
                 // Keep active!
@@ -2352,7 +2319,6 @@ export default function App() {
                       }).catch(() => {});
                     }).catch(() => {});
                   }
-                  updateDoc(doc(db, 'activation_keys', code), { activeDeviceId: deviceId }).catch(() => {});
                 }
               }
             } else {
@@ -2453,16 +2419,14 @@ export default function App() {
             }
           }
           setCurrentUser(user);
-          setNeedsStudentGoogleSignIn(false);
           finishAuthInit();
         } else {
           lastFetchedAuthUidRef.current = null;
           try {
             const localName = localStorage.getItem('clipzone_student_name');
-            let virtualUser: any = null;
             if (localName && localName !== 'Admin (ClipZone)' && localName !== 'Admin (HamroLms)') {
-              virtualUser = getOrCreateLocalUser(localName);
-              setCurrentUser(virtualUser);
+              const virtualUser = getOrCreateLocalUser(localName);
+              setCurrentUser(virtualUser as FirebaseUser);
             }
             const localActivated = JSON.parse(localStorage.getItem('clipzone_local_activated_courses') || '[]');
             if (Array.isArray(localActivated) && localActivated.length > 0) {
@@ -2471,16 +2435,6 @@ export default function App() {
             const localKeys = JSON.parse(localStorage.getItem('clipzone_activated_keys_info') || '[]');
             if (Array.isArray(localKeys) && localKeys.length > 0) {
               setUserActivationKeys(localKeys);
-            }
-            const activeCodes = JSON.parse(localStorage.getItem('clipzone_active_codes') || '[]');
-            if (Array.isArray(activeCodes) && activeCodes.length > 0) {
-              await fetchUserActiveKeys(
-                (virtualUser || {
-                  uid: localStorage.getItem('clipzone_student_uid') || '',
-                  isAnonymous: true,
-                }) as FirebaseUser
-              );
-              lastDeviceCheckAtRef.current = Date.now();
             }
           } catch (e) {}
           finishAuthInit();
@@ -2543,8 +2497,15 @@ export default function App() {
 
   // Real-time snapshot listener on student's active keys for instant admin logout / delete response
   useEffect(() => {
-    // If offline or Firestore quota cooldown active, do NOT attach remote snapshot listeners
+    // If offline, unauthenticated/anonymous, or Firestore quota cooldown active, do NOT attach remote snapshot listeners
     if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+    if (
+      !auth.currentUser ||
+      auth.currentUser.isAnonymous ||
+      String(auth.currentUser.uid || '').startsWith('local_')
+    ) {
+      return;
+    }
     if (isFirestoreQuotaCooldownActive()) return;
 
     const activeCodesStr = localStorage.getItem('clipzone_active_codes');
@@ -2675,7 +2636,7 @@ export default function App() {
     return () => {
       unsubs.forEach(u => u());
     };
-  }, [activeCourseIds]);
+  }, [activeCourseIds, currentUser?.uid]);
 
   // Periodic check for course expirations every 10s and on tab focus
   useEffect(() => {
@@ -2913,8 +2874,21 @@ export default function App() {
         }
       };
 
-      // 1. Verify every code stored locally on this device directly from Firestore server
+      // 1. Verify every code stored locally on this device directly from Firestore server when Firebase Google session is active
+      const canDirectReadKeys = Boolean(
+        auth.currentUser &&
+          !auth.currentUser.isAnonymous &&
+          !String(auth.currentUser.uid || '').startsWith('local_')
+      );
       for (const code of activeCodes) {
+        if (!canDirectReadKeys) {
+          const localMatch = localKeysInfo.find((k: any) => (k.code || k.id) === code);
+          if (localMatch) {
+            verifiedKeys.push(localMatch);
+            if (localMatch.courseId) verifiedCourseIds.add(localMatch.courseId);
+          }
+          continue;
+        }
         try {
           const keyRef = doc(db, 'activation_keys', code);
           let keySnap;
@@ -3092,8 +3066,32 @@ export default function App() {
 
   const canDirectCourseClientWrite = (): boolean => {
     if (isMainAdmin) return hasVerifiedFirebaseAdminSession();
-    return Boolean(isSubAdmin && auth.currentUser);
+    return Boolean(isSubAdmin && isSubAdminFirebaseVerified);
   };
+
+  useEffect(() => {
+    let cancelled = false;
+    const fbUser = auth.currentUser;
+    const subCode = subAdminSession?.status === 'active' ? subAdminSession.code : '';
+    if (!subCode || !fbUser?.uid || String(fbUser.uid).startsWith('local_') || isFirestoreQuotaCooldownActive()) {
+      setIsSubAdminFirebaseVerified(false);
+      return;
+    }
+    getDoc(doc(db, 'sub_admin_uid_links', fbUser.uid))
+      .then((snap) => {
+        if (cancelled) return;
+        const data = snap.exists() ? snap.data() : null;
+        setIsSubAdminFirebaseVerified(
+          Boolean(data && data.status === 'active' && data.subAdminCode === subCode)
+        );
+      })
+      .catch(() => {
+        if (!cancelled) setIsSubAdminFirebaseVerified(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [subAdminSession?.code, subAdminSession?.status, currentUser?.uid]);
 
   // Fetch paginated keys for Admin (50/page) or Sub-Admin (scoped to assigned courseIds) with count stats
   const fetchAdminKeys = async (override?: { statusFilter?: 'all' | 'unused' | 'used' | 'expired'; courseId?: string }) => {
@@ -3133,7 +3131,9 @@ export default function App() {
 
     try {
       let loadedFromServer = false;
-      const canUseDirectFirestore = Boolean(auth.currentUser && !auth.currentUser.isAnonymous);
+      const canUseDirectFirestore = mainAdminActive
+        ? hasVerifiedFirebaseAdminSession()
+        : Boolean(subCourseIds.length > 0 && isSubAdminFirebaseVerified);
       if (canUseDirectFirestore) {
         try {
           const [pageRes, statsRes] = await Promise.all([
@@ -3224,7 +3224,9 @@ export default function App() {
 
     setIsLoadingMoreKeys(true);
     try {
-      const canUseDirectFirestore = Boolean(auth.currentUser && !auth.currentUser.isAnonymous && keysCursor);
+      const canUseDirectFirestore = mainAdminActive
+        ? hasVerifiedFirebaseAdminSession() && Boolean(keysCursor)
+        : Boolean(subCourseIds.length > 0 && isSubAdminFirebaseVerified && keysCursor);
       if (canUseDirectFirestore && keysCursor) {
         const pageRes = await fetchActivationKeysPage({
           pageSize: 50,
@@ -3295,7 +3297,10 @@ export default function App() {
     setIsAdminLoadingKeys(true);
     try {
       let found: any = null;
-      if (auth.currentUser && !auth.currentUser.isAnonymous) {
+      const canUseDirectFirestore = mainAdminActive
+        ? hasVerifiedFirebaseAdminSession()
+        : Boolean(subCourseIds.length > 0 && isSubAdminFirebaseVerified);
+      if (canUseDirectFirestore) {
         found = await findActivationKeyByCode(cleanCode).catch((err) => {
           if (isFirestoreQuotaError(err)) markFirestoreQuotaExceeded();
           return null;
@@ -3384,7 +3389,7 @@ export default function App() {
       return;
     }
 
-    const canListenDirect = Boolean(auth.currentUser && !auth.currentUser.isAnonymous);
+    const canListenDirect = hasVerifiedFirebaseAdminSession();
 
     const backfillPublicProfilesFromSubAdmins = async (list: SubAdminAccount[]) => {
       if (!list || list.length === 0 || isFirestoreQuotaCooldownActive()) return;
@@ -3495,7 +3500,7 @@ export default function App() {
           setIsSubAdminsResolved(true);
         })();
       }
-    } else if (subAdminSession?.code) {
+    } else if (subAdminSession?.code && isSubAdminFirebaseVerified) {
       const myDeviceId = getOrCreateDeviceId();
       unsubSubAdmins = onSnapshot(doc(db, 'sub_admins', subAdminSession.code), (docSnap) => {
         if ((docSnap as any)?.metadata?.fromCache && (typeof navigator === 'undefined' || navigator.onLine)) return;
@@ -3541,7 +3546,7 @@ export default function App() {
     return () => {
       if (unsubSubAdmins) unsubSubAdmins();
     };
-  }, [isAdminActivated, currentUser?.email, currentUser?.uid, subAdminSession?.code, subAdminSession?.courseId, subAdminSession?.courseIds?.join(','), syncSubAdminStateAndCaches]);
+  }, [isAdminActivated, currentUser?.email, currentUser?.uid, isSubAdminFirebaseVerified, subAdminSession?.code, subAdminSession?.courseId, subAdminSession?.courseIds?.join(','), syncSubAdminStateAndCaches]);
 
   // One-time cached public Sub-Admin profiles fallback (zero persistent onSnapshot listener)
   useEffect(() => {
@@ -3603,52 +3608,6 @@ export default function App() {
     };
   }, [isAdminActivated, currentUser?.email, isSubAdminsResolved, subAdminList]);
 
-  // STUDENT PORTAL HANDLERS (PASSWORD-FREE ANONYMOUS SIGN-IN)
-  const handleStudentAnonymousLogin = async (e: FormEvent) => {
-    e.preventDefault();
-    setAuthError('');
-    setIsAuthSubmitting(true);
-    const cleanName = authName.trim();
-    if (!cleanName) {
-      setAuthError('Full Name is required.');
-      setIsAuthSubmitting(false);
-      return;
-    }
-
-    try {
-      let activeUser: any = null;
-      try {
-        const userCredential = await signInAnonymously(auth);
-        activeUser = userCredential.user;
-        if (activeUser) {
-          await updateProfile(activeUser, {
-            displayName: cleanName
-          });
-        }
-      } catch (authErr) {
-        console.warn('Firebase Anonymous sign-in failed or disabled, falling back to local guest user:', authErr);
-        activeUser = getOrCreateLocalUser(cleanName);
-      }
-
-      localStorage.setItem('clipzone_student_name', cleanName);
-      showToast(`Welcome ${cleanName}! Student Profile set up successfully! 🚀`, 'success');
-      setCurrentUser(activeUser);
-      
-      if (activeUser && activeUser.uid && !activeUser.uid.startsWith('local_')) {
-        await fetchUserActiveKeys(activeUser);
-      } else {
-        const localActivated = JSON.parse(localStorage.getItem('clipzone_local_activated_courses') || '[]');
-        setActiveCourseIds(localActivated);
-      }
-    } catch (err: any) {
-      console.error('Anonymous sign-in error:', err);
-      setAuthError('Failed to create student session. Please try again.');
-      showToast('Profile setup failed.', 'error');
-    } finally {
-      setIsAuthSubmitting(false);
-    }
-  };
-
   const handleStudentLogout = async () => {
     const activeCodesStr = localStorage.getItem('clipzone_active_codes');
     const activatedKeysInfoStr = localStorage.getItem('clipzone_activated_keys_info');
@@ -3666,7 +3625,6 @@ export default function App() {
     setUserAvatar('');
 
     setCurrentUser(null);
-    setNeedsStudentGoogleSignIn(false);
     setUserActivationKeys([]);
     setActiveCourseIds([]);
     setSelectedClassroomCourseId('');
@@ -3810,10 +3768,7 @@ export default function App() {
     const candidates = Array.from(new Set([rawNormalized, cleaned].filter(Boolean)));
     if (candidates.length === 0) return { status: 'not_found' };
 
-    if (!auth.currentUser) {
-      await signInAnonymously(auth).catch(() => null);
-    }
-    const idToken = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : '';
+    const idToken = auth.currentUser && !auth.currentUser.isAnonymous ? await auth.currentUser.getIdToken().catch(() => '') : '';
     const deviceId = getOrCreateDeviceId();
 
     for (const candidate of candidates) {
@@ -4150,7 +4105,6 @@ export default function App() {
       showToast(`Welcome ${assignedStudentName}! Successfully unlocked: "${unlockedCourseTitle || 'Your Course'}"! 🎉`, 'success');
       setActivationCodeInput('');
       setAuthError('');
-      setNeedsStudentGoogleSignIn(false);
       setShowCodeInputModal(false);
       setShowProfileModal(false);
 
@@ -4243,7 +4197,6 @@ export default function App() {
         setActiveCourseIds([]);
         setUserActivationKeys([]);
         setSecondaryCourseIds([]);
-        setNeedsStudentGoogleSignIn(false);
       };
 
       const applyStudentGoogleIdentity = (googleUser: FirebaseUser) => {
@@ -4267,7 +4220,6 @@ export default function App() {
           localStorage.setItem('clipzone_student_uid', googleUser.uid);
         } catch {}
         setCurrentUser(googleUser);
-        setNeedsStudentGoogleSignIn(false);
         lastFetchedAuthUidRef.current = googleUser.uid;
         return finalStudentName;
       };
@@ -4341,106 +4293,7 @@ export default function App() {
     }
   };
 
-  // ACTIVATE / CLAIM SECRET KEY (Server-Verified)
-  const handleClaimActivationCode = async (e: FormEvent): Promise<boolean> => {
-    e.preventDefault();
-    setAuthError('');
-    const rawInput = activationCodeInput;
-    const rawNormalized = normalizeAdminSecretInput(rawInput);
-    const cleanCode = extractAndCleanCode(rawInput);
-    if (!cleanCode && !rawNormalized) {
-      showToast('Please enter a secret activation code.', 'error');
-      return false;
-    }
-
-    const looksLikeStudentKey = /^(CLIP|AICLIP)-[A-Z0-9]+$/i.test(cleanCode);
-    const looksLikeSubAdminCode = /^SUB-[A-Z0-9-]+$/i.test(cleanCode || rawNormalized);
-
-    setIsActivating(true);
-    try {
-      // 1. Check if code is a Main Admin secret (preserve full raw string; never truncate CLIPZONE/CLIP- prefixes)
-      let adminAttempt: Awaited<ReturnType<typeof handleActivateAdminSession>> | null = null;
-      if (!looksLikeStudentKey && !looksLikeSubAdminCode) {
-        adminAttempt = await handleActivateAdminSession(rawNormalized);
-        if (adminAttempt.ok) {
-          setActivationCodeInput('');
-          setNeedsStudentGoogleSignIn(false);
-          setShowCodeInputModal(false);
-          setShowProfileModal(false);
-          setAdminInitialTab('keys');
-          setShowAdminDashboard(true);
-          showToast('⚡ Admin Mode activated successfully! 👑 (Single Device Locked)', 'success');
-          return true;
-        }
-        if (adminAttempt.serverError) {
-          showToast(adminAttempt.error || 'Unable to reach verification server.', 'error');
-          return false;
-        }
-      }
-
-      // 2. Check if code belongs to a Course Sub-Admin via server API
-      if (!looksLikeStudentKey) {
-        const subResult = await tryActivateSubAdminByCode(rawInput);
-        if (subResult.status === 'disabled') {
-          return false;
-        }
-        if (subResult.status === 'activated') {
-          setActivationCodeInput('');
-          setNeedsStudentGoogleSignIn(false);
-          setShowCodeInputModal(false);
-          setShowProfileModal(false);
-          setAdminInitialTab('courses');
-          setShowAdminDashboard(true);
-          showToast('🛡️ Sub-Admin Mode activated! Click the Logo anytime to open your course dashboard.', 'success');
-          return true;
-        }
-        if (subResult.status === 'server_error') {
-          showToast(subResult.error || 'Unable to verify Sub-Admin code right now.', 'error');
-          return false;
-        }
-        if (looksLikeSubAdminCode) {
-          showToast('Invalid Sub-Admin code. Please check the code or ask Main Admin.', 'error');
-          return false;
-        }
-      }
-
-      // 3. Ensure Firebase Authentication session before claiming student activation key
-      const deviceId = getOrCreateDeviceId();
-      const authResult = await ensureStudentAuthSession({
-        auth,
-        signInAnonymouslyFn: signInAnonymously,
-        signInWithCustomTokenFn: signInWithCustomToken,
-        deviceId,
-      });
-      const activeUser: any = authResult.user || currentUser;
-      if (authResult.user && authResult.user !== currentUser) {
-        setCurrentUser(authResult.user);
-      }
-
-      const idToken = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : '';
-      if (!idToken) {
-        if (authResult.anonymousRestricted) {
-          setNeedsStudentGoogleSignIn(true);
-        }
-        const msg = formatAuthInitFailureMessage(authResult.error, {
-          needsAdminSetup: Boolean(adminAttempt?.needsSetup),
-          context: 'student',
-        });
-        setAuthError(msg);
-        showToast(msg, 'error');
-        return false;
-      }
-
-      setNeedsStudentGoogleSignIn(false);
-      return await claimStudentKeyWithSession(cleanCode, activeUser);
-    } catch (err) {
-      console.error('Error claiming activation code:', err);
-      showToast('Failed to claim the secret code. Please contact admin.', 'error');
-      return false;
-    } finally {
-      setIsActivating(false);
-    }
-  };
+  // Legacy non-Google student claim handler removed: all student claims go through handleStudentGoogleLogin + claimStudentKeyWithSession
 
   // ADMIN & SUB-ADMIN ACTIVATION KEY GENERATION HANDLER
   const handleGenerateActivationKey = async (
@@ -4511,7 +4364,7 @@ export default function App() {
     });
 
     try {
-      if (auth.currentUser && !auth.currentUser.isAnonymous) {
+      if (canDirectCourseClientWrite()) {
         await setDoc(doc(db, 'activation_keys', finalCode), newKeyDoc);
       } else {
         await serverAdminMutate('set', 'activation_keys', finalCode, newKeyDoc, false);
@@ -5153,7 +5006,7 @@ export default function App() {
         return;
       } catch {}
       console.error('Error saving payment config to Firestore:', err);
-      handleFirestoreError(err, OperationType.WRITE, 'system/payment_qr');
+      reportFirestoreNonFatal(err, OperationType.WRITE, 'system/payment_qr');
     }
   };
 
@@ -5184,7 +5037,7 @@ export default function App() {
         return;
       } catch {}
       console.error('Error saving FAQs to Firestore:', err);
-      handleFirestoreError(err, OperationType.WRITE, 'system/faqs');
+      reportFirestoreNonFatal(err, OperationType.WRITE, 'system/faqs');
     }
   };
 
@@ -5238,7 +5091,7 @@ export default function App() {
         return;
       } catch {}
       console.error('Error saving site settings to Firestore:', err);
-      handleFirestoreError(err, OperationType.WRITE, 'system/site_settings');
+      reportFirestoreNonFatal(err, OperationType.WRITE, 'system/site_settings');
     }
   };
 
@@ -5366,7 +5219,7 @@ export default function App() {
         return;
       } catch {}
       console.error('Error saving updated course to Firestore:', err);
-      handleFirestoreError(err, OperationType.UPDATE, `courses/${updatedCourse.id}`);
+      reportFirestoreNonFatal(err, OperationType.UPDATE, `courses/${updatedCourse.id}`);
     }
   };
 
@@ -5594,7 +5447,7 @@ export default function App() {
         localStorage.setItem('clipzone_dynamic_courses', JSON.stringify(previousCourses));
       } catch {}
       showToast('Failed to save course order.', 'error');
-      handleFirestoreError(err, OperationType.UPDATE, `courses/${courseId}`);
+      reportFirestoreNonFatal(err, OperationType.UPDATE, `courses/${courseId}`);
     } finally {
       isReorderingCoursesRef.current = false;
     }
@@ -5690,7 +5543,7 @@ export default function App() {
     }
     setIsAdminLoadingKeys(true);
     try {
-      if (auth.currentUser && !auth.currentUser.isAnonymous) {
+      if (hasVerifiedFirebaseAdminSession()) {
         const snap = await getDocs(collection(db, 'activation_keys'));
         const batchSize = 300;
         const docs = snap.docs;
@@ -6005,22 +5858,21 @@ export default function App() {
     const now = Date.now();
     const deviceId = getOrCreateDeviceId();
 
-    let activeUser: any = auth.currentUser || currentUser;
-    if (!auth.currentUser) {
-      const authResult = await ensureStudentAuthSession({
-        auth,
-        signInAnonymouslyFn: signInAnonymously,
-        signInWithCustomTokenFn: signInWithCustomToken,
-        deviceId,
-      });
-      if (!authResult.ok || !authResult.user) {
-        if (authResult.anonymousRestricted) {
-          setNeedsStudentGoogleSignIn(true);
+    if (!auth.currentUser || auth.currentUser.isAnonymous) {
+      try {
+        const provider = new GoogleAuthProvider();
+        provider.setCustomParameters({ prompt: 'select_account' });
+        const result = await signInWithPopup(auth, provider);
+        if (!result.user) {
+          showToast('Google Sign-In did not return a user. Please try again.', 'error');
+          return;
         }
-        showToast(formatAuthInitFailureMessage(authResult.error, { context: 'student' }), 'error');
+        setCurrentUser(result.user);
+      } catch (err: any) {
+        const formatted = formatGoogleSignInErrorMessage(err);
+        showToast(formatted.message, formatted.type);
         return;
       }
-      activeUser = authResult.user;
     }
 
     if (auth.currentUser) {
@@ -6031,7 +5883,7 @@ export default function App() {
 
     const idToken = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : '';
     if (!idToken || !auth.currentUser?.uid) {
-      showToast('Authentication session required to enroll.', 'error');
+      showToast('Google Sign-In is required to enroll.', 'error');
       return;
     }
 
@@ -6077,30 +5929,6 @@ export default function App() {
       studentName: cleanName,
       studentPhone: cleanPhone,
     };
-
-    if (auth.currentUser?.uid) {
-      try {
-        const reqRef = doc(collection(db, 'course_requests'));
-        await setDoc(reqRef, {
-          id: reqRef.id,
-          userId: auth.currentUser.uid,
-          userEmail:
-            auth.currentUser.email && !auth.currentUser.isAnonymous
-              ? auth.currentUser.email
-              : cleanPhone,
-          courseId: course.id,
-          courseTitle: course.title,
-          coursePrice: 'FREE',
-          fullName: cleanName,
-          phone: cleanPhone,
-          status: 'accepted',
-          requestedAt: now,
-          createdAt: now,
-        });
-      } catch {
-        // Non-fatal enrollment log
-      }
-    }
 
     // Update local persistent storage before updating activeCourseIds state
     try {
@@ -7027,7 +6855,7 @@ export default function App() {
         showToast(data.id ? '✅ Live meeting updated!' : '🎥 Live meeting created!', 'success');
         return;
       } catch {}
-      handleFirestoreError(err, data.id ? OperationType.UPDATE : OperationType.CREATE, `live_sessions/${sessionId}`);
+      reportFirestoreNonFatal(err, data.id ? OperationType.UPDATE : OperationType.CREATE, `live_sessions/${sessionId}`);
     }
   }, [courses, isMainAdmin, isSubAdmin, subAdminAssignedCourseIds, subAdminSession?.code, liveSessions, showToast, syncLocalCatalogToServer, buildAdminRequestHeaders, serverAdminMutate]);
 
@@ -7070,7 +6898,7 @@ export default function App() {
         showToast('Live session removed.', 'info');
         return;
       } catch {}
-      handleFirestoreError(err, OperationType.DELETE, `live_sessions/${sessionId}`);
+      reportFirestoreNonFatal(err, OperationType.DELETE, `live_sessions/${sessionId}`);
     }
   }, [liveSessions, isMainAdmin, isSubAdmin, subAdminAssignedCourseIds, showToast, syncLocalCatalogToServer, serverAdminMutate]);
 
@@ -7125,7 +6953,7 @@ export default function App() {
         );
         return;
       } catch {}
-      handleFirestoreError(err, OperationType.UPDATE, `live_sessions/${session.id}`);
+      reportFirestoreNonFatal(err, OperationType.UPDATE, `live_sessions/${session.id}`);
     }
   }, [liveSessions, isMainAdmin, isSubAdmin, subAdminAssignedCourseIds, showToast, syncLocalCatalogToServer, serverAdminMutate]);
   const askUnreadCount = isMainAdmin ? adminUnreadCount : isSubAdmin ? subAdminUnreadCount : studentUnreadCount;
@@ -7304,9 +7132,9 @@ export default function App() {
     }
   }, [authLoading, isAccessVerified, isCoursesLoading, isCourseActiveUser, currentView, canSubAdminAccessLive, isMainAdmin]);
 
-  // 1. Real-time listener for Main Admin: tracks ONLY Sub-Admin messages (bounded + quota guarded)
+  // 1. Real-time listener for Main Admin: tracks ONLY Sub-Admin messages (only when verified in Firebase)
   useEffect(() => {
-    if (!isMainAdmin || isFirestoreQuotaCooldownActive()) {
+    if (!isMainAdmin || !hasVerifiedFirebaseAdminSession() || isFirestoreQuotaCooldownActive()) {
       if (!isMainAdmin) setAdminUnreadCount(0);
       return;
     }
@@ -7335,11 +7163,11 @@ export default function App() {
       if (isFirestoreQuotaError(e)) markFirestoreQuotaExceeded();
       console.warn('Error setting up main admin conversation listener:', e);
     }
-  }, [isMainAdmin]);
+  }, [isMainAdmin, currentUser?.uid, currentUser?.email]);
 
   // 2. Real-time listener for Sub-Admin: tracks unread from Main Admin + unread from own course students
   useEffect(() => {
-    if (!isSubAdmin || !subAdminSession?.code || isFirestoreQuotaCooldownActive()) {
+    if (!isSubAdmin || !subAdminSession?.code || !isSubAdminFirebaseVerified || isFirestoreQuotaCooldownActive()) {
       if (!isSubAdmin || !subAdminSession?.code) setSubAdminUnreadCount(0);
       return;
     }
@@ -7381,7 +7209,7 @@ export default function App() {
       unsubMain();
       unsubStudents();
     };
-  }, [isSubAdmin, subAdminSession?.code]);
+  }, [isSubAdmin, subAdminSession?.code, isSubAdminFirebaseVerified]);
 
   // 3. Real-time listener for Student unread replies: strictly bounded to at most 2 UID-scoped queries (ownerUid + userId)
   useEffect(() => {
@@ -7395,7 +7223,7 @@ export default function App() {
     }
 
     const fbUid = auth.currentUser?.uid || '';
-    if (!fbUid || fbUid.startsWith('local_')) {
+    if (!fbUid || fbUid.startsWith('local_') || auth.currentUser?.isAnonymous) {
       return;
     }
 
@@ -7863,7 +7691,7 @@ export default function App() {
             console.error('Failed to save course:', err);
             const errorMessage = err instanceof Error ? err.message : String(err);
             showToast(`Error saving course to Firestore: ${errorMessage}`, 'error');
-            handleFirestoreError(err, editingCourse ? OperationType.UPDATE : OperationType.CREATE, `courses/${finalId}`);
+            reportFirestoreNonFatal(err, editingCourse ? OperationType.UPDATE : OperationType.CREATE, `courses/${finalId}`);
             return;
           }
         }
@@ -8131,7 +7959,7 @@ export default function App() {
       console.error('Failed to delete course:', err);
       const errorMessage = err instanceof Error ? err.message : String(err);
       showToast(`Error deleting course from Firestore: ${errorMessage}`, 'error');
-      handleFirestoreError(err, OperationType.DELETE, `courses/${courseId}`);
+      reportFirestoreNonFatal(err, OperationType.DELETE, `courses/${courseId}`);
     }
   };
 
@@ -9039,6 +8867,11 @@ export default function App() {
                 activeCourseIds={activeCourseIds}
                 allActivationKeys={isUserAdminSession ? allActivationKeys : userActivationKeys}
                 studentAvatar={userAvatar || localStorage.getItem('clipzone_student_avatar') || ''}
+                canUseDirectFirestore={
+                  isUserAdminSession
+                    ? (isMainAdmin ? hasVerifiedFirebaseAdminSession() : isSubAdminFirebaseVerified)
+                    : Boolean(auth.currentUser && !auth.currentUser.isAnonymous && !String(auth.currentUser.uid || '').startsWith('local_'))
+                }
                 onChatOpenChange={setIsAskChatOpen}
               />
             </Suspense>
@@ -12026,6 +11859,7 @@ export default function App() {
             subAdminSession={isMainAdmin ? null : subAdminSession}
             onLogoutAdminSession={handleLogoutAdminSession}
             isGoogleAdminVerified={hasVerifiedFirebaseAdminSession()}
+            canUseDirectFirestore={isMainAdmin ? hasVerifiedFirebaseAdminSession() : isSubAdminFirebaseVerified}
             onVerifyGoogleAdmin={handleGoogleAdminLogin}
             subAdmins={isMainAdmin ? subAdminList : activeSubAdmins}
             onCreateSubAdmin={handleCreateSubAdmin}

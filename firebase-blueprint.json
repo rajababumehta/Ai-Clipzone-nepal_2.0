@@ -59,6 +59,8 @@
         "studentName": { "type": "string" },
         "studentPhone": { "type": "string" },
         "isFreeEnrollment": { "type": "boolean" },
+        "deviceClaimedAt": { "type": "number" },
+        "forceLogoutAt": { "type": "number" },
         "studentAvatar": { "type": "string" },
         "studentAvatarUpdatedAt": { "type": "number" }
       },

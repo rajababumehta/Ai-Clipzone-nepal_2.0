@@ -116,6 +116,7 @@ export interface VerifiedRestUser {
   email?: string;
   name?: string;
   emailVerified?: boolean;
+  isAnonymous?: boolean;
 }
 
 export async function verifyFirebaseIdTokenViaRest(idToken: string): Promise<VerifiedRestUser | null> {
@@ -136,11 +137,14 @@ export async function verifyFirebaseIdTokenViaRest(idToken: string): Promise<Ver
     const data: any = await res.json();
     const user = Array.isArray(data?.users) ? data.users[0] : null;
     if (!user?.localId) return null;
+    const providers = Array.isArray(user.providerUserInfo) ? user.providerUserInfo : [];
+    const isAnonymous = !user.email && providers.length === 0;
     return {
       uid: String(user.localId),
       email: user.email ? String(user.email) : undefined,
       name: user.displayName ? String(user.displayName) : undefined,
       emailVerified: Boolean(user.emailVerified),
+      isAnonymous,
     };
   } catch {
     return null;

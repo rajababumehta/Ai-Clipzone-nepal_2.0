@@ -113,29 +113,67 @@ export async function verifyCallerFirebaseUser(
     if (!decoded?.uid) return null;
     const signInProvider = String((decoded as any)?.firebase?.sign_in_provider || '').toLowerCase();
     const emailVerified = (decoded as any)?.emailVerified === true || (decoded as any)?.email_verified === true;
+    const isAnon =
+      typeof (decoded as any)?.isAnonymous === 'boolean'
+        ? Boolean((decoded as any).isAnonymous)
+        : signInProvider === 'anonymous';
     return {
       uid: decoded.uid,
       email: decoded.email || undefined,
       name: decoded.name || undefined,
       emailVerified,
-      isAnonymous: signInProvider === 'anonymous',
+      isAnonymous: isAnon,
     };
   } catch {
     return null;
   }
 }
 
-function parseActivationCodesHeader(req: Request): string[] {
-  const raw =
-    (req.headers['x-activation-codes'] as string) ||
-    (req.body && Array.isArray(req.body.activationCodes) ? req.body.activationCodes.join(',') : '') ||
-    (req.body && typeof req.body.activationCode === 'string' ? req.body.activationCode : '') ||
-    '';
+export function parseActivationCodesHeader(req: {
+  headers?: Record<string, any>;
+  body?: Record<string, any>;
+}): string[] {
+  const headerVal = req.headers?.['x-activation-codes'];
+  const headerItems: string[] = [];
+
+  const pushRaw = (val: unknown) => {
+    if (typeof val !== 'string') return;
+    const trimmed = val.trim();
+    if (!trimmed) return;
+    if (trimmed.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (Array.isArray(parsed)) {
+          parsed.forEach((item) => {
+            if (typeof item === 'string') headerItems.push(item);
+          });
+          return;
+        }
+      } catch {
+        // Fall through to comma split
+      }
+    }
+    trimmed.split(',').forEach((part) => headerItems.push(part));
+  };
+
+  if (Array.isArray(headerVal)) {
+    headerVal.forEach(pushRaw);
+  } else {
+    pushRaw(headerVal);
+  }
+
+  if (req.body && Array.isArray(req.body.activationCodes)) {
+    req.body.activationCodes.forEach((item: unknown) => {
+      if (typeof item === 'string') headerItems.push(item);
+    });
+  }
+  if (req.body && typeof req.body.activationCode === 'string') {
+    headerItems.push(req.body.activationCode);
+  }
 
   return Array.from(
     new Set(
-      raw
-        .split(',')
+      headerItems
         .map((c) => c.trim().toUpperCase())
         .filter((c) => c.length >= 4 && c.length <= 64)
     )
@@ -364,6 +402,7 @@ export async function verifyStudentEnrollment(
   let verifiedUid = '';
   let verifiedEmail = '';
   let verifiedName = '';
+  let verifiedEmailOk = false;
 
   const idToken = getBearerToken(req);
   if (idToken) {
@@ -375,6 +414,7 @@ export async function verifyStudentEnrollment(
         verifiedUid = decoded.uid;
         verifiedEmail = decoded.email || '';
         verifiedName = decoded.name || '';
+        verifiedEmailOk = Boolean((decoded as any)?.emailVerified === true || (decoded as any)?.email_verified === true);
       }
     } catch {
       // Token invalid/expired; fall back to verified activation key checks
@@ -401,11 +441,19 @@ export async function verifyStudentEnrollment(
       if (keyData.status !== 'used') continue;
       if (isActivationKeyExpiredServer(keyData, now)) continue;
 
-      // Single-device / ownership check: either device matches or verified UID matches owner
+      // Single-device / ownership check: either device matches or verified UID/email matches owner
       const deviceMatches = !keyData.activeDeviceId || (Boolean(deviceId) && keyData.activeDeviceId === deviceId);
-      const uidMatches = Boolean(verifiedUid && keyData.claimedByUid === verifiedUid);
+      const emailMatches = Boolean(
+        verifiedEmailOk &&
+          verifiedEmail &&
+          keyData.claimedByEmail &&
+          String(keyData.claimedByEmail).toLowerCase().trim() === verifiedEmail.toLowerCase().trim()
+      );
+      const uidMatches = Boolean(
+        verifiedUid && (keyData.claimedByUid === verifiedUid || keyData.originalOwnerUid === verifiedUid)
+      );
 
-      if (!deviceMatches && !uidMatches) continue;
+      if (!deviceMatches && !uidMatches && !emailMatches) continue;
 
       if (keyData.courseId) {
         enrolledCourseIds.add(String(keyData.courseId));

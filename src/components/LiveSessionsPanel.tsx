@@ -358,7 +358,7 @@ export const LiveSessionsPanel: React.FC<LiveSessionsPanelProps> = ({
 
       let encryptedZoomLink = '';
       const canClientReadSecret = Boolean(
-        auth.currentUser && (!auth.currentUser.isAnonymous || adminRole === 'sub_admin')
+        auth.currentUser && !auth.currentUser.isAnonymous && adminRole !== 'sub_admin'
       );
       if (canClientReadSecret) {
         const secretSnap = await getDoc(doc(db, 'live_session_secrets', session.id)).catch(() => null);

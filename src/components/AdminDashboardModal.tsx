@@ -106,6 +106,7 @@ interface AdminDashboardModalProps {
   initialTab?: 'keys' | 'subadmins' | 'qr' | 'faqs' | 'overall' | 'certificate' | 'courses' | 'live' | 'notifications' | 'ask';
   adminUnreadAskCount?: number;
   isGoogleAdminVerified?: boolean;
+  canUseDirectFirestore?: boolean;
   onVerifyGoogleAdmin?: () => Promise<void>;
   hasMoreKeys?: boolean;
   onLoadMoreKeys?: () => Promise<void>;
@@ -170,6 +171,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
   initialTab = 'keys',
   adminUnreadAskCount = 0,
   isGoogleAdminVerified = false,
+  canUseDirectFirestore = true,
   onVerifyGoogleAdmin,
   hasMoreKeys = false,
   onLoadMoreKeys,
@@ -342,6 +344,12 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
   const [reqStatusFilter, setReqStatusFilter] = useState<'all' | 'pending' | 'accepted' | 'declined'>('all');
 
   const loadCourseRequests = useCallback(async (append = false, nextStatus = reqStatusFilter) => {
+    if (!canUseDirectFirestore) {
+      setCourseRequests([]);
+      setHasMoreCourseRequests(false);
+      setIsLoadingCourseRequests(false);
+      return;
+    }
     setIsLoadingCourseRequests(true);
     try {
       const page = await fetchCourseRequestsPage({
@@ -358,10 +366,10 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
     } finally {
       setIsLoadingCourseRequests(false);
     }
-  }, [courseRequestsCursor, reqStatusFilter, showToast]);
+  }, [canUseDirectFirestore, courseRequestsCursor, reqStatusFilter, showToast]);
 
   const handleUpdateCourseRequestStatus = async (reqId: string, nextStatus: 'accepted' | 'declined') => {
-    const canDirectClientWrite = Boolean(auth.currentUser && !auth.currentUser.isAnonymous);
+    const canDirectClientWrite = Boolean(canUseDirectFirestore && auth.currentUser && !auth.currentUser.isAnonymous);
     if (canDirectClientWrite) {
       try {
         await updateDoc(doc(db, 'course_requests', reqId), { status: nextStatus, updatedAt: Date.now() });
@@ -408,6 +416,12 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
   const [issuedCertsCourseFilter, setIssuedCertsCourseFilter] = useState<string>('all');
 
   const loadIssuedCerts = useCallback(async (append = false, courseIdFilter = issuedCertsCourseFilter) => {
+    if (!canUseDirectFirestore) {
+      setIssuedCerts([]);
+      setHasMoreIssuedCerts(false);
+      setIsLoadingIssuedCerts(false);
+      return;
+    }
     setIsLoadingIssuedCerts(true);
     try {
       const page = await fetchCertificatesPage({
@@ -424,7 +438,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
     } finally {
       setIsLoadingIssuedCerts(false);
     }
-  }, [issuedCertsCursor, issuedCertsCourseFilter, showToast]);
+  }, [canUseDirectFirestore, issuedCertsCursor, issuedCertsCourseFilter, showToast]);
 
   // QR & Payment Tab states (supports 'global' for Main Admin, or specific courseId)
   const [selectedPaymentScope, setSelectedPaymentScope] = useState<string>(isSubAdmin && assignedCourseId ? assignedCourseId : 'global');
@@ -3935,6 +3949,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                 (s): s is SubAdminAccount => 'code' in s && typeof s.code === 'string'
               )}
               courses={courses}
+              canUseDirectFirestore={canUseDirectFirestore}
             />
           )}
 

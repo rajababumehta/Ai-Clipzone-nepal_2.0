@@ -59,6 +59,7 @@ interface AdminAskTabProps {
   subAdminSession?: SubAdminAccount | null;
   subAdmins?: SubAdminAccount[];
   courses?: Course[];
+  canUseDirectFirestore?: boolean;
 }
 
 const ADMIN_QUICK_PRESETS = [
@@ -115,7 +116,8 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
   adminRole = 'main_admin',
   subAdminSession = null,
   subAdmins = [],
-  courses = []
+  courses = [],
+  canUseDirectFirestore = true
 }) => {
   const isMainAdmin = adminRole === 'main_admin';
   const isSubAdmin = adminRole === 'sub_admin' && Boolean(subAdminSession?.code);
@@ -150,7 +152,9 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
 
   // 1. Real-time role-isolated listener (zero cross-role or unbounded scans)
   useEffect(() => {
-    if (isFirestoreQuotaCooldownActive()) {
+    if (!canUseDirectFirestore || isFirestoreQuotaCooldownActive()) {
+      setConversations([]);
+      setHasMoreConvs(false);
       setIsLoadingConvs(false);
       return;
     }
@@ -543,7 +547,8 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
     allActivationKeys,
     brandName,
     officialLogoUrl,
-    convLimit
+    convLimit,
+    canUseDirectFirestore
   ]);
 
   // Reset message page size when switching conversations
@@ -554,8 +559,9 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
 
   // 2. Real-time listener for latest messages in selected conversation (desc limit reversed cleanly)
   useEffect(() => {
-    if (!selectedConvId) {
+    if (!selectedConvId || !canUseDirectFirestore) {
       setMessages([]);
+      setIsLoadingMsgs(false);
       return;
     }
     if (isFirestoreQuotaCooldownActive()) {
@@ -633,7 +639,7 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
     );
 
     return () => unsubscribe();
-  }, [selectedConvId, isSubAdmin, msgLimit]);
+  }, [selectedConvId, isSubAdmin, msgLimit, canUseDirectFirestore]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -709,6 +715,10 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
   const handleSendReply = async (textToSend?: string) => {
     const text = (textToSend !== undefined ? textToSend : replyText).trim();
     if ((!text && !adminPendingAttachment) || isSending || !selectedConvId) return;
+    if (!canUseDirectFirestore) {
+      showToast('Please sign in with Google (Main Admin) or a verified Firebase session to send live chat replies.', 'error');
+      return;
+    }
 
     const now = Date.now();
     const targetConv = conversations.find((c) => c.id === selectedConvId);
@@ -864,6 +874,10 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
 
   const handleDeleteConversation = async () => {
     if (!convToDelete) return;
+    if (!canUseDirectFirestore) {
+      showToast('Please sign in with Google (Main Admin) to delete chats.', 'error');
+      return;
+    }
     try {
       const msgsRef = collection(db, 'support_conversations', convToDelete.id, 'messages');
       const snap = await getDocs(query(msgsRef, limit(450)));
