@@ -5,8 +5,8 @@ import {
   Award,
   BookOpen,
   CheckCircle2,
-  ChevronDown,
   Clock,
+  Globe,
   Layers,
   Lock,
   Sparkles,
@@ -14,14 +14,15 @@ import {
   Video,
   Zap,
 } from 'lucide-react';
-import { Course, PublicInstructorProfile, SupportedLocale } from '../types';
+import { BlogPost, Course, PublicInstructorProfile, SupportedLocale } from '../types';
 import { getLocaleDict } from '../utils/i18n';
 import { buildLocalizedPath, getCourseSlug } from '../utils/seoRouting';
 
 interface CourseDetailViewProps {
   course: Course;
   allCourses: Course[];
-  instructor: PublicInstructorProfile | null;
+  instructor: PublicInstructorProfile;
+  relatedPosts: BlogPost[];
   locale: SupportedLocale;
   isEnrolled: boolean;
   isCourseFree: boolean;
@@ -34,6 +35,7 @@ export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
   course,
   allCourses,
   instructor,
+  relatedPosts,
   locale,
   isEnrolled,
   isCourseFree,
@@ -44,8 +46,6 @@ export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
   const t = getLocaleDict(locale);
   const videos = Array.isArray(course.videos) ? course.videos : [];
   const pdfs = Array.isArray(course.pdfs) ? course.pdfs : [];
-  const [openChapters, setOpenChapters] = React.useState<Record<number, boolean>>({});
-  const hasChapters = videos.some((v) => Boolean(v.chapterTitle && v.chapterTitle.trim()));
 
   // Group public syllabus chapters WITHOUT exposing private videoUrl or pdfUrl
   const groupedChapters = React.useMemo(() => {
@@ -81,27 +81,21 @@ export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
     <article className="max-w-5xl mx-auto py-4 sm:py-6 space-y-8 text-left">
       {/* Breadcrumb Navigation */}
       <nav aria-label="Breadcrumb" className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
-        <a
-          href={buildLocalizedPath('/', locale)}
-          onClick={(e) => {
-            e.preventDefault();
-            onNavigatePath('/');
-          }}
+        <button
+          type="button"
+          onClick={() => onNavigatePath('/')}
           className="hover:text-white transition cursor-pointer"
         >
           Home
-        </a>
+        </button>
         <span aria-hidden="true">/</span>
-        <a
-          href={buildLocalizedPath('/', locale)}
-          onClick={(e) => {
-            e.preventDefault();
-            onNavigatePath('/');
-          }}
+        <button
+          type="button"
+          onClick={() => onNavigatePath('/')}
           className="hover:text-white transition cursor-pointer"
         >
           {t.coursesNav}
-        </a>
+        </button>
         <span aria-hidden="true">/</span>
         <span className="text-zinc-200 font-semibold truncate max-w-[260px] sm:max-w-md" aria-current="page">
           {course.title}
@@ -112,18 +106,11 @@ export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
       <header className="bg-zinc-950 border border-zinc-800 rounded-3xl overflow-hidden shadow-2xl grid grid-cols-1 lg:grid-cols-12">
         <div className="lg:col-span-5 relative aspect-video lg:aspect-auto bg-black border-b lg:border-b-0 lg:border-r border-zinc-800">
           <img
-            src={course.image || '/institute-logo-512.webp'}
-            alt={`${course.title} – Online course cover on Hamro LMS Nepal`}
+            src={course.image || '/institute-logo.png'}
+            alt={`${course.title} – Course cover image on HamroLms`}
             loading="eager"
             decoding="async"
             referrerPolicy="no-referrer"
-            onError={(e) => {
-              const img = e.currentTarget as HTMLImageElement;
-              if (!img.dataset.fbApplied) {
-                img.dataset.fbApplied = '1';
-                img.src = '/institute-logo-512.webp';
-              }
-            }}
             className="w-full h-full object-cover"
           />
           {course.isPopular && (
@@ -138,6 +125,10 @@ export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
             <div className="flex flex-wrap items-center gap-2 text-xs">
               <span className="px-2.5 py-1 rounded-lg bg-blue-500/15 text-blue-300 border border-blue-500/30 font-bold">
                 {course.category || 'Digital Skills'}
+              </span>
+              <span className="px-2.5 py-1 rounded-lg bg-zinc-900 text-zinc-300 border border-zinc-800 font-semibold flex items-center gap-1">
+                <Globe className="w-3.5 h-3.5 text-zinc-400" />
+                {course.language || 'English / Nepali / Hindi'}
               </span>
               {course.level && (
                 <span className="px-2.5 py-1 rounded-lg bg-zinc-900 text-zinc-300 border border-zinc-800 font-semibold">
@@ -163,24 +154,20 @@ export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
             <p className="text-sm text-zinc-300 leading-relaxed">{overviewText}</p>
 
             <div className="flex flex-wrap items-center gap-4 pt-1 text-xs text-zinc-400">
-              {instructor && (
-                <>
-                  <span>
-                    Instructor:{' '}
-                    <a
-                      href={buildLocalizedPath(`/instructors/${instructor.slug}`, locale)}
-                      onClick={(e) => {
-                        e.preventDefault();
-                        onNavigatePath(`/instructors/${instructor.slug}`);
-                      }}
-                      className="text-blue-400 hover:underline font-bold"
-                    >
-                      {instructor.name}
-                    </a>
-                  </span>
-                  <span>•</span>
-                </>
-              )}
+              <span>
+                Instructor:{' '}
+                <a
+                  href={buildLocalizedPath(`/instructors/${instructor.slug}`, locale)}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    onNavigatePath(`/instructors/${instructor.slug}`);
+                  }}
+                  className="text-blue-400 hover:underline font-bold"
+                >
+                  {instructor.name}
+                </a>
+              </span>
+              <span>•</span>
               <span>{videos.length} Video Lessons</span>
               {pdfs.length > 0 && (
                 <>
@@ -258,75 +245,34 @@ export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
               </span>
             </div>
 
-            {groupedChapters.length > 0 && hasChapters ? (
-              <div className="space-y-2.5">
-                {groupedChapters.map(([chapterTitle, lessons], chIdx) => {
-                  const isOpen = Boolean(openChapters[chIdx]);
-                  return (
-                    <div key={chIdx} className="border border-zinc-800/90 rounded-2xl overflow-hidden bg-black/50">
-                      <button
-                        type="button"
-                        aria-expanded={isOpen}
-                        onClick={() =>
-                          setOpenChapters((prev) => ({
-                            ...prev,
-                            [chIdx]: !isOpen,
-                          }))
-                        }
-                        className="w-full px-4 py-3.5 bg-zinc-900/70 hover:bg-zinc-900 flex items-center justify-between gap-3 text-left transition cursor-pointer"
-                      >
-                        <h3 className="text-sm font-extrabold text-zinc-100 truncate">{chapterTitle}</h3>
-                        <div className="flex items-center gap-2 shrink-0">
-                          <span className="text-[11px] text-zinc-400 font-semibold">
-                            {lessons.length} {lessons.length === 1 ? 'lesson' : 'lessons'}
-                          </span>
-                          <ChevronDown
-                            className={`w-4 h-4 text-zinc-400 transition-transform duration-200 ${
-                              isOpen ? 'rotate-180 text-blue-400' : ''
-                            }`}
-                          />
-                        </div>
-                      </button>
-                      {isOpen && (
-                        <ul className="divide-y divide-zinc-900 border-t border-zinc-800">
-                          {lessons.map((lesson, lIdx) => (
-                            <li key={lIdx} className="px-4 py-3 flex items-center justify-between gap-3 text-xs sm:text-sm text-zinc-300">
-                              <div className="flex items-center gap-2.5 min-w-0">
-                                <BookOpen className="w-4 h-4 text-zinc-500 shrink-0" />
-                                <span className="truncate">{lesson.title}</span>
-                              </div>
-                              {lesson.duration && (
-                                <span className="text-[11px] text-zinc-400 font-mono flex items-center gap-1 shrink-0">
-                                  <Clock className="w-3 h-3" />
-                                  {lesson.duration}
-                                </span>
-                              )}
-                            </li>
-                          ))}
-                        </ul>
-                      )}
+            {groupedChapters.length > 0 ? (
+              <div className="space-y-4">
+                {groupedChapters.map(([chapterTitle, lessons], chIdx) => (
+                  <div key={chIdx} className="border border-zinc-800/90 rounded-2xl overflow-hidden bg-black/50">
+                    <div className="px-4 py-3 bg-zinc-900/70 border-b border-zinc-800 flex items-center justify-between">
+                      <h3 className="text-sm font-extrabold text-zinc-100">{chapterTitle}</h3>
+                      <span className="text-[11px] text-zinc-400 font-semibold">
+                        {lessons.length} {lessons.length === 1 ? 'lesson' : 'lessons'}
+                      </span>
                     </div>
-                  );
-                })}
-              </div>
-            ) : videos.length > 0 ? (
-              <div className="border border-zinc-800/90 rounded-2xl overflow-hidden bg-black/50">
-                <ul className="divide-y divide-zinc-900">
-                  {videos.map((lesson, lIdx) => (
-                    <li key={lIdx} className="px-4 py-3 flex items-center justify-between gap-3 text-xs sm:text-sm text-zinc-300">
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <BookOpen className="w-4 h-4 text-zinc-500 shrink-0" />
-                        <span className="truncate">{lesson.title}</span>
-                      </div>
-                      {lesson.duration && (
-                        <span className="text-[11px] text-zinc-400 font-mono flex items-center gap-1 shrink-0">
-                          <Clock className="w-3 h-3" />
-                          {lesson.duration}
-                        </span>
-                      )}
-                    </li>
-                  ))}
-                </ul>
+                    <ul className="divide-y divide-zinc-900">
+                      {lessons.map((lesson, lIdx) => (
+                        <li key={lIdx} className="px-4 py-3 flex items-center justify-between gap-3 text-xs sm:text-sm text-zinc-300">
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <BookOpen className="w-4 h-4 text-zinc-500 shrink-0" />
+                            <span className="truncate">{lesson.title}</span>
+                          </div>
+                          {lesson.duration && (
+                            <span className="text-[11px] text-zinc-400 font-mono flex items-center gap-1 shrink-0">
+                              <Clock className="w-3 h-3" />
+                              {lesson.duration}
+                            </span>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ))}
               </div>
             ) : (
               <p className="text-sm text-zinc-400 leading-relaxed">
@@ -350,81 +296,107 @@ export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
             </ul>
           </section>
 
-          {instructor && (
-            <section className="bg-zinc-950 border border-zinc-800 rounded-3xl p-6 space-y-4">
-              <h2 className="text-base font-black text-white flex items-center gap-2">
-                <UserCheck className="w-4 h-4 text-blue-400" />
-                <span>{t.instructorTitle}</span>
-              </h2>
-              <div className="flex items-center gap-3">
-                <img
-                  src={instructor.avatarUrl || '/institute-logo-512.webp'}
-                  alt={`${instructor.name} – ${instructor.role}`}
-                  loading="lazy"
-                  decoding="async"
-                  referrerPolicy="no-referrer"
-                  onError={(e) => {
-                    const img = e.currentTarget as HTMLImageElement;
-                    if (!img.dataset.fbApplied) {
-                      img.dataset.fbApplied = '1';
-                      img.src = '/institute-logo-512.webp';
-                    }
-                  }}
-                  className="w-12 h-12 rounded-2xl object-cover border border-zinc-800 bg-black shrink-0"
-                />
-                <div className="min-w-0">
-                  <h3 className="text-sm font-extrabold text-white truncate">{instructor.name}</h3>
-                  <p className="text-xs text-blue-400 font-semibold truncate">{instructor.role}</p>
-                </div>
+          <section className="bg-zinc-950 border border-zinc-800 rounded-3xl p-6 space-y-4">
+            <h2 className="text-base font-black text-white flex items-center gap-2">
+              <UserCheck className="w-4 h-4 text-blue-400" />
+              <span>{t.instructorTitle}</span>
+            </h2>
+            <div className="flex items-center gap-3">
+              <img
+                src={instructor.avatarUrl || '/institute-logo.png'}
+                alt={`${instructor.name} – ${instructor.role}`}
+                loading="lazy"
+                decoding="async"
+                className="w-12 h-12 rounded-2xl object-cover border border-zinc-800 bg-black shrink-0"
+              />
+              <div className="min-w-0">
+                <h3 className="text-sm font-extrabold text-white truncate">{instructor.name}</h3>
+                <p className="text-xs text-blue-400 font-semibold truncate">{instructor.role}</p>
               </div>
-              <p className="text-xs text-zinc-400 leading-relaxed">{instructor.bio}</p>
-              <a
-                href={buildLocalizedPath(`/instructors/${instructor.slug}`, locale)}
-                onClick={(e) => {
-                  e.preventDefault();
-                  onNavigatePath(`/instructors/${instructor.slug}`);
-                }}
-                className="inline-flex items-center gap-1.5 text-xs font-bold text-blue-400 hover:text-blue-300 transition"
-              >
-                <span>View Full Instructor Profile</span>
-                <ArrowRight className="w-3.5 h-3.5" />
-              </a>
-            </section>
-          )}
+            </div>
+            <p className="text-xs text-zinc-400 leading-relaxed">{instructor.bio}</p>
+            <a
+              href={buildLocalizedPath(`/instructors/${instructor.slug}`, locale)}
+              onClick={(e) => {
+                e.preventDefault();
+                onNavigatePath(`/instructors/${instructor.slug}`);
+              }}
+              className="inline-flex items-center gap-1.5 text-xs font-bold text-blue-400 hover:text-blue-300 transition"
+            >
+              <span>View Full Instructor Profile</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </a>
+          </section>
         </aside>
       </div>
 
-      {/* Internal Links: Related Courses */}
-      {relatedCourses.length > 0 && (
-        <section className="pt-4 border-t border-zinc-900 space-y-3">
-          <h2 className="text-base font-black text-white">{t.relatedCoursesTitle}</h2>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {relatedCourses.map((rc) => {
-              const rcSlug = getCourseSlug(rc);
-              const rcHref = buildLocalizedPath(`/courses/${rcSlug}`, locale);
-              return (
-                <a
-                  key={rc.id}
-                  href={rcHref}
-                  onClick={(e) => {
-                    e.preventDefault();
-                    onNavigatePath(`/courses/${rcSlug}`);
-                  }}
-                  className="flex items-center justify-between gap-3 p-3.5 rounded-2xl bg-zinc-950 border border-zinc-800 hover:border-blue-500/40 transition group"
-                >
-                  <div className="min-w-0">
-                    <h3 className="text-sm font-bold text-white group-hover:text-blue-400 truncate">
-                      {rc.title}
-                    </h3>
-                    <span className="text-xs text-emerald-400 font-semibold">
-                      {rc.isFree || rc.amount === 0 ? 'FREE' : rc.price}
-                    </span>
-                  </div>
-                  <ArrowRight className="w-4 h-4 text-zinc-500 group-hover:text-blue-400 shrink-0" />
-                </a>
-              );
-            })}
-          </div>
+      {/* Internal Links: Related Courses & Blog Articles */}
+      {(relatedCourses.length > 0 || relatedPosts.length > 0) && (
+        <section className="pt-4 border-t border-zinc-900 grid grid-cols-1 md:grid-cols-2 gap-6">
+          {relatedCourses.length > 0 && (
+            <div className="space-y-3">
+              <h2 className="text-base font-black text-white">{t.relatedCoursesTitle}</h2>
+              <div className="space-y-2.5">
+                {relatedCourses.map((rc) => {
+                  const rcSlug = getCourseSlug(rc);
+                  const rcHref = buildLocalizedPath(`/courses/${rcSlug}`, locale);
+                  return (
+                    <a
+                      key={rc.id}
+                      href={rcHref}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        onNavigatePath(`/courses/${rcSlug}`);
+                      }}
+                      className="flex items-center justify-between gap-3 p-3.5 rounded-2xl bg-zinc-950 border border-zinc-800 hover:border-blue-500/40 transition group"
+                    >
+                      <div className="min-w-0">
+                        <h3 className="text-sm font-bold text-white group-hover:text-blue-400 truncate">
+                          {rc.title}
+                        </h3>
+                        <span className="text-xs text-emerald-400 font-semibold">
+                          {rc.isFree || rc.amount === 0 ? 'FREE' : rc.price}
+                        </span>
+                      </div>
+                      <ArrowRight className="w-4 h-4 text-zinc-500 group-hover:text-blue-400 shrink-0" />
+                    </a>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {relatedPosts.length > 0 && (
+            <div className="space-y-3">
+              <h2 className="text-base font-black text-white">{t.relatedArticlesTitle}</h2>
+              <div className="space-y-2.5">
+                {relatedPosts.map((post) => {
+                  const postHref = buildLocalizedPath(`/blog/${post.slug}`, locale);
+                  return (
+                    <a
+                      key={post.slug}
+                      href={postHref}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        onNavigatePath(`/blog/${post.slug}`);
+                      }}
+                      className="flex items-center justify-between gap-3 p-3.5 rounded-2xl bg-zinc-950 border border-zinc-800 hover:border-blue-500/40 transition group"
+                    >
+                      <div className="min-w-0">
+                        <h3 className="text-sm font-bold text-white group-hover:text-blue-400 truncate">
+                          {post.title}
+                        </h3>
+                        <span className="text-xs text-zinc-400">
+                          {post.category} • {post.readTimeMinutes} min read
+                        </span>
+                      </div>
+                      <ArrowRight className="w-4 h-4 text-zinc-500 group-hover:text-blue-400 shrink-0" />
+                    </a>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </section>
       )}
 

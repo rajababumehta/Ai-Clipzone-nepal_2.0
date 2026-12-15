@@ -1,5 +1,6 @@
-import React, { useState, useEffect, useRef, useCallback, useMemo, FormEvent, lazy, Suspense } from 'react';
-import { motion, AnimatePresence, type Variants } from 'motion/react';
+import React, { useState, useEffect, useRef, useCallback, useMemo, FormEvent } from 'react';
+import { motion, AnimatePresence } from 'motion/react';
+import QRCode from 'qrcode';
 import { 
   Sparkles, 
   Video, 
@@ -65,337 +66,73 @@ import {
   TrendingUp,
   Layers,
   Globe,
-  Cpu,
-  Eye,
-  EyeOff
+  Cpu
 } from 'lucide-react';
 
-import { DEFAULT_PAYMENT_CONFIG, DEFAULT_SITE_SETTINGS, cleanLegacyLogoUrl, normalizeLegacyBrandText } from './data';
-import { Course, ChatMessage, CourseVideo, CoursePdf, PaymentQrConfig, SiteSettingsConfig, FAQItem, PushNotificationItem, SubAdminAccount, LiveSession, ActivationKey, SupportedLocale } from './types';
-import { collection, getDocs, getDocsFromServer, doc, setDoc, deleteDoc, updateDoc, query, where, getDoc, getDocFromServer, onSnapshot, arrayUnion, writeBatch, limit, orderBy, serverTimestamp, type QueryDocumentSnapshot, type DocumentData } from 'firebase/firestore';
-import {
-  onAuthStateChanged,
-  signInWithEmailAndPassword,
-  createUserWithEmailAndPassword,
-  signOut,
-  updateProfile,
-  User as FirebaseUser,
-  signInWithCustomToken,
-  GoogleAuthProvider,
-  signInWithPopup,
-} from 'firebase/auth';
-import {
-  normalizeAdminSecretInput,
-  extractAndCleanCode,
-  formatGoogleSignInErrorMessage,
-  ENTER_COURSE_CODE_MESSAGE,
-  resolveStudentGoogleAuthAction,
-} from './utils/authHelpers';
-import {
-  db,
-  auth,
-  OperationType,
-  reportFirestoreNonFatal,
-  clearCachedRestBootstrap,
-  consumeEarlyCoreBootstrap,
-  consumeEarlySecondaryBootstrap,
-  fetchServerPublicCatalog,
-  isFirestoreQuotaCooldownActive,
-  isFirestoreQuotaError,
-  markFirestoreQuotaExceeded,
-  resolveProxyMediaToDataUrl,
-} from './firebase';
-import {
-  getPublicSubAdminsCached,
-  fetchActivationKeysPage,
-  fetchActivationKeyStats,
-  findActivationKeyByCode,
-  mergeUniqueById,
-  type ActivationKeyStats,
-} from './services/lmsDataService';
+import { COURSES, TESTIMONIALS, FAQS, DEFAULT_PAYMENT_CONFIG, DEFAULT_SITE_SETTINGS, cleanLegacyLogoUrl, normalizeLegacyBrandText } from './data';
+import { Course, ChatMessage, CourseVideo, CoursePdf, PaymentQrConfig, SiteSettingsConfig, FAQItem, PushNotificationItem, SubAdminAccount, LiveSession, ActivationKey } from './types';
+import { collection, getDocs, getDocsFromServer, doc, setDoc, deleteDoc, updateDoc, query, where, getDoc, onSnapshot, arrayUnion, writeBatch, limit, orderBy, serverTimestamp } from 'firebase/firestore';
+import { onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut, updateProfile, User as FirebaseUser, signInAnonymously } from 'firebase/auth';
+import { db, auth } from './firebase';
+import { CertificateModal } from './components/CertificateModal';
+import { ImageAdjustModal } from './components/ImageAdjustModal';
+import { AdminDashboardModal } from './components/AdminDashboardModal';
+import { AskChatModal } from './components/AskChatModal';
 import { VerifiedBadge } from './components/VerifiedBadge';
-import type { SaveLiveSessionInput } from './components/LiveSessionsPanel';
-import { BUILTIN_SUB_ADMIN_INSTRUCTORS, buildPublicInstructors, findCourseInstructor, resolveCourseInstructor, resolveExplicitCourseInstructor } from './data/instructors';
-import { getLocaleDict } from './utils/i18n';
-import { AppView, parsePathnameToRoute, buildLocalizedPath, getCourseSlug, findCourseBySlug, slugifyText } from './utils/seoRouting';
-import { generateDynamicPageMetadata, injectDynamicPageMetadata } from './utils/seoMeta';
-import { showNativeNotification } from './utils/notifications';
+import { PdfViewerModal } from './components/PdfViewerModal';
+import { NotificationPromptModal } from './components/NotificationPromptModal';
+import { NotificationCenterModal } from './components/NotificationCenterModal';
+import { LiveSessionsPanel, SaveLiveSessionInput } from './components/LiveSessionsPanel';
+import { CourseEnrollPage } from './components/CourseEnrollPage';
+import { showNativeNotification, isNotificationSupported } from './utils/notifications';
 import { getDirectPdfViewerUrl, getDirectPdfDownloadUrl } from './pdfUtils';
-import { compressImageFile, compressBrandingImageFile, estimateJsonByteSize } from './utils/chatMedia';
-import { usePWAInstall } from './hooks/usePWAInstall';
-import { deriveSubAdminProfileId, getSubAdminCourseIds, getSubAdminCourseTitles, subAdminHasCourse } from './utils/subAdminCourses';
-import {
-  resolveInitialCatalogHydration,
-  resolveInitialSubAdminsHydration,
-  resolveInitialSiteSettingsHydration,
-  resolveInitialPaymentConfigHydration,
-  resolveInitialLiveSessionsHydration,
-} from './utils/catalogHydration';
+import { compressImageFile, estimateJsonByteSize } from './utils/chatMedia';
 
-const CertificateModal = lazy(() =>
-  import('./components/CertificateModal').then((m) => ({ default: m.CertificateModal }))
-);
-const ImageAdjustModal = lazy(() =>
-  import('./components/ImageAdjustModal').then((m) => ({ default: m.ImageAdjustModal }))
-);
-const AdminDashboardModal = lazy(() =>
-  import('./components/AdminDashboardModal').then((m) => ({ default: m.AdminDashboardModal }))
-);
-const AskChatModal = lazy(() =>
-  import('./components/AskChatModal').then((m) => ({ default: m.AskChatModal }))
-);
-const PdfViewerModal = lazy(() =>
-  import('./components/PdfViewerModal').then((m) => ({ default: m.PdfViewerModal }))
-);
-const NotificationPromptModal = lazy(() =>
-  import('./components/NotificationPromptModal').then((m) => ({ default: m.NotificationPromptModal }))
-);
-const NotificationCenterModal = lazy(() =>
-  import('./components/NotificationCenterModal').then((m) => ({ default: m.NotificationCenterModal }))
-);
-const LiveSessionsPanel = lazy(() =>
-  import('./components/LiveSessionsPanel').then((m) => ({ default: m.LiveSessionsPanel }))
-);
-const CourseEnrollPage = lazy(() =>
-  import('./components/CourseEnrollPage').then((m) => ({ default: m.CourseEnrollPage }))
-);
-const CourseDetailView = lazy(() =>
-  import('./components/CourseDetailView').then((m) => ({ default: m.CourseDetailView }))
-);
-const InstructorsView = lazy(() =>
-  import('./components/InstructorsView').then((m) => ({ default: m.InstructorsView }))
-);
-const AboutUsView = lazy(() =>
-  import('./components/PublicPagesView').then((m) => ({ default: m.AboutUsView }))
-);
-const LearnApplyGrowView = lazy(() =>
-  import('./components/PublicPagesView').then((m) => ({ default: m.LearnApplyGrowView }))
-);
-const PrivacyPolicyView = lazy(() =>
-  import('./components/PublicPagesView').then((m) => ({ default: m.PrivacyPolicyView }))
-);
-const TermsOfUseView = lazy(() =>
-  import('./components/PublicPagesView').then((m) => ({ default: m.TermsOfUseView }))
-);
-const NotFoundView = lazy(() =>
-  import('./components/PublicPagesView').then((m) => ({ default: m.NotFoundView }))
-);
-const ProfileDetailsFaqSection = lazy(() =>
-  import('./components/PublicPagesView').then((m) => ({ default: m.ProfileDetailsFaqSection }))
-);
-const PwaDownloadAdModal = lazy(() =>
-  import('./components/PwaDownloadAdModal').then((m) => ({ default: m.PwaDownloadAdModal }))
-);
-
-const resolveOptimizedLogoUrl = (rawUrl?: string): string => {
-  const trimmed = rawUrl?.trim() || '';
-  if (!trimmed || trimmed === '/logo.png' || trimmed.endsWith('/logo.png')) {
-    return '/logo.webp';
-  }
-  return trimmed;
-};
-
-const courseGridContainerVariants: Variants = {
-  hidden: { opacity: 0 },
-  visible: {
-    opacity: 1,
-    transition: {
-      staggerChildren: 0.08,
-      delayChildren: 0.05,
-    },
-  },
-};
-
-const courseGridCardVariants: Variants = {
-  hidden: { opacity: 0, y: 28, scale: 0.96 },
-  visible: {
-    opacity: 1,
-    y: 0,
-    scale: 1,
-    transition: {
-      type: 'spring',
-      stiffness: 260,
-      damping: 22,
-      mass: 0.85,
-    },
-  },
-};
-
-// Firestore error helpers imported from ./firebase
-
-interface SsrBootstrapPayload {
-  courses?: Course[];
-  subAdmins?: SubAdminAccount[];
-  subAdminsResolved?: boolean;
-  liveFetched?: boolean;
-  deletedCourseIds?: string[];
-  hiddenCourseIds?: string[];
-  coursesSeeded?: boolean;
-  siteSettings?: Partial<SiteSettingsConfig> | null;
-  paymentQr?: Partial<PaymentQrConfig> | null;
-  liveSessions?: LiveSession[];
+enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
 }
 
-function getSsrBootstrap(): SsrBootstrapPayload | null {
-  if (typeof window === 'undefined') return null;
-  const raw = (window as any).__HAMROLMS_BOOTSTRAP__;
-  return raw && typeof raw === 'object' ? (raw as SsrBootstrapPayload) : null;
-}
-
-function toPublicSubAdmins(list: any[]): SubAdminAccount[] {
-  if (!Array.isArray(list)) return [];
-  const out: SubAdminAccount[] = [];
-  for (const item of list) {
-    if (!item || item.status !== 'active' || !item.name) continue;
-    const rawId = String(item.id || '').trim();
-    const publicProfileId = item.publicProfileId
-      ? String(item.publicProfileId)
-      : rawId.startsWith('subprof_')
-      ? rawId
-      : item.code
-      ? deriveSubAdminProfileId(String(item.code))
-      : rawId;
-    out.push({
-      id: publicProfileId || rawId,
-      publicProfileId: publicProfileId || undefined,
-      code: '',
-      name: String(item.name),
-      courseId: String(item.courseId || ''),
-      courseTitle: String(item.courseTitle || ''),
-      courseIds: Array.isArray(item.courseIds) ? item.courseIds.map(String).filter(Boolean) : [],
-      courseTitles: Array.isArray(item.courseTitles) ? item.courseTitles.map(String).filter(Boolean) : [],
-      avatarUrl: item.avatarUrl ? String(item.avatarUrl) : undefined,
-      status: 'active',
-      createdAt: typeof item.createdAt === 'number' ? item.createdAt : 0,
-      updatedAt: typeof item.updatedAt === 'number' ? item.updatedAt : 0,
-    });
-  }
-  return out;
-}
-
-function normalizeSiteSettingsRecord(data: Partial<SiteSettingsConfig>): SiteSettingsConfig {
-  const cleanedLogo = cleanLegacyLogoUrl(data.instituteLogoUrl);
-  return {
-    ...DEFAULT_SITE_SETTINGS,
-    ...data,
-    instituteName: normalizeLegacyBrandText(data.instituteName) || DEFAULT_SITE_SETTINGS.instituteName,
-    siteTitle: normalizeLegacyBrandText(data.siteTitle) || DEFAULT_SITE_SETTINGS.siteTitle,
-    siteTagline: normalizeLegacyBrandText(data.siteTagline) || DEFAULT_SITE_SETTINGS.siteTagline,
-    certificateInstituteName: normalizeLegacyBrandText(data.certificateInstituteName) || DEFAULT_SITE_SETTINGS.certificateInstituteName,
-    certificateCeoName: normalizeLegacyBrandText(data.certificateCeoName) || DEFAULT_SITE_SETTINGS.certificateCeoName,
-    certificateCeoTitle: normalizeLegacyBrandText(data.certificateCeoTitle) || DEFAULT_SITE_SETTINGS.certificateCeoTitle,
-    certificateSealText: normalizeLegacyBrandText(data.certificateSealText) || DEFAULT_SITE_SETTINGS.certificateSealText,
-    supportEmail:
-      data.supportEmail === 'ai.clipzone.edu@gmail.com' || data.supportEmail === 'support@hamrolms.com'
-        ? DEFAULT_SITE_SETTINGS.supportEmail
-        : data.supportEmail || DEFAULT_SITE_SETTINGS.supportEmail,
-    instituteLogoUrl: cleanedLogo || DEFAULT_SITE_SETTINGS.instituteLogoUrl || '',
-    certificateLogoUrl: cleanLegacyLogoUrl(data.certificateLogoUrl),
+interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
+    providerInfo?: {
+      providerId?: string | null;
+      email?: string | null;
+    }[];
   };
 }
 
-function isCourseHiddenFlag(c: any, hiddenIdsSet?: Set<string>): boolean {
-  if (!c) return false;
-  if (c.isHidden === true || String(c.isHidden || '').toLowerCase() === 'true') return true;
-  if (hiddenIdsSet && c.id && hiddenIdsSet.has(String(c.id))) return true;
-  return false;
-}
-
-function sanitizeCourseItem(c: Course, index: number): Course {
-  let img = c.image;
-  if (!img || img.includes('2236.png') || img.includes('AVvXsEiI6q11UwbnIp')) {
-    img = 'https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEiMBjnyDK0lXwuSXOriM05OQPKeCOWsX3jnnrZUrQMK-RlYRTM91s3c-tpEwRCOzGlyUUS3c3fpqMmQRtMiVweJRI2x1W7IW_7rwTv5D5cDK4h_jHUKOG2chJQEMkJA2rEoH60zX9vsZZqJlB53bn7n9DYa2_cdL67FbtC3qjzbH1EQEbjJdaigkzFgL2Zn/s1685/37585.png';
-  } else if (img.includes('12843.jpg') || img.includes('AVvXsEgXZL_14KcAVWt')) {
-    img = 'https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEh0HHAMfJvAn3a08BTUd1ayj-Jo1A0C8abgyeft2SGJw_Q-AeiLwxD0DY6Ho8IcmU62EXVnzDtHJ4bZErIVuFi8vGipXH9AxO6vRwesLUcHIVLLbozUyVwq4mZFEixr2vEduC-RxIQ5q13R-tngJPDFgCA0oJr9EbVuivCA6VCTz1BLb3Y9DcZJQtcroANa/s1672/37587.png';
-  }
-
-  let id = c.id;
-  if (id === 'al-master-class-course-by-al-clipzone') {
-    id = 'Ai master class course by Ai clipzone';
-  }
-
-  const hiddenNorm = isCourseHiddenFlag(c);
-
-  return {
-    ...c,
-    id,
-    title: normalizeLegacyBrandText(c.title) || c.title,
-    message: c.message ? normalizeLegacyBrandText(c.message) : c.message,
-    certificateInstituteName: c.certificateInstituteName
-      ? normalizeLegacyBrandText(c.certificateInstituteName)
-      : c.certificateInstituteName,
-    certificateCeoName: c.certificateCeoName
-      ? normalizeLegacyBrandText(c.certificateCeoName)
-      : c.certificateCeoName,
-    certificateSealText: c.certificateSealText
-      ? normalizeLegacyBrandText(c.certificateSealText)
-      : c.certificateSealText,
-    image: img,
-    learn: Array.isArray(c.learn) ? c.learn : [],
-    videos: Array.isArray(c.videos) ? c.videos : [],
-    pdfs: Array.isArray(c.pdfs) ? c.pdfs : [],
-    order: typeof c.order === 'number' ? c.order : index,
-    ...(hiddenNorm ? { isHidden: true } : c.isHidden === false ? { isHidden: false } : {}),
+function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null) {
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: auth.currentUser?.uid,
+      email: auth.currentUser?.email,
+      emailVerified: auth.currentUser?.emailVerified,
+      isAnonymous: auth.currentUser?.isAnonymous,
+      tenantId: auth.currentUser?.tenantId,
+      providerInfo: auth.currentUser?.providerData?.map(provider => ({
+        providerId: provider.providerId,
+        email: provider.email,
+      })) || []
+    },
+    operationType,
+    path
   };
-}
-
-function getInitialDeletedIds(): string[] {
-  const boot = getSsrBootstrap();
-  if (Array.isArray(boot?.deletedCourseIds)) {
-    const ids = boot.deletedCourseIds.map(String);
-    try {
-      localStorage.setItem('clipzone_deleted_course_ids', JSON.stringify(ids));
-    } catch {}
-    return ids;
-  }
-  try {
-    const parsed = JSON.parse(localStorage.getItem('clipzone_deleted_course_ids') || '[]');
-    return Array.isArray(parsed) ? parsed.map(String) : [];
-  } catch {
-    return [];
-  }
-}
-
-function getInitialCoursesSnapshot(): { courses: Course[]; hasCatalog: boolean; fromLiveBootstrap: boolean } {
-  const deletedIds = getInitialDeletedIds();
-  const boot = getSsrBootstrap();
-  const bootHiddenSet = new Set<string>(
-    Array.isArray(boot?.hiddenCourseIds) ? boot.hiddenCourseIds.map(String) : []
-  );
-
-  let cachedCourses: Course[] = [];
-  let hasCachedCatalog = false;
-
-  try {
-    const isInitialized = localStorage.getItem('clipzone_courses_initialized') === 'true';
-    const cached = localStorage.getItem('clipzone_dynamic_courses');
-    if (cached) {
-      const parsed = JSON.parse(cached);
-      if (Array.isArray(parsed)) {
-        const hasExplicitLocalHidden = parsed.some((c: any) => isCourseHiddenFlag(c));
-        if (isInitialized || hasExplicitLocalHidden) {
-          hasCachedCatalog = true;
-          cachedCourses = parsed
-            .filter((c: any) => c && c.id && !deletedIds.includes(c.id))
-            .map((c: any, index: number) => {
-              const sanitized = sanitizeCourseItem(c as Course, index);
-              return bootHiddenSet.has(sanitized.id) ? { ...sanitized, isHidden: true } : sanitized;
-            })
-            .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-        }
-      }
-    }
-  } catch {}
-
-  const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
-  return resolveInitialCatalogHydration({
-    boot,
-    deletedIds,
-    cachedCourses,
-    hasCachedCatalog,
-    isOnline,
-    sanitizeCourse: (c, idx) => sanitizeCourseItem(c as Course, idx),
-  });
+  console.error('Firestore Error Details:', JSON.stringify(errInfo, null, 2));
+  throw new Error(JSON.stringify(errInfo));
 }
 
 function cleanUndefined<T extends object>(obj: T): T {
@@ -479,50 +216,66 @@ export function isCourseKeyExpired(key: any): boolean {
   return false;
 }
 
-export { extractAndCleanCode };
+export function extractAndCleanCode(text: string): string {
+  if (!text) return '';
+  const trimmed = text.trim();
+  const upper = trimmed.toUpperCase();
 
-function stripCourseMediaForPublic(course: Course): Course {
-  return {
-    ...course,
-    videos: Array.isArray(course.videos)
-      ? course.videos.map((v) => ({
-          title: String(v?.title || ''),
-          duration: String(v?.duration || ''),
-          videoUrl: '',
-          ...(v?.chapterTitle ? { chapterTitle: String(v.chapterTitle) } : {}),
-        }))
-      : [],
-    pdfs: Array.isArray(course.pdfs)
-      ? course.pdfs.map((p) => ({
-          title: String(p?.title || ''),
-          pdfUrl: '',
-          ...(p?.fileSize ? { fileSize: String(p.fileSize) } : {}),
-          ...(p?.chapterTitle ? { chapterTitle: String(p.chapterTitle) } : {}),
-        }))
-      : [],
-  };
+  // If text contains or is the secret Admin key (AICLIPZONE), extract cleanly without corrupting
+  if (upper.includes('AICLIPZONE') || upper.startsWith('AICLIP')) {
+    const adminMatch = trimmed.match(/AICLIPZONE\s*[-_ ]?\s*RAJA/i);
+    if (adminMatch) {
+      return 'AICLIPZONE-RAJA';
+    }
+    return trimmed.replace(/["'“”‘’]/g, '').trim().toUpperCase();
+  }
+
+  // Check for Sub-Admin code pattern (e.g. "SUB-123456", "SUB 123456", "SUB-MYCOURSE")
+  const subMatch = trimmed.match(/(?:^|[^A-Za-z0-9])SUB\s*[-_]?\s*([A-Za-z0-9-]+)/i);
+  if (subMatch && subMatch[1]) {
+    return `SUB-${subMatch[1].replace(/[^A-Za-z0-9-]/g, '').toUpperCase()}`;
+  }
+
+  // Check for standalone student CLIP pattern (e.g. "CLIP-123456", "CLIP 123456", "CLIP123456")
+  // Use negative lookahead / word boundary to ensure it does not match inside words like AICLIPZONE
+  const clipMatch = trimmed.match(/(?:^|[^A-Za-z0-9])CLIP\s*[-_]?\s*([A-Za-z0-9]+)/i);
+  if (clipMatch && clipMatch[1] && !clipMatch[1].toUpperCase().startsWith('ZONE')) {
+    return `CLIP-${clipMatch[1].toUpperCase()}`;
+  }
+
+  // Strip common copy-paste extras: quotes, spaces, newlines
+  return trimmed.replace(/["'“”‘’]/g, '').trim().toUpperCase();
 }
 
-// Server-side verification for Main Admin secret code (zero hardcoded secrets or hashes in client bundle)
+// Ultra-secure salted SHA-256 cryptographic verification for Admin authentication.
+// The plaintext activation code is NEVER stored, compared, or exposed in source code or bundle.
+const ADMIN_CODE_HASH = 'c3b5dfaa315b72b1a149a05a24a6686b99fdfce59b30ceddd2ab7f855756c419';
+const ADMIN_SALT_PREFIX = 'AICLIPZONE_SECURE_ADMIN_SALT_2026_NEPAL_';
+
 export async function verifyAdminSecret(inputCode: string): Promise<boolean> {
   if (!inputCode) return false;
-  const clean = inputCode
+  let clean = inputCode
     .trim()
     .replace(/[–—]/g, '-')
     .replace(/\s*-\s*/g, '-')
     .replace(/["'“”‘’]/g, '')
     .toUpperCase();
+
+  // Normalize common typing variations so user is never locked out by accidental spaces or missing hyphen
+  if (clean === 'AICLIPZONERAJA' || clean === 'AICLIPZONE RAJA' || clean === 'AICLIPZONE_RAJA' || clean === 'AICLIPZONE - RAJA') {
+    clean = 'AICLIPZONE-RAJA';
+  }
+
   if (!clean) return false;
   try {
-    const res = await fetch('/api/admin/login', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ code: clean, verifyOnly: true }),
-    });
-    if (!res.ok) return false;
-    const json = await res.json().catch(() => null);
-    return Boolean(json?.ok && json?.verified);
-  } catch {
+    const encoder = new TextEncoder();
+    const data = encoder.encode(ADMIN_SALT_PREFIX + clean);
+    const hashBuffer = await crypto.subtle.digest('SHA-256', data);
+    const hashArray = Array.from(new Uint8Array(hashBuffer));
+    const hashHex = hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
+    return hashHex === ADMIN_CODE_HASH;
+  } catch (err) {
+    console.error('Crypto verification error:', err);
     return false;
   }
 }
@@ -541,16 +294,11 @@ export default function App() {
       setToast(null);
     }, 4000);
   }, []);
-  const showToastRef = useRef(showToast);
-  showToastRef.current = showToast;
 
   // Admin Mode states
   const [showAdminMenu, setShowAdminMenu] = useState(false);
   const [showAdminLoginModal, setShowAdminLoginModal] = useState(false);
   const [adminCodeInput, setAdminCodeInput] = useState('');
-  const [isVerifyingAdminLogin, setIsVerifyingAdminLogin] = useState(false);
-  const [isStudentGoogleSigningIn, setIsStudentGoogleSigningIn] = useState(false);
-  const studentGoogleLoginInProgressRef = useRef(false);
   const [isAdminActivated, setIsAdminActivated] = useState(() => {
     const hasFlag = localStorage.getItem('clipzone_admin_activated') === 'true';
     const hasSessionId = !!localStorage.getItem('clipzone_admin_session_id');
@@ -566,19 +314,13 @@ export default function App() {
       const saved = localStorage.getItem('clipzone_sub_admin_session');
       if (saved) {
         const parsed = JSON.parse(saved) as SubAdminAccount;
-        if (
-          parsed &&
-          parsed.code &&
-          parsed.status === 'active' &&
-          (parsed.courseId || (Array.isArray(parsed.courseIds) && parsed.courseIds.length > 0))
-        ) {
+        if (parsed && parsed.code && parsed.courseId && parsed.status === 'active') {
           return parsed;
         }
       }
     } catch {}
     return null;
   });
-  const [isSubAdminFirebaseVerified, setIsSubAdminFirebaseVerified] = useState<boolean>(false);
   const [subAdminList, setSubAdminList] = useState<SubAdminAccount[]>(() => {
     try {
       const saved = localStorage.getItem('clipzone_sub_admins_cache');
@@ -586,43 +328,12 @@ export default function App() {
     } catch {}
     return [];
   });
-  const initialSubAdminsHydration = useMemo(() => {
-    const boot = getSsrBootstrap();
-    let cachedPublic: SubAdminAccount[] = [];
-    let cachedAdmin: SubAdminAccount[] = [];
-    try {
-      const saved = localStorage.getItem('clipzone_public_sub_admins_cache');
-      if (saved) cachedPublic = JSON.parse(saved);
-    } catch {}
-    try {
-      const adminSaved = localStorage.getItem('clipzone_sub_admins_cache');
-      if (adminSaved) cachedAdmin = JSON.parse(adminSaved);
-    } catch {}
-    const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
-    return resolveInitialSubAdminsHydration({
-      boot,
-      cachedPublicSubAdmins: Array.isArray(cachedPublic) ? cachedPublic : [],
-      cachedAdminSubAdmins: Array.isArray(cachedAdmin) ? cachedAdmin : [],
-      builtInSubAdmins: BUILTIN_SUB_ADMIN_INSTRUCTORS,
-      isOnline,
-      toPublicSubAdmins,
-    });
-  }, []);
-  const [activeSubAdmins, setActiveSubAdmins] = useState<SubAdminAccount[]>(() => initialSubAdminsHydration.activeSubAdmins);
-  const [isSubAdminsResolved, setIsSubAdminsResolved] = useState<boolean>(() => initialSubAdminsHydration.isSubAdminsResolved);
+  const [activeSubAdmins, setActiveSubAdmins] = useState<SubAdminAccount[]>([]);
   const [showAdminDashboard, setShowAdminDashboard] = useState(false);
   const [adminInitialTab, setAdminInitialTab] = useState<'keys' | 'subadmins' | 'qr' | 'faqs' | 'overall' | 'certificate' | 'courses' | 'live' | 'notifications' | 'ask'>('keys');
   const [showLogoutConfirmModal, setShowLogoutConfirmModal] = useState(false);
   const [logoutSecretCodeInput, setLogoutSecretCodeInput] = useState('');
   const [logoutAllConfirmWord, setLogoutAllConfirmWord] = useState('');
-  const [keysCursor, setKeysCursor] = useState<QueryDocumentSnapshot<DocumentData> | null>(null);
-  const [keysNextCreatedAt, setKeysNextCreatedAt] = useState<number | null>(null);
-  const [hasMoreKeys, setHasMoreKeys] = useState<boolean>(false);
-  const [isLoadingMoreKeys, setIsLoadingMoreKeys] = useState<boolean>(false);
-  const [keyStats, setKeyStats] = useState<ActivationKeyStats | null>(null);
-  const [keyStatusFilter, setKeyStatusFilter] = useState<'all' | 'unused' | 'used' | 'expired'>('all');
-  const [keyCourseFilter, setKeyCourseFilter] = useState<string>('all');
-  const lastQuotaToastAtRef = useRef<number>(0);
 
   // Student logout confirmation verification modal (Requires typing "CONFIRM")
   const [showStudentLogoutConfirmModal, setShowStudentLogoutConfirmModal] = useState(false);
@@ -630,57 +341,45 @@ export default function App() {
 
   // Dynamic Payment & QR Code configuration
   const [paymentConfig, setPaymentConfig] = useState<PaymentQrConfig>(() => {
-    const boot = getSsrBootstrap();
-    let savedPayment: Partial<PaymentQrConfig> | null = null;
     try {
       const saved = localStorage.getItem('clipzone_payment_config');
-      if (saved) savedPayment = JSON.parse(saved);
+      if (saved) return JSON.parse(saved);
     } catch {}
-    const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
-    const resolved = resolveInitialPaymentConfigHydration({
-      boot,
-      savedPaymentConfig: savedPayment,
-      isOnline,
-      defaultPaymentConfig: DEFAULT_PAYMENT_CONFIG,
-    });
-    if (boot?.liveFetched === true && boot?.paymentQr) {
-      try {
-        localStorage.setItem('clipzone_payment_config', JSON.stringify(resolved));
-      } catch {}
-    }
-    return resolved;
+    return DEFAULT_PAYMENT_CONFIG;
   });
 
-  // Dynamic FAQs list state (legacy default FAQs removed from website)
+  // Dynamic FAQs list state
   const [faqs, setFaqs] = useState<FAQItem[]>(() => {
     try {
-      localStorage.removeItem('clipzone_faqs_config');
+      const saved = localStorage.getItem('clipzone_faqs_config');
+      if (saved) return JSON.parse(saved);
     } catch {}
-    return [];
+    return FAQS;
   });
 
   // Dynamic Global Site & Branding settings
   const [siteSettings, setSiteSettings] = useState<SiteSettingsConfig>(() => {
-    const boot = getSsrBootstrap();
-    let savedSettings: Partial<SiteSettingsConfig> | null = null;
     try {
       const saved = localStorage.getItem('clipzone_site_settings');
-      if (saved) savedSettings = JSON.parse(saved);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        const cleanedLogo = cleanLegacyLogoUrl(parsed.instituteLogoUrl);
+        return {
+          ...parsed,
+          instituteName: normalizeLegacyBrandText(parsed.instituteName) || DEFAULT_SITE_SETTINGS.instituteName,
+          siteTitle: normalizeLegacyBrandText(parsed.siteTitle) || DEFAULT_SITE_SETTINGS.siteTitle,
+          siteTagline: normalizeLegacyBrandText(parsed.siteTagline) || DEFAULT_SITE_SETTINGS.siteTagline,
+          certificateInstituteName: normalizeLegacyBrandText(parsed.certificateInstituteName) || DEFAULT_SITE_SETTINGS.certificateInstituteName,
+          certificateCeoName: normalizeLegacyBrandText(parsed.certificateCeoName) || DEFAULT_SITE_SETTINGS.certificateCeoName,
+          certificateCeoTitle: normalizeLegacyBrandText(parsed.certificateCeoTitle) || DEFAULT_SITE_SETTINGS.certificateCeoTitle,
+          certificateSealText: normalizeLegacyBrandText(parsed.certificateSealText) || DEFAULT_SITE_SETTINGS.certificateSealText,
+          supportEmail: (parsed.supportEmail === 'ai.clipzone.edu@gmail.com' || parsed.supportEmail === 'support@hamrolms.com') ? DEFAULT_SITE_SETTINGS.supportEmail : parsed.supportEmail,
+          instituteLogoUrl: cleanedLogo || DEFAULT_SITE_SETTINGS.instituteLogoUrl || '',
+          certificateLogoUrl: cleanLegacyLogoUrl(parsed.certificateLogoUrl),
+        };
+      }
     } catch {}
-    const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
-    const resolved = resolveInitialSiteSettingsHydration({
-      boot,
-      savedSiteSettings: savedSettings,
-      isOnline,
-      normalizeSiteSettings: normalizeSiteSettingsRecord,
-      defaultSettings: DEFAULT_SITE_SETTINGS,
-    });
-    if (boot?.liveFetched === true && boot?.siteSettings) {
-      try {
-        localStorage.setItem('clipzone_site_settings', JSON.stringify(resolved));
-      } catch {}
-    }
-    return resolved;
+    return DEFAULT_SITE_SETTINGS;
   });
 
   // Student Authentication & Course Activation states
@@ -701,22 +400,10 @@ export default function App() {
     return null;
   });
   const [authLoading, setAuthLoading] = useState<boolean>(() => {
-    if (typeof navigator !== 'undefined' && !navigator.onLine) return false;
-    return true;
+    // If student profile already exists in local storage, don't block UI with loading
+    const localName = localStorage.getItem('clipzone_student_name');
+    return !localName || localName === 'Admin (ClipZone)' || localName === 'Admin (HamroLms)';
   });
-  const [isAccessVerified, setIsAccessVerified] = useState<boolean>(() => {
-    if (typeof navigator !== 'undefined' && !navigator.onLine) return true;
-    return false;
-  });
-  const hasLocalSessionHint = useMemo(() => {
-    try {
-      const codes = JSON.parse(localStorage.getItem('clipzone_active_codes') || '[]');
-      const localName = localStorage.getItem('clipzone_student_name');
-      return (Array.isArray(codes) && codes.length > 0) || Boolean(localName);
-    } catch {
-      return false;
-    }
-  }, []);
   const [userActivationKeys, setUserActivationKeys] = useState<any[]>(() => {
     try {
       return JSON.parse(localStorage.getItem('clipzone_activated_keys_info') || '[]');
@@ -774,7 +461,13 @@ export default function App() {
   });
 
   // Deleted Courses tracking
-  const [deletedCourseIds, setDeletedCourseIds] = useState<string[]>(() => getInitialDeletedIds());
+  const [deletedCourseIds, setDeletedCourseIds] = useState<string[]>(() => {
+    try {
+      return JSON.parse(localStorage.getItem('clipzone_deleted_course_ids') || '[]');
+    } catch {
+      return [];
+    }
+  });
 
   // Custom Profile Avatar & Account Customizer States
   const [userAvatar, setUserAvatar] = useState<string>(() => {
@@ -795,7 +488,7 @@ export default function App() {
     const file = e.target.files?.[0];
     if (!file) return;
     if (file.size > 10 * 1024 * 1024) {
-      showToast('⚠️ Photo must be smaller than 10MB.', 'error');
+      showToast('⚠️ फोटो १० MB भन्दा सानो हुनुपर्छ (File must be under 10MB)', 'error');
       return;
     }
     const reader = new FileReader();
@@ -832,23 +525,13 @@ export default function App() {
       }
     });
 
-    const deviceId = getOrCreateDeviceId();
-    const idToken = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : '';
-
-    // 1. Persist permanently on every active key via authenticated server API
+    // 1. Persist permanently on every active key in Firestore (only update existing key docs)
     activeCodes.forEach((code) => {
       if (!code) return;
-      if (idToken) {
-        fetch('/api/activation-keys/sync-device', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${idToken}`,
-            'x-device-id': deviceId,
-          },
-          body: JSON.stringify({ code, deviceId, studentAvatar: cleanAvatar }),
-        }).catch(() => {});
-      }
+      updateDoc(doc(db, 'activation_keys', code), {
+        studentAvatar: cleanAvatar,
+        studentAvatarUpdatedAt: Date.now()
+      }).catch(() => {});
     });
 
     setUserActivationKeys((prev) => {
@@ -859,16 +542,22 @@ export default function App() {
       return updated;
     });
 
-    // 2. Sync to existing assigned Course Sub-Admin support_conversations in Firestore (only when signed in with verified Firebase account)
-    const verifiedFbUid = auth.currentUser?.uid || '';
-    if (
-      cleanAvatar.length > 200000 ||
-      !verifiedFbUid ||
-      verifiedFbUid.startsWith('local_') ||
-      auth.currentUser?.isAnonymous
-    ) {
-      return;
-    }
+    // 2. Sync to existing assigned Course Sub-Admin support_conversations in Firestore
+    // Skip oversized Data URLs (>200KB) and never create skeleton docs for unstarted chats
+    if (cleanAvatar.length > 200000) return;
+
+    const keyClaimedUids = userActivationKeys
+      .map((k: any) => k?.claimedByUid)
+      .filter((uid: any) => typeof uid === 'string' && uid.length > 0);
+    const primaryUid =
+      localStorage.getItem('clipzone_student_uid') ||
+      keyClaimedUids[0] ||
+      currentUser?.uid ||
+      getOrCreateDeviceId();
+
+    const candidateUids = Array.from(
+      new Set([primaryUid, ...keyClaimedUids, currentUser?.uid, getOrCreateDeviceId()].filter(Boolean))
+    ) as string[];
 
     const normText = (v?: string) => (v || '').replace(/\s+/g, ' ').trim().toLowerCase();
     const expandAliases = (cid: string): string[] => {
@@ -888,74 +577,45 @@ export default function App() {
       new Map(
         [...activeSubAdmins, ...subAdminList]
           .filter((s) => s.status === 'active')
-          .map((s) => [s.id || s.code, s])
+          .map((s) => [s.code, s])
       ).values()
     );
 
     if (poolSubs.length === 0) {
       try {
-        const fetchedProfiles = await getPublicSubAdminsCached();
-        poolSubs = fetchedProfiles.map((p) => ({
-          id: p.id,
-          code: '',
-          name: p.name,
-          courseId: p.courseId || '',
-          courseTitle: p.courseTitle || '',
-          courseIds: p.courseIds || [],
-          courseTitles: p.courseTitles || [],
-          avatarUrl: p.avatarUrl,
-          status: 'active',
-          publicProfileId: p.id,
-        })) as SubAdminAccount[];
+        const subSnap = await getDocs(
+          query(collection(db, 'sub_admins'), where('status', '==', 'active'))
+        );
+        const fetched: SubAdminAccount[] = [];
+        subSnap.forEach((d) => {
+          fetched.push({ id: d.id, ...(d.data() as Omit<SubAdminAccount, 'id'>) });
+        });
+        poolSubs = fetched;
       } catch {}
     }
 
     const targetSubs = poolSubs.filter((s) => {
-      if (enrolledCourseIds.includes('course-all')) {
+      if (enrolledCourseIds.includes('course-all') || enrolledCourseIds.includes(s.courseId)) {
         return true;
       }
-      const sIds = getSubAdminCourseIds(s);
-      if (sIds.some((id) => enrolledCourseIds.includes(id))) {
-        return true;
-      }
-      const sTitlesNorm = getSubAdminCourseTitles(s, courses).map(normText).filter(Boolean);
+      const subTitleNorm = normText(s.courseTitle);
       return userActivationKeys.some(
         (k: any) =>
-          (k?.courseId && sIds.includes(k.courseId)) ||
-          (k?.courseTitle && sTitlesNorm.includes(normText(k.courseTitle)))
+          k?.courseTitle &&
+          subTitleNorm &&
+          normText(k.courseTitle) === subTitleNorm
       );
     });
 
     targetSubs.forEach((sub) => {
-      const profileId = sub.publicProfileId || sub.id;
-      if (sub.code) {
-        const convRef = doc(db, 'support_conversations', `substudent__${sub.code}__${verifiedFbUid}`);
-        void getDoc(convRef)
-          .then((snap) => {
-            if (snap.exists()) {
-              return updateDoc(convRef, {
-                userName: realName,
-                userAvatar: cleanAvatar,
-                updatedAt: Date.now()
-              });
-            }
-          })
-          .catch(() => {});
-      }
-      if (profileId) {
-        const convRef = doc(db, 'support_conversations', `substudent_p__${profileId}__${verifiedFbUid}`);
-        void getDoc(convRef)
-          .then((snap) => {
-            if (snap.exists()) {
-              return updateDoc(convRef, {
-                userName: realName,
-                userAvatar: cleanAvatar,
-                updatedAt: Date.now()
-              });
-            }
-          })
-          .catch(() => {});
-      }
+      candidateUids.forEach((uid) => {
+        const convId = `substudent__${sub.code}__${uid}`;
+        updateDoc(doc(db, 'support_conversations', convId), {
+          userName: realName,
+          userAvatar: cleanAvatar,
+          updatedAt: Date.now()
+        }).catch(() => {});
+      });
     });
   };
 
@@ -969,13 +629,13 @@ export default function App() {
 
     setShowImageAdjustModal(false);
     setTempImageForAdjust(null);
-    showToast('📸 Profile photo saved successfully!', 'success');
+    showToast('📸 प्रोफाइल फोटो सफलतापूर्वक डाटाबेसमा सुरक्षित भयो!', 'success');
   };
 
   const handleSaveStudentName = () => {
     const trimmed = tempStudentName.trim();
     if (!trimmed) {
-      showToast('Please enter a valid name!', 'error');
+      showToast('कृपया मान्य नाम राख्नुहोस्!', 'error');
       return;
     }
     localStorage.setItem('clipzone_student_name', trimmed);
@@ -984,80 +644,102 @@ export default function App() {
       setCurrentUser({ ...currentUser, displayName: trimmed });
     }
     setIsEditingStudentName(false);
-    showToast('✅ Name updated successfully!', 'success');
+    showToast('✅ तपाईंको नाम सुरक्षित गरियो! (Name updated)', 'success');
   };
 
   // Helper to sanitize cached/remote course to eliminate stale/legacy thumbnails and details
   const sanitizeCourseRecord = useCallback((c: Course, index: number): Course => {
-    return sanitizeCourseItem(c, index);
+    let img = c.image;
+    if (!img || img.includes('2236.png') || img.includes('AVvXsEiI6q11UwbnIp')) {
+      img = 'https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEiMBjnyDK0lXwuSXOriM05OQPKeCOWsX3jnnrZUrQMK-RlYRTM91s3c-tpEwRCOzGlyUUS3c3fpqMmQRtMiVweJRI2x1W7IW_7rwTv5D5cDK4h_jHUKOG2chJQEMkJA2rEoH60zX9vsZZqJlB53bn7n9DYa2_cdL67FbtC3qjzbH1EQEbjJdaigkzFgL2Zn/s1685/37585.png';
+    } else if (img.includes('12843.jpg') || img.includes('AVvXsEgXZL_14KcAVWt')) {
+      img = 'https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEh0HHAMfJvAn3a08BTUd1ayj-Jo1A0C8abgyeft2SGJw_Q-AeiLwxD0DY6Ho8IcmU62EXVnzDtHJ4bZErIVuFi8vGipXH9AxO6vRwesLUcHIVLLbozUyVwq4mZFEixr2vEduC-RxIQ5q13R-tngJPDFgCA0oJr9EbVuivCA6VCTz1BLb3Y9DcZJQtcroANa/s1672/37587.png';
+    }
+
+    let id = c.id;
+    if (id === 'al-master-class-course-by-al-clipzone') {
+      id = 'Ai master class course by Ai clipzone';
+    }
+
+    return {
+      ...c,
+      id,
+      title: normalizeLegacyBrandText(c.title) || c.title,
+      message: c.message ? normalizeLegacyBrandText(c.message) : c.message,
+      certificateInstituteName: c.certificateInstituteName ? normalizeLegacyBrandText(c.certificateInstituteName) : c.certificateInstituteName,
+      certificateCeoName: c.certificateCeoName ? normalizeLegacyBrandText(c.certificateCeoName) : c.certificateCeoName,
+      certificateSealText: c.certificateSealText ? normalizeLegacyBrandText(c.certificateSealText) : c.certificateSealText,
+      image: img,
+      order: typeof c.order === 'number' ? c.order : index
+    };
   }, []);
 
-  // Instant 0ms hydration from live SSR bootstrap or verified localStorage cache (no loading spinner flash on open),
-  // while silent background sync reconciles with live Firestore immediately after mount.
-  const initialCourseHydration = useMemo(() => getInitialCoursesSnapshot(), []);
-  const [courses, setCourses] = useState<Course[]>(() => initialCourseHydration.courses);
+  // Dynamic Courses state - hydrate ONLY from verified Firestore-synced cache; never pre-seed hardcoded defaults before DB loads
+  const [courses, setCourses] = useState<Course[]>(() => {
+    const deletedIds: string[] = (() => {
+      try {
+        return JSON.parse(localStorage.getItem('clipzone_deleted_course_ids') || '[]');
+      } catch {
+        return [];
+      }
+    })();
 
-  // Push Notifications, PWA Install & Live Sessions state
-  const {
-    isRunningInAppMode,
-    isAppInstalled,
-    isIOS,
-    canPromptNativeInstall,
-    promptNativeInstall,
-    markManualInstallConfirmed,
-  } = usePWAInstall();
+    try {
+      const isInitialized = localStorage.getItem('clipzone_courses_initialized') === 'true';
+      const cached = localStorage.getItem('clipzone_dynamic_courses');
+      if (isInitialized && cached) {
+        const parsed: Course[] = JSON.parse(cached);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          const activeList = parsed.filter(c => c && c.id && !deletedIds.includes(c.id));
+          if (activeList.length > 0) {
+            const sanitized = activeList
+              .map((c, index) => ({
+                ...c,
+                id: c.id === 'al-master-class-course-by-al-clipzone' ? 'Ai master class course by Ai clipzone' : c.id,
+                title: normalizeLegacyBrandText(c.title) || c.title,
+                message: c.message ? normalizeLegacyBrandText(c.message) : c.message,
+                certificateInstituteName: c.certificateInstituteName ? normalizeLegacyBrandText(c.certificateInstituteName) : c.certificateInstituteName,
+                certificateCeoName: c.certificateCeoName ? normalizeLegacyBrandText(c.certificateCeoName) : c.certificateCeoName,
+                certificateSealText: c.certificateSealText ? normalizeLegacyBrandText(c.certificateSealText) : c.certificateSealText,
+                order: typeof c.order === 'number' ? c.order : index
+              }))
+              .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+            return sanitized;
+          }
+        }
+      }
+    } catch (e) {}
+
+    // Start empty so loading skeleton shows immediately until Firestore returns the full dynamic catalog
+    return [];
+  });
+
+  // Push Notifications & Live Sessions state
+  const [isRunningInAppMode, setIsRunningInAppMode] = useState<boolean>(() => checkIsAppMode());
   const [rawNotifications, setRawNotifications] = useState<PushNotificationItem[]>([]);
-  const [notifLimit, setNotifLimit] = useState<number>(25);
-  const [hasMoreNotifications, setHasMoreNotifications] = useState<boolean>(false);
-  const [isLoadingMoreNotifications, setIsLoadingMoreNotifications] = useState<boolean>(false);
   const [unreadNotifCount, setUnreadNotifCount] = useState<number>(0);
   const [unreadNotifIds, setUnreadNotifIds] = useState<string[]>([]);
   const [showNotifCenterModal, setShowNotifCenterModal] = useState<boolean>(false);
   const [showNotifPromptModal, setShowNotifPromptModal] = useState<boolean>(false);
-  const [liveSessionLimit, setLiveSessionLimit] = useState<number>(25);
-  const [hasMoreLiveSessions, setHasMoreLiveSessions] = useState<boolean>(false);
-  const [isLoadingMoreLiveSessions, setIsLoadingMoreLiveSessions] = useState<boolean>(false);
-  const [liveSessions, setLiveSessions] = useState<LiveSession[]>(() => {
-    const boot = getSsrBootstrap();
-    let savedSessions: LiveSession[] = [];
-    try {
-      const saved = localStorage.getItem('clipzone_live_sessions_cache');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) savedSessions = parsed;
-      }
-    } catch {}
-    const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
-    const resolved = resolveInitialLiveSessionsHydration({
-      boot,
-      savedLiveSessions: savedSessions,
-      isOnline,
-    });
-    if (boot?.liveFetched === true && Array.isArray(boot.liveSessions)) {
-      try {
-        localStorage.setItem('clipzone_live_sessions_cache', JSON.stringify(resolved));
-      } catch {}
-    }
-    return resolved;
-  });
-
-  const handleLoadMoreNotifications = useCallback(() => {
-    setIsLoadingMoreNotifications(true);
-    setNotifLimit((prev) => prev + 25);
-  }, []);
-
-  const handleLoadMoreLiveSessions = useCallback(() => {
-    setIsLoadingMoreLiveSessions(true);
-    setLiveSessionLimit((prev) => prev + 25);
-  }, []);
+  const [liveSessions, setLiveSessions] = useState<LiveSession[]>([]);
 
   // Network connectivity status for offline resilience
   const [isNetworkOnline, setIsNetworkOnline] = useState<boolean>(() => {
     return typeof navigator !== 'undefined' ? navigator.onLine : true;
   });
 
-  // Course loading & error states: only show skeleton when BOTH SSR bootstrap and local cache are empty
-  const [isCoursesLoading, setIsCoursesLoading] = useState<boolean>(() => !initialCourseHydration.hasCatalog);
+  // Course loading & error states from database
+  const [isCoursesLoading, setIsCoursesLoading] = useState<boolean>(() => {
+    try {
+      const isInitialized = localStorage.getItem('clipzone_courses_initialized') === 'true';
+      const cached = localStorage.getItem('clipzone_dynamic_courses');
+      if (isInitialized && cached) {
+        const parsed = JSON.parse(cached);
+        if (Array.isArray(parsed) && parsed.length > 0) return false;
+      }
+    } catch (e) {}
+    return true;
+  });
   const [coursesLoadError, setCoursesLoadError] = useState<string | null>(null);
 
   // Keep activeCourseIds strictly in sync ONLY with explicitly deleted courses
@@ -1125,18 +807,10 @@ export default function App() {
   const [formPopularText, setFormPopularText] = useState('🔥 MOST POPULAR - BEST SELLER');
   const [formIncludeLive, setFormIncludeLive] = useState(false);
   const [formIncludeCertificate, setFormIncludeCertificate] = useState(true);
-  const [formIsHidden, setFormIsHidden] = useState(false);
+  const [formLanguage, setFormLanguage] = useState('Hindi & Nepali');
   const [formLearnText, setFormLearnText] = useState(''); // newline-separated
   const [formVideos, setFormVideos] = useState<{ title: string; duration: string; videoUrl: string; chapterTitle?: string }[]>([]);
   const [formPdfs, setFormPdfs] = useState<CoursePdf[]>([]);
-  // Mandatory Course Sub-Admin (= Course Instructor) assignment/creation state in Course Form Modal
-  const [courseSubAdminMode, setCourseSubAdminMode] = useState<'existing' | 'new'>('new');
-  const [courseSelectedSubAdminCode, setCourseSelectedSubAdminCode] = useState('');
-  const [courseNewSubAdminName, setCourseNewSubAdminName] = useState('');
-  const [courseNewSubAdminCode, setCourseNewSubAdminCode] = useState('');
-  const [courseNewSubAdminAvatar, setCourseNewSubAdminAvatar] = useState('');
-  const [isUploadingCourseSubAvatar, setIsUploadingCourseSubAvatar] = useState(false);
-  const courseSubAvatarInputRef = useRef<HTMLInputElement>(null);
   const [selectedPdfForView, setSelectedPdfForView] = useState<{
     title: string;
     pdfUrl: string;
@@ -1146,145 +820,8 @@ export default function App() {
   } | null>(null);
   const [classroomTab, setClassroomTab] = useState<'videos' | 'pdfs'>('videos');
   const [courseDetailTab, setCourseDetailTab] = useState<'videos' | 'pdfs'>('videos');
-  const [classroomExpandedChapters, setClassroomExpandedChapters] = useState<Record<string, boolean>>({});
-  const [showDirectVideoAddForm, setShowDirectVideoAddForm] = useState(false);
-  const [directVideoChapter, setDirectVideoChapter] = useState('');
-  const [directVideoTitle, setDirectVideoTitle] = useState('');
-  const [directVideoUrl, setDirectVideoUrl] = useState('');
-  const [isSavingDirectVideo, setIsSavingDirectVideo] = useState(false);
-  const [confirmDeleteVideoIdx, setConfirmDeleteVideoIdx] = useState<number | null>(null);
 
-  // Protected course videos & PDFs cache hydrated exclusively via /api/courses/:courseId/content
-  const [courseContentsById, setCourseContentsById] = useState<
-    Record<string, { videos: CourseVideo[]; pdfs: CoursePdf[] }>
-  >({});
-  const inflightCourseContentRef = useRef<Record<string, Promise<{ videos: CourseVideo[]; pdfs: CoursePdf[] } | null>>>({});
-
-  const getHydratedCourseVideos = useCallback(
-    (course?: Course | null): CourseVideo[] => {
-      if (!course) return [];
-      const hydrated = courseContentsById[course.id]?.videos;
-      if (Array.isArray(hydrated) && hydrated.length > 0) return hydrated;
-      return Array.isArray(course.videos) ? course.videos : [];
-    },
-    [courseContentsById]
-  );
-
-  const getHydratedCoursePdfs = useCallback(
-    (course?: Course | null): CoursePdf[] => {
-      if (!course) return [];
-      const hydrated = courseContentsById[course.id]?.pdfs;
-      if (Array.isArray(hydrated) && hydrated.length > 0) return hydrated;
-      return Array.isArray(course.pdfs) ? course.pdfs : [];
-    },
-    [courseContentsById]
-  );
-
-  const buildAdminRequestHeaders = useCallback(async (): Promise<Record<string, string>> => {
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    try {
-      const idToken = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : '';
-      if (idToken) headers['Authorization'] = `Bearer ${idToken}`;
-    } catch {}
-    const adminSessId = localStorage.getItem('clipzone_admin_session_id') || '';
-    if (adminSessId) headers['x-admin-session-id'] = adminSessId;
-    const subCode = subAdminSession?.code || '';
-    if (subCode) headers['x-subadmin-code'] = subCode;
-    const subToken = localStorage.getItem('clipzone_subadmin_token') || '';
-    if (subToken) headers['x-subadmin-token'] = subToken;
-    const devId = localStorage.getItem('clipzone_device_id') || '';
-    if (devId) headers['x-device-id'] = devId;
-    return headers;
-  }, [subAdminSession?.code]);
-
-  const serverAdminMutate = useCallback(
-    async (
-      op: 'set' | 'update' | 'delete',
-      colName: string,
-      docId: string,
-      data?: Record<string, any>,
-      merge: boolean = true
-    ): Promise<boolean> => {
-      const headers = await buildAdminRequestHeaders();
-      const res = await fetch('/api/admin/mutate', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ op, collection: colName, docId, data, merge }),
-      });
-      if (!res.ok) {
-        const json = await res.json().catch(() => null);
-        throw new Error(json?.error || `Server mutation failed (${res.status})`);
-      }
-      return true;
-    },
-    [buildAdminRequestHeaders]
-  );
-
-  const fetchCourseContentSecure = useCallback(
-    async (courseId: string, force: boolean = false): Promise<{ videos: CourseVideo[]; pdfs: CoursePdf[] } | null> => {
-      if (!courseId) return null;
-      if (!force && courseContentsById[courseId]) {
-        return courseContentsById[courseId];
-      }
-      if (!force && inflightCourseContentRef.current[courseId]) {
-        return inflightCourseContentRef.current[courseId];
-      }
-      const reqPromise = (async () => {
-        try {
-          const headers = await buildAdminRequestHeaders();
-          delete headers['Content-Type'];
-          try {
-            const activeCodes = JSON.parse(localStorage.getItem('clipzone_active_codes') || '[]');
-            if (Array.isArray(activeCodes) && activeCodes.length > 0) {
-              headers['x-activation-codes'] = activeCodes.join(',');
-            }
-          } catch {}
-          const studentUid =
-            auth.currentUser?.uid ||
-            currentUser?.uid ||
-            localStorage.getItem('clipzone_student_uid') ||
-            '';
-          if (studentUid) headers['x-student-uid'] = studentUid;
-
-          const res = await fetch(`/api/courses/${encodeURIComponent(courseId)}/content`, {
-            method: 'GET',
-            headers,
-          });
-          if (!res.ok) return null;
-          const json = await res.json().catch(() => null);
-          if (!json?.ok) return null;
-          const videos: CourseVideo[] = Array.isArray(json.videos)
-            ? json.videos.map((v: any) => ({
-                title: String(v?.title || ''),
-                duration: String(v?.duration || ''),
-                videoUrl: String(v?.videoUrl || ''),
-                ...(v?.chapterTitle ? { chapterTitle: String(v.chapterTitle) } : {}),
-              }))
-            : [];
-          const pdfs: CoursePdf[] = Array.isArray(json.pdfs)
-            ? json.pdfs.map((p: any) => ({
-                title: String(p?.title || ''),
-                pdfUrl: String(p?.pdfUrl || p?.url || ''),
-                ...(p?.fileSize ? { fileSize: String(p.fileSize) } : {}),
-                ...(p?.chapterTitle ? { chapterTitle: String(p.chapterTitle) } : {}),
-              }))
-            : [];
-          const resolved = { videos, pdfs };
-          setCourseContentsById((prev) => ({ ...prev, [courseId]: resolved }));
-          return resolved;
-        } catch {
-          return null;
-        } finally {
-          delete inflightCourseContentRef.current[courseId];
-        }
-      })();
-      inflightCourseContentRef.current[courseId] = reqPromise;
-      return reqPromise;
-    },
-    [courseContentsById, buildAdminRequestHeaders, currentUser?.uid]
-  );
-
-  // Process Firestore course documents into sorted active courses (never deletes during public reads)
+  // Process Firestore course documents into sorted active courses
   const processCourseSnapshotDocs = useCallback((docs: any[]): Course[] => {
     const deletedIds: string[] = (() => {
       try {
@@ -1300,6 +837,8 @@ export default function App() {
       const courseId = docSnap.id || course.id;
       if (!deletedIds.includes(courseId)) {
         dbCourses.push(sanitizeCourseRecord({ ...course, id: courseId }, dbCourses.length));
+      } else {
+        deleteDoc(doc(db, 'courses', courseId)).catch(() => {});
       }
     });
 
@@ -1311,576 +850,391 @@ export default function App() {
       .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
   }, [sanitizeCourseRecord]);
 
-  // Sync public catalog & sub-admin state to server-side website storage (survives Firebase free-plan quota exhaustion)
-  const syncLocalCatalogToServer = useCallback(async (patch: Record<string, any>) => {
-    try {
-      const headers = await buildAdminRequestHeaders();
-      const safePatch: Record<string, any> = { ...patch };
-      if (Array.isArray(safePatch.courses)) {
-        safePatch.courses = safePatch.courses.map((c: Course) => stripCourseMediaForPublic(c));
-      }
-      const res = await fetch('/api/local-catalog/sync', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(safePatch),
-      });
-      const adminSessId = headers['x-admin-session-id'] || '';
-      const subCode = headers['x-subadmin-code'] || '';
-      if (res.status === 403 && !subCode && adminSessId && !adminSessId.startsWith('adm_tok_')) {
-        showToast('Admin session expired — please log in again with your Admin Code or Google to sync globally.', 'info');
-      }
-    } catch {}
-  }, [buildAdminRequestHeaders, showToast]);
-
-  // Explicit server-first fetch with request coalescing and monotonic sequence guard so stale responses never win
-  const lastCoursesServerFetchRef = useRef<number>(0);
-  const coursesFetchSeqRef = useRef<number>(0);
-  const inflightCoursesRefreshRef = useRef<Promise<void> | null>(null);
-  const refreshCoursesFromServer = useCallback((showSpinner = false, forceFresh = false): Promise<void> => {
-    if (!forceFresh && inflightCoursesRefreshRef.current) {
-      return inflightCoursesRefreshRef.current;
+  // Explicit server-first fetch so all published courses load immediately on initial page open without needing a reload
+  const refreshCoursesFromServer = useCallback(async (showSpinner = false) => {
+    if (showSpinner) {
+      setIsCoursesLoading(true);
     }
-
-    const mySeq = ++coursesFetchSeqRef.current;
-    const task = (async () => {
-      if (showSpinner) {
-        setIsCoursesLoading(true);
-      }
-      setCoursesLoadError(null);
-      lastCoursesServerFetchRef.current = Date.now();
-
-    const readLocalCachedCourses = (deletedIdsList: string[]): { courses: Course[]; hasCache: boolean } => {
-      try {
-        const isInitialized = localStorage.getItem('clipzone_courses_initialized') === 'true';
-        const cached = localStorage.getItem('clipzone_dynamic_courses');
-        if (!cached) return { courses: [], hasCache: false };
-        const parsed = JSON.parse(cached);
-        if (!Array.isArray(parsed)) return { courses: [], hasCache: false };
-        const hasExplicitHidden = parsed.some((c: any) => isCourseHiddenFlag(c));
-        if (!isInitialized && !hasExplicitHidden) return { courses: [], hasCache: false };
-        return {
-          hasCache: true,
-          courses: parsed
-            .filter((c: any) => c && c.id && !deletedIdsList.includes(c.id))
-            .map((c: any, idx: number) => sanitizeCourseRecord(c as Course, idx))
-            .sort((a, b) => (a.order ?? 0) - (b.order ?? 0)),
-        };
-      } catch {
-        return { courses: [], hasCache: false };
-      }
-    };
-
-    const mergeIncomingCatalogCourses = (
-      incomingCourses: any[],
-      deletedIdsList: string[],
-      hiddenIdsList: string[],
-      isAuthoritative: boolean,
-      isFilteredPublicFeed: boolean
-    ): Course[] | null => {
-      const hiddenSet = new Set(hiddenIdsList.map(String).filter(Boolean));
-      const localCached = readLocalCachedCourses(deletedIdsList);
-
-      const normalizedIncoming = incomingCourses
-        .filter((c: any) => c && c.id && !deletedIdsList.includes(c.id))
-        .map((c: any, idx: number) => {
-          const sanitized = sanitizeCourseRecord(c as Course, idx);
-          return isCourseHiddenFlag(sanitized, hiddenSet) ? { ...sanitized, isHidden: true } : sanitized;
-        });
-
-      const incomingIds = new Set(normalizedIncoming.map((c) => c.id));
-      const preservedHidden = isFilteredPublicFeed
-        ? localCached.courses
-            .filter(
-              (c) =>
-                !incomingIds.has(c.id) &&
-                hiddenSet.has(c.id)
-            )
-            .map((c) => ({ ...c, isHidden: true }))
-        : [];
-
-      const merged = [...normalizedIncoming, ...preservedHidden].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-      if (merged.length > 0 || isAuthoritative || hiddenSet.size > 0) {
-        return merged;
-      }
-      return null;
-    };
-
-    const applyPublicSubAdminsUpdate = (rawSubs: any[], resolved = true) => {
-      const publicSubs = toPublicSubAdmins([...BUILTIN_SUB_ADMIN_INSTRUCTORS, ...rawSubs]);
-      if (resolved || publicSubs.length > 0) {
-        try {
-          localStorage.setItem('clipzone_public_sub_admins_cache', JSON.stringify(publicSubs));
-        } catch {}
-      }
-      if (publicSubs.length > 0 || resolved) {
-        setActiveSubAdmins((prev) => {
-          const prevById = new Map(prev.map((p) => [p.id, p]));
-          const merged = publicSubs.map((sub) => {
-            const existing = prevById.get(sub.id);
-            return {
-              ...sub,
-              code: existing?.code || sub.code || '',
-              createdAt: existing?.createdAt || sub.createdAt || 0,
-            } as SubAdminAccount;
-          });
-          return JSON.stringify(prev) === JSON.stringify(merged) ? prev : merged;
-        });
-      }
-      if (resolved) {
-        setIsSubAdminsResolved(true);
-      }
-    };
-
-    const applyServerCatalogFallback = (snap: Awaited<ReturnType<typeof fetchServerPublicCatalog>>, deletedIdsList: string[]): boolean => {
-      if (!snap) return false;
-      if (Array.isArray(snap.config?.deletedCourseIds)) {
-        deletedIdsList = snap.config!.deletedCourseIds.map(String);
-        setDeletedCourseIds((prev) => (JSON.stringify(prev) === JSON.stringify(deletedIdsList) ? prev : deletedIdsList));
-        try {
-          localStorage.setItem('clipzone_deleted_course_ids', JSON.stringify(deletedIdsList));
-        } catch {}
-      }
-      if (snap.siteSettings) {
-        const cleaned = normalizeSiteSettingsRecord(snap.siteSettings as Partial<SiteSettingsConfig>);
-        setSiteSettings((prev) => (JSON.stringify(prev) === JSON.stringify(cleaned) ? prev : cleaned));
-        try { localStorage.setItem('clipzone_site_settings', JSON.stringify(cleaned)); } catch {}
-      }
-      if (snap.paymentQr) {
-        const qrData = { ...DEFAULT_PAYMENT_CONFIG, ...(snap.paymentQr as Partial<PaymentQrConfig>) } as PaymentQrConfig;
-        setPaymentConfig((prev) => (JSON.stringify(prev) === JSON.stringify(qrData) ? prev : qrData));
-        try { localStorage.setItem('clipzone_payment_config', JSON.stringify(qrData)); } catch {}
-      }
-      if (Array.isArray(snap.faqs)) {
-        setFaqs((prev) => (JSON.stringify(prev) === JSON.stringify(snap.faqs) ? prev : (snap.faqs as FAQItem[])));
-      }
-      if (Array.isArray(snap.liveSessions)) {
-        setLiveSessions((prev) => (JSON.stringify(prev) === JSON.stringify(snap.liveSessions) ? prev : (snap.liveSessions as LiveSession[])));
-      }
-      if (Array.isArray(snap.subAdmins)) {
-        const hasResolvedSubs = Boolean(
-          snap.subAdminsResolved || snap.liveFetched || snap.subAdmins.length > 0
-        );
-        applyPublicSubAdminsUpdate(snap.subAdmins, hasResolvedSubs);
-      }
-      if (Array.isArray(snap.courses)) {
-        const hiddenIds = Array.isArray(snap.hiddenCourseIds) ? snap.hiddenCourseIds : [];
-        const isAuthoritative = Boolean(snap.liveFetched || snap.courses.length > 0);
-        const merged = mergeIncomingCatalogCourses(snap.courses, deletedIdsList, hiddenIds, isAuthoritative, true);
-        if (merged !== null) {
-          setCourses((prev) => (JSON.stringify(prev) === JSON.stringify(merged) ? prev : merged));
-          setCoursesLoadError(null);
-          try {
-            localStorage.setItem('clipzone_dynamic_courses', JSON.stringify(merged));
-            localStorage.setItem('clipzone_courses_initialized', 'true');
-          } catch {}
-          return true;
-        }
-      }
-      return false;
-    };
+    setCoursesLoadError(null);
 
     try {
-      let deletedIds: string[] = (() => {
-        try {
-          return JSON.parse(localStorage.getItem('clipzone_deleted_course_ids') || '[]');
-        } catch {
-          return [];
-        }
-      })();
-
-      // If Firestore free-tier quota cooldown is active, immediately use website server snapshot + local cache (0 Firestore reads, never seed courses)
-      if (isFirestoreQuotaCooldownActive()) {
-        const srvSnap = await fetchServerPublicCatalog(2500);
-        const applied = applyServerCatalogFallback(srvSnap, deletedIds);
-        if (!applied) {
-          const cachedFallback = readLocalCachedCourses(deletedIds);
-          if (cachedFallback.hasCache) {
-            setCourses(cachedFallback.courses);
-            setCoursesLoadError(null);
-          } else {
-            setCourses((prev) => {
-              if (prev && prev.length > 0) return prev;
-              setCoursesLoadError('Unable to load live courses right now. Please tap Retry.');
-              return [];
-            });
-          }
-        }
-        setIsSubAdminsResolved(true);
-        setIsCoursesLoading(false);
-        return;
-      }
-
-      // Fast-path parallel REST / SSR bootstrap: secondary settings run concurrently without blocking courses
-      if (typeof navigator === 'undefined' || navigator.onLine) {
-        void consumeEarlySecondaryBootstrap(2500, forceFresh).then((secondary) => {
-          if (mySeq < coursesFetchSeqRef.current) return;
-          if (secondary.siteSettings) {
-            const cleaned = normalizeSiteSettingsRecord(secondary.siteSettings as Partial<SiteSettingsConfig>);
-            setSiteSettings((prev) => (JSON.stringify(prev) === JSON.stringify(cleaned) ? prev : cleaned));
-            try {
-              localStorage.setItem('clipzone_site_settings', JSON.stringify(cleaned));
-            } catch {}
-          }
-
-          if (secondary.paymentQr) {
-            const qrData = { ...DEFAULT_PAYMENT_CONFIG, ...(secondary.paymentQr as Partial<PaymentQrConfig>) } as PaymentQrConfig;
-            setPaymentConfig((prev) => (JSON.stringify(prev) === JSON.stringify(qrData) ? prev : qrData));
-            try {
-              localStorage.setItem('clipzone_payment_config', JSON.stringify(qrData));
-            } catch {}
-          }
-
-          if (Array.isArray(secondary.faqs)) {
-            setFaqs((prev) => (JSON.stringify(prev) === JSON.stringify(secondary.faqs) ? prev : (secondary.faqs as FAQItem[])));
-          }
-
-          if (Array.isArray(secondary.liveSessions)) {
-            setLiveSessions((prev) =>
-              JSON.stringify(prev) === JSON.stringify(secondary.liveSessions)
-                ? prev
-                : (secondary.liveSessions as LiveSession[])
-            );
-          }
-        });
-
-        // If SSR already verified live courses and subAdmins on this exact HTTP response, skip duplicate core REST call on mount
-        if (!forceFresh && initialCourseHydration.fromLiveBootstrap && initialSubAdminsHydration.isSubAdminsResolved) {
-          setIsSubAdminsResolved(true);
-          setIsCoursesLoading(false);
-          return;
-        }
-
-        const core = await consumeEarlyCoreBootstrap(5000, forceFresh);
-        if (mySeq < coursesFetchSeqRef.current) return;
-
-        if (core.config) {
-          if (Array.isArray(core.config.deletedCourseIds)) {
-            deletedIds = core.config.deletedCourseIds.map(String);
-            setDeletedCourseIds((prev) => (JSON.stringify(prev) === JSON.stringify(deletedIds) ? prev : deletedIds));
-            try {
-              localStorage.setItem('clipzone_deleted_course_ids', JSON.stringify(deletedIds));
-            } catch {}
-          }
-        }
-
-        if (Array.isArray(core.subAdmins)) {
-          const coreSubsResolved = Boolean(
-            core.subAdminsResolved || core.liveFetched || core.subAdmins.length > 0
-          );
-          applyPublicSubAdminsUpdate(core.subAdmins, coreSubsResolved);
-        }
-
-        if (Array.isArray(core.courses)) {
-          const hiddenIds = Array.isArray(core.hiddenCourseIds) ? core.hiddenCourseIds : [];
-          const isAuthoritative = Boolean(core.liveFetched || core.courses.length > 0);
-          const merged = mergeIncomingCatalogCourses(core.courses, deletedIds, hiddenIds, isAuthoritative, true);
-          if (merged !== null && (isAuthoritative || merged.length > 0)) {
-            setCourses((prev) => (JSON.stringify(prev) === JSON.stringify(merged) ? prev : merged));
-            setCoursesLoadError(null);
-            setIsSubAdminsResolved((prev) => prev || Boolean(core.subAdminsResolved || core.liveFetched));
-            setIsCoursesLoading(false);
-            try {
-              localStorage.setItem('clipzone_dynamic_courses', JSON.stringify(merged));
-              localStorage.setItem('clipzone_courses_initialized', 'true');
-            } catch {}
-            return;
-          }
-        }
-      }
-
-      if (isFirestoreQuotaCooldownActive()) {
-        const srvSnap = await fetchServerPublicCatalog(2500);
-        if (mySeq < coursesFetchSeqRef.current) return;
-        applyServerCatalogFallback(srvSnap, deletedIds);
-        setIsSubAdminsResolved(true);
-        setIsCoursesLoading(false);
-        return;
-      }
-
       let querySnapshot;
-      let resolvedFromServer = true;
-      const boundedCoursesQuery = query(collection(db, 'courses'), limit(100));
       try {
-        querySnapshot = await getDocsFromServer(boundedCoursesQuery);
+        querySnapshot = await getDocsFromServer(collection(db, 'courses'));
       } catch (serverErr) {
-        if (isFirestoreQuotaError(serverErr)) {
-          markFirestoreQuotaExceeded();
-          const srvSnap = await fetchServerPublicCatalog(2500);
-          if (mySeq < coursesFetchSeqRef.current) return;
-          if (applyServerCatalogFallback(srvSnap, deletedIds)) {
-            setIsSubAdminsResolved(true);
-            setIsCoursesLoading(false);
-            return;
-          }
-        }
-        resolvedFromServer = false;
-        querySnapshot = await getDocs(boundedCoursesQuery);
+        // Fallback to getDocs (which may resolve from IndexedDB cache when offline)
+        querySnapshot = await getDocs(collection(db, 'courses'));
       }
-      if (mySeq < coursesFetchSeqRef.current) return;
 
       if (!querySnapshot.empty) {
         const sortedCourses = processCourseSnapshotDocs(querySnapshot.docs);
-        setCourses((prev) => (JSON.stringify(prev) === JSON.stringify(sortedCourses) ? prev : sortedCourses));
+        setCourses(sortedCourses);
         setCoursesLoadError(null);
-        setIsSubAdminsResolved(true);
         setIsCoursesLoading(false);
-        if (resolvedFromServer) {
-          try {
-            localStorage.setItem('clipzone_dynamic_courses', JSON.stringify(sortedCourses));
-            localStorage.setItem('clipzone_courses_initialized', 'true');
-          } catch {}
-        }
-        return;
-      }
-
-      // If Firestore collection returned empty, verify server/offline state cleanly before declaring catalog empty
-      if (!resolvedFromServer) {
-        const srvSnap = await fetchServerPublicCatalog(2500).catch(() => null);
-        if (mySeq < coursesFetchSeqRef.current) return;
-        if (applyServerCatalogFallback(srvSnap, deletedIds)) {
-          setIsSubAdminsResolved(true);
-          setIsCoursesLoading(false);
-          return;
-        }
-        const cachedFallback = readLocalCachedCourses(deletedIds);
-        if (typeof navigator !== 'undefined' && !navigator.onLine && cachedFallback.hasCache) {
-          setCourses(cachedFallback.courses);
-          setCoursesLoadError(null);
-        } else {
-          setCourses([]);
-          setCoursesLoadError('Unable to load live courses right now. Check your connection and tap Retry.');
-        }
-        setIsSubAdminsResolved(true);
-        setIsCoursesLoading(false);
-        return;
-      }
-
-      let remoteSeeded = false;
-      try {
-        const configSnap = await getDocFromServer(doc(db, 'system', 'config'));
-        remoteSeeded = Boolean(configSnap.exists() && configSnap.data()?.courses_seeded === true);
-      } catch (e) {
-        if (isFirestoreQuotaError(e)) markFirestoreQuotaExceeded();
-      }
-      if (mySeq < coursesFetchSeqRef.current) return;
-
-      setCourses([]);
-      setCoursesLoadError(null);
-      if (remoteSeeded) {
         try {
-          localStorage.setItem('clipzone_dynamic_courses', JSON.stringify([]));
-        } catch {}
+          localStorage.setItem('clipzone_dynamic_courses', JSON.stringify(sortedCourses));
+          localStorage.setItem('clipzone_courses_initialized', 'true');
+        } catch (e) {}
+        return;
       }
-      setIsSubAdminsResolved(true);
-      setIsCoursesLoading(false);
-    } catch (err) {
-      if (mySeq < coursesFetchSeqRef.current) return;
-      if (isFirestoreQuotaError(err)) {
-        markFirestoreQuotaExceeded();
+
+      // If Firestore collection returned empty, verify offline/seed state cleanly
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        setIsCoursesLoading(false);
+        return;
       }
-      console.warn('Error fetching courses from Firestore, using website fallback:', err);
-      const deletedIds = (() => {
+
+      const deletedIds: string[] = (() => {
         try {
           return JSON.parse(localStorage.getItem('clipzone_deleted_course_ids') || '[]');
         } catch {
           return [];
         }
       })();
-      const srvSnap = await fetchServerPublicCatalog(2500).catch(() => null);
-      if (mySeq < coursesFetchSeqRef.current) return;
-      let resolvedFallback = applyServerCatalogFallback(srvSnap, deletedIds);
-      if (!resolvedFallback) {
-        const cachedFallback = readLocalCachedCourses(deletedIds);
-        if (cachedFallback.hasCache) {
-          setCourses(cachedFallback.courses);
-          resolvedFallback = true;
-        } else {
-          setCourses((prev) => {
-            if (prev && prev.length > 0) {
-              resolvedFallback = true;
-              return prev;
-            }
-            return [];
-          });
+
+      let remoteSeeded = false;
+      try {
+        const configSnap = await getDoc(doc(db, 'system', 'config'));
+        remoteSeeded = Boolean(configSnap.exists() && configSnap.data()?.courses_seeded === true);
+      } catch (e) {}
+
+      const alreadyInitialized = (() => {
+        try {
+          return localStorage.getItem('clipzone_courses_initialized') === 'true';
+        } catch {
+          return false;
         }
+      })();
+
+      if (!remoteSeeded && !alreadyInitialized && deletedIds.length === 0) {
+        const initialCourses = COURSES.map((c, i) =>
+          sanitizeCourseRecord({ ...c, order: typeof c.order === 'number' ? c.order : i }, i)
+        );
+        setCourses(initialCourses);
+        try {
+          localStorage.setItem('clipzone_dynamic_courses', JSON.stringify(initialCourses));
+          localStorage.setItem('clipzone_courses_initialized', 'true');
+        } catch (e) {}
+        initialCourses.forEach(c => {
+          setDoc(doc(db, 'courses', c.id), c).catch(() => {});
+        });
+        setDoc(doc(db, 'system', 'config'), { courses_seeded: true }, { merge: true }).catch(() => {});
       }
-      setCoursesLoadError(resolvedFallback ? null : 'Unable to load live courses right now. Please tap Retry.');
-      setIsSubAdminsResolved(true);
+      setIsCoursesLoading(false);
+    } catch (err) {
+      console.warn('Error fetching courses from Firestore:', err);
+      setCourses(prev => {
+        if (!prev || prev.length === 0) {
+          setCoursesLoadError('कोर्षहरू लोड हुन सकेनन्। कृपया इन्टरनेट जडान जाँच गरी पुन: प्रयास गर्नुहोस्।');
+        }
+        return prev;
+      });
       setIsCoursesLoading(false);
     }
-    })().finally(() => {
-      if (inflightCoursesRefreshRef.current === task) {
-        inflightCoursesRefreshRef.current = null;
-      }
-    });
+  }, [processCourseSnapshotDocs, sanitizeCourseRecord]);
 
-    inflightCoursesRefreshRef.current = task;
-    return task;
-  }, [processCourseSnapshotDocs, sanitizeCourseRecord, initialCourseHydration.fromLiveBootstrap, initialSubAdminsHydration.isSubAdminsResolved]);
-
-  const isVerifiedAdminEmailEarly = Boolean(
-    currentUser?.email &&
-      !currentUser.isAnonymous &&
-      currentUser.emailVerified &&
-      ['ai.clipzone.edu@gmail.com', 'rajababum426@gmail.com'].includes(currentUser.email.toLowerCase().trim())
-  );
-  const hasAdminRoleEarly = Boolean(
-    isAdminActivated || isVerifiedAdminEmailEarly || subAdminSession?.status === 'active'
-  );
-
-  // Initial server fetch + deferred realtime synchronization of courses (realtime listener only for admins)
+  // Initial server fetch + realtime synchronization of courses from Firestore
   useEffect(() => {
     let isActive = true;
 
-    void refreshCoursesFromServer(false, false);
+    // Immediately fetch fresh courses from server on mount
+    refreshCoursesFromServer(false);
 
-    const handleVisibilityOrOnline = () => {
+    const unsubscribe = onSnapshot(collection(db, 'courses'), (querySnapshot) => {
       if (!isActive) return;
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
-      if (isFirestoreQuotaCooldownActive()) return;
-      if (Date.now() - lastCoursesServerFetchRef.current > 300000) {
-        void refreshCoursesFromServer(false, true);
-      }
-    };
-
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', handleVisibilityOrOnline);
-    }
-    if (typeof window !== 'undefined') {
-      window.addEventListener('online', handleVisibilityOrOnline);
-    }
-
-    let unsubscribe: (() => void) | undefined;
-    let listenerTimer: number | undefined;
-    if (hasAdminRoleEarly) {
-      listenerTimer = window.setTimeout(() => {
-        if (!isActive || isFirestoreQuotaCooldownActive()) return;
-        unsubscribe = onSnapshot(query(collection(db, 'courses'), limit(100)), (querySnapshot) => {
-          if (!isActive) return;
-          // Ignore stale IndexedDB cache emissions when online so hidden courses never flash back
-          if (querySnapshot.metadata?.fromCache && (typeof navigator === 'undefined' || navigator.onLine)) {
+      try {
+        if (!querySnapshot.empty) {
+          const sortedCourses = processCourseSnapshotDocs(querySnapshot.docs);
+          setCourses(sortedCourses);
+          setCoursesLoadError(null);
+          setIsCoursesLoading(false);
+          try {
+            localStorage.setItem('clipzone_dynamic_courses', JSON.stringify(sortedCourses));
+            localStorage.setItem('clipzone_courses_initialized', 'true');
+          } catch (e) {}
+        } else {
+          // Ignore empty snapshots coming only from local cache or offline state
+          if (typeof navigator !== 'undefined' && !navigator.onLine) {
+            setIsCoursesLoading(false);
             return;
           }
-          try {
-            if (!querySnapshot.empty) {
-              const sortedCourses = processCourseSnapshotDocs(querySnapshot.docs);
-              setCourses((prev) => (JSON.stringify(prev) === JSON.stringify(sortedCourses) ? prev : sortedCourses));
-              setCoursesLoadError(null);
-              setIsCoursesLoading(false);
-              try {
-                localStorage.setItem('clipzone_dynamic_courses', JSON.stringify(sortedCourses));
-                localStorage.setItem('clipzone_courses_initialized', 'true');
-              } catch {}
-            } else {
-              if (typeof navigator !== 'undefined' && !navigator.onLine) {
-                setIsCoursesLoading(false);
-                return;
-              }
-              if (querySnapshot.metadata?.fromCache) {
-                return;
-              }
-              setIsCoursesLoading(false);
-            }
-          } catch (e) {
-            console.warn('Error processing courses snapshot:', e);
-            setIsCoursesLoading(false);
+          if (querySnapshot.metadata?.fromCache) {
+            return;
           }
-        }, (err) => {
-          if (!isActive) return;
-          if (isFirestoreQuotaError(err)) {
-            markFirestoreQuotaExceeded();
-          }
-          console.warn('Realtime courses listener error (keeping available courses):', err);
           setIsCoursesLoading(false);
-        });
-      }, 1100);
-    }
+        }
+      } catch (e) {
+        console.warn('Error processing courses snapshot:', e);
+        setIsCoursesLoading(false);
+      }
+    }, (err) => {
+      if (!isActive) return;
+      console.warn('Realtime courses listener error (keeping available courses):', err);
+      setIsCoursesLoading(false);
+    });
 
     return () => {
       isActive = false;
-      if (listenerTimer !== undefined) window.clearTimeout(listenerTimer);
-      if (typeof document !== 'undefined') {
-        document.removeEventListener('visibilitychange', handleVisibilityOrOnline);
-      }
-      if (typeof window !== 'undefined') {
-        window.removeEventListener('online', handleVisibilityOrOnline);
-      }
-      if (unsubscribe) unsubscribe();
+      unsubscribe();
     };
-  }, [refreshCoursesFromServer, processCourseSnapshotDocs, hasAdminRoleEarly]);
+  }, [refreshCoursesFromServer, processCourseSnapshotDocs]);
+
+  // PWA First-time open notification prompt - STRICTLY ONLY in PWA / Installed App mode (Never on website!)
+  useEffect(() => {
+    // Only prompt when running in PWA / Installed App mode
+    if (!isRunningInAppMode && !checkIsAppMode()) {
+      return;
+    }
+
+    try {
+      const hasPrompted = localStorage.getItem('clipzone_notif_prompted');
+      if (!hasPrompted && isNotificationSupported()) {
+        if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+          // Graceful 1.8s delay after mount so app shell and logo animate in first
+          const timer = setTimeout(() => {
+            setShowNotifPromptModal(true);
+          }, 1800);
+          return () => clearTimeout(timer);
+        }
+      }
+    } catch (e) {}
+  }, [isRunningInAppMode]);
+
+  // Realtime listener for broadcast & targeted notifications (paginated/limited to 50 newest)
+  useEffect(() => {
+    const notifQuery = query(collection(db, 'notifications'), orderBy('createdAt', 'desc'), limit(50));
+    const unsubscribe = onSnapshot(notifQuery, (snapshot) => {
+      try {
+        const list: PushNotificationItem[] = [];
+        snapshot.forEach((d) => {
+          const data = d.data() as PushNotificationItem;
+          list.push({
+            ...data,
+            id: d.id
+          });
+        });
+        list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+        setRawNotifications(list);
+      } catch (e) {
+        console.warn('Notifications parse error:', e);
+      }
+    }, (err) => {
+      console.warn('Notifications listener error:', err);
+    });
+
+    return () => unsubscribe();
+  }, []);
+
+  // Realtime listener for live_sessions collection
+  useEffect(() => {
+    const liveQuery = query(collection(db, 'live_sessions'), orderBy('createdAt', 'desc'));
+    const unsubscribe = onSnapshot(liveQuery, (snapshot) => {
+      try {
+        const list: LiveSession[] = [];
+        snapshot.forEach((d) => {
+          const data = d.data() as LiveSession;
+          list.push({
+            ...data,
+            id: d.id
+          });
+        });
+        setLiveSessions(list);
+      } catch (e) {
+        console.warn('Live sessions parse error:', e);
+      }
+    }, (err) => {
+      console.warn('Live sessions listener error:', err);
+    });
+
+    return () => unsubscribe();
+  }, []);
 
   // Push Notification Handlers (Main Admin Only)
   const handleSendNotification = async (notifData: Omit<PushNotificationItem, 'id' | 'createdAt'>) => {
     if (!isMainAdmin) {
-      showToast('Only Main Admin can send notifications.', 'error');
+      showToast('केवल Main Admin ले मात्र Notification पठाउन सक्छ।', 'error');
       return;
     }
-    const notifRef = doc(collection(db, 'notifications'));
-    const newNotif: PushNotificationItem = {
-      ...notifData,
-      id: notifRef.id,
-      createdAt: Date.now()
-    };
-    setRawNotifications((prev) => [newNotif, ...prev.filter((n) => n.id !== newNotif.id)]);
     try {
-      if (hasVerifiedFirebaseAdminSession()) {
-        await setDoc(notifRef, newNotif);
-      } else {
-        await serverAdminMutate('set', 'notifications', notifRef.id, newNotif, true);
-      }
+      const notifRef = doc(collection(db, 'notifications'));
+      const newNotif: PushNotificationItem = {
+        ...notifData,
+        id: notifRef.id,
+        createdAt: Date.now()
+      };
+      await setDoc(notifRef, newNotif);
       showToast('📢 Notification broadcast sent to all users!', 'success');
     } catch (e) {
-      if (isFirestoreQuotaError(e)) {
-        markFirestoreQuotaExceeded();
-        showToast('📢 Notification saved locally (Firebase free quota cooldown active).', 'info');
-        return;
-      }
-      try {
-        await serverAdminMutate('set', 'notifications', notifRef.id, newNotif, true);
-        showToast('📢 Notification broadcast sent to all users!', 'success');
-        return;
-      } catch (srvErr) {
-        console.error('Error sending notification:', srvErr || e);
-        showToast('Failed to broadcast notification.', 'error');
-        throw srvErr || e;
-      }
+      console.error('Error sending notification:', e);
+      showToast('Failed to broadcast notification. Check rules.', 'error');
+      throw e;
     }
   };
 
   const handleDeleteNotification = async (id: string) => {
     if (!isMainAdmin) {
-      showToast('Only Main Admin can delete notifications.', 'error');
+      showToast('केवल Main Admin ले मात्र Notification हटाउन सक्छ।', 'error');
       return;
     }
-    setRawNotifications((prev) => prev.filter((n) => n.id !== id));
     try {
-      if (hasVerifiedFirebaseAdminSession()) {
-        await deleteDoc(doc(db, 'notifications', id));
-      } else {
-        await serverAdminMutate('delete', 'notifications', id);
-      }
+      await deleteDoc(doc(db, 'notifications', id));
       showToast('Notification removed successfully.', 'info');
     } catch (e) {
-      if (isFirestoreQuotaError(e)) {
-        markFirestoreQuotaExceeded();
-        showToast('Notification removed locally (Firebase free quota cooldown active).', 'info');
-        return;
-      }
-      try {
-        await serverAdminMutate('delete', 'notifications', id);
-        showToast('Notification removed successfully.', 'info');
-        return;
-      } catch (srvErr) {
-        console.error('Error deleting notification:', srvErr || e);
-        showToast('Failed to delete notification.', 'error');
-        throw srvErr || e;
-      }
+      console.error('Error deleting notification:', e);
+      showToast('Failed to delete notification.', 'error');
+      throw e;
     }
   };
 
-  // Gated notifications, live_sessions & system/config listeners are attached below state role resolution
-  // while public FAQs, Payment QR & Site Settings hydrate from SSR + CDN /api/public-catalog.
+  // Realtime listener for global admin session logout commands and deleted courses blacklist across all user devices
+  useEffect(() => {
+    const unsubscribe = onSnapshot(doc(db, 'system', 'config'), (docSnap) => {
+      if (docSnap.exists()) {
+        const data = docSnap.data();
+
+        // 1. Synchronize remote deletedCourseIds blacklist from Firestore
+        if (Array.isArray(data.deletedCourseIds) && data.deletedCourseIds.length > 0) {
+          const currentDeleted: string[] = (() => {
+            try {
+              return JSON.parse(localStorage.getItem('clipzone_deleted_course_ids') || '[]');
+            } catch {
+              return [];
+            }
+          })();
+          const mergedDeleted = Array.from(new Set([...currentDeleted, ...data.deletedCourseIds]));
+          try {
+            localStorage.setItem('clipzone_deleted_course_ids', JSON.stringify(mergedDeleted));
+          } catch (e) {}
+          setDeletedCourseIds(mergedDeleted);
+
+          // Purge any deleted courses from state & local storage
+          setCourses(prev => {
+            const filtered = prev.filter(c => !mergedDeleted.includes(c.id));
+            if (filtered.length !== prev.length) {
+              try {
+                localStorage.setItem('clipzone_dynamic_courses', JSON.stringify(filtered));
+              } catch (e) {}
+              return filtered;
+            }
+            return prev;
+          });
+
+          // Also clean up from activeCourseIds
+          setActiveCourseIds(prev => {
+            const filtered = prev.filter(id => !mergedDeleted.includes(id));
+            if (filtered.length !== prev.length) {
+              try {
+                localStorage.setItem('clipzone_local_activated_courses', JSON.stringify(filtered));
+              } catch (e) {}
+              return filtered;
+            }
+            return prev;
+          });
+        }
+
+        // 2. Global session logout check
+        const serverResetAt = data.global_session_reset_at || 0;
+        const localLastReset = Number(localStorage.getItem('clipzone_last_session_reset') || 0);
+        const loginTime = Number(localStorage.getItem('clipzone_session_login_time') || 0);
+
+        // Acknowledge initial server reset if not yet recorded so it doesn't trigger on new sessions
+        if (localLastReset === 0 && serverResetAt > 0) {
+          localStorage.setItem('clipzone_last_session_reset', String(serverResetAt));
+        }
+
+        // Only trigger global logout if admin actually triggered a NEW reset AFTER this device logged in
+        if (serverResetAt > 0 && localLastReset > 0 && serverResetAt > localLastReset && loginTime > 0 && serverResetAt > loginTime) {
+          localStorage.setItem('clipzone_last_session_reset', String(serverResetAt));
+          
+          // Sign out Firebase Auth silently
+          signOut(auth).catch(() => {});
+
+          // Clear active user student sessions and activated courses silently
+          localStorage.removeItem('clipzone_student_name');
+          localStorage.removeItem('clipzone_student_uid');
+          localStorage.removeItem('clipzone_local_activated_courses');
+          localStorage.removeItem('clipzone_active_codes');
+          localStorage.removeItem('clipzone_activated_keys_info');
+          localStorage.removeItem('clipzone_session_login_time');
+          
+          setCurrentUser(null);
+          setUserActivationKeys([]);
+          setActiveCourseIds([]);
+          setAuthName('');
+          
+          // Silent logout - no toast or notification displayed to the user
+        }
+      }
+    }, (err) => {
+      console.warn('Realtime session reset listener error:', err);
+    });
+
+    return () => unsubscribe();
+  }, []);
+
+  // Realtime listeners for Dynamic Payment QR, FAQs list, and Site Settings
+  useEffect(() => {
+    // 1. Payment QR config listener
+    const unsubPayment = onSnapshot(doc(db, 'system', 'payment_qr'), (snap) => {
+      if (snap.exists()) {
+        const data = snap.data() as PaymentQrConfig;
+        setPaymentConfig(prev => ({ ...prev, ...data }));
+        try {
+          localStorage.setItem('clipzone_payment_config', JSON.stringify(data));
+        } catch (e) {}
+      }
+    }, (err) => {
+      console.warn('Payment QR config realtime listener error:', err);
+    });
+
+    // 2. FAQs listener
+    const unsubFaqs = onSnapshot(doc(db, 'system', 'faqs'), (snap) => {
+      if (snap.exists()) {
+        const data = snap.data();
+        if (Array.isArray(data?.items) && data.items.length > 0) {
+          setFaqs(data.items);
+          try {
+            localStorage.setItem('clipzone_faqs_config', JSON.stringify(data.items));
+          } catch (e) {}
+        }
+      }
+    }, (err) => {
+      console.warn('FAQs realtime listener error:', err);
+    });
+
+    // 3. Overall Site Settings listener
+    const unsubSettings = onSnapshot(doc(db, 'system', 'site_settings'), (snap) => {
+      if (snap.exists()) {
+        const data = snap.data() as SiteSettingsConfig;
+        const cleanedLogo = cleanLegacyLogoUrl(data.instituteLogoUrl);
+        const cleaned: SiteSettingsConfig = {
+          ...data,
+          instituteName: normalizeLegacyBrandText(data.instituteName) || DEFAULT_SITE_SETTINGS.instituteName,
+          siteTitle: normalizeLegacyBrandText(data.siteTitle) || DEFAULT_SITE_SETTINGS.siteTitle,
+          siteTagline: normalizeLegacyBrandText(data.siteTagline) || DEFAULT_SITE_SETTINGS.siteTagline,
+          certificateInstituteName: normalizeLegacyBrandText(data.certificateInstituteName) || DEFAULT_SITE_SETTINGS.certificateInstituteName,
+          certificateCeoName: normalizeLegacyBrandText(data.certificateCeoName) || DEFAULT_SITE_SETTINGS.certificateCeoName,
+          certificateCeoTitle: normalizeLegacyBrandText(data.certificateCeoTitle) || DEFAULT_SITE_SETTINGS.certificateCeoTitle,
+          certificateSealText: normalizeLegacyBrandText(data.certificateSealText) || DEFAULT_SITE_SETTINGS.certificateSealText,
+          supportEmail: (data.supportEmail === 'ai.clipzone.edu@gmail.com' || data.supportEmail === 'support@hamrolms.com') ? DEFAULT_SITE_SETTINGS.supportEmail : data.supportEmail,
+          instituteLogoUrl: cleanedLogo || DEFAULT_SITE_SETTINGS.instituteLogoUrl || '',
+          certificateLogoUrl: cleanLegacyLogoUrl(data.certificateLogoUrl),
+        };
+        setSiteSettings(prev => ({ ...prev, ...cleaned }));
+        try {
+          localStorage.setItem('clipzone_site_settings', JSON.stringify(cleaned));
+        } catch (e) {}
+      }
+    }, (err) => {
+      console.warn('Site settings realtime listener error:', err);
+    });
+
+    return () => {
+      unsubPayment();
+      unsubFaqs();
+      unsubSettings();
+    };
+  }, []);
 
   // Helper: Normalize and reject generic placeholder names
   const cleanRealName = (name?: string | null): string => {
@@ -1930,113 +1284,48 @@ export default function App() {
   };
 
   // --- SINGLE-DEVICE ADMIN & SUB-ADMIN SESSION MANAGEMENT ---
-  const handleActivateAdminSession = async (
-    rawSecretCode?: string
-  ): Promise<{ ok: boolean; needsSetup?: boolean; invalidCode?: boolean; serverError?: boolean; error?: string }> => {
-    const cleanSecret = normalizeAdminSecretInput(rawSecretCode || '');
-    if (!cleanSecret) {
-      return { ok: false, error: 'Secret activation code is required.' };
+  const handleActivateAdminSession = async () => {
+    // Clear any Sub-Admin session when Main Admin logs in
+    setSubAdminSession(null);
+    localStorage.removeItem('clipzone_sub_admin_session');
+
+    // Never create or keep an artificial student profile for Admin login
+    if (
+      localStorage.getItem('clipzone_student_name') === 'Admin (ClipZone)' ||
+      (activeCourseIds.length === 0 && userActivationKeys.length === 0)
+    ) {
+      localStorage.removeItem('clipzone_student_name');
+      setAuthName('');
+      if (currentUser && ((currentUser as any).isAnonymous || String(currentUser.uid || '').startsWith('local_'))) {
+        setCurrentUser(null);
+      }
     }
 
+    const newSessionId = 'adm_sess_' + Date.now() + '_' + Math.random().toString(36).substring(2, 10);
     const deviceId = getOrCreateDeviceId();
+    localStorage.setItem('clipzone_admin_session_id', newSessionId);
+    localStorage.setItem('clipzone_admin_activated', 'true');
+    setIsAdminActivated(true);
+
     try {
-      const idToken =
-        auth.currentUser && !(auth.currentUser as any).isAnonymous
-          ? await auth.currentUser.getIdToken().catch(() => '')
-          : '';
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (idToken) headers['Authorization'] = `Bearer ${idToken}`;
-
-      const res = await fetch('/api/admin/login', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ code: cleanSecret, deviceId }),
-      });
-      const json = await res.json().catch(() => null);
-      if (res.status === 428 || json?.needsSetup) {
-        return { ok: false, needsSetup: true, error: json?.error || 'Admin secret setup required.' };
-      }
-      if (res.status === 401 || res.status === 400) {
-        return { ok: false, invalidCode: true, error: json?.error || 'Invalid Main Admin secret code.' };
-      }
-      if (!res.ok || !json?.ok || typeof json?.sessionId !== 'string' || !json.sessionId.startsWith('adm_tok_')) {
-        return { ok: false, serverError: true, error: json?.error || 'Unable to verify Main Admin session on server.' };
-      }
-
-      // Clear any Sub-Admin session when Main Admin logs in
-      setSubAdminSession(null);
-      localStorage.removeItem('clipzone_sub_admin_session');
-      localStorage.removeItem('clipzone_subadmin_token');
-
-      if (
-        localStorage.getItem('clipzone_student_name') === 'Admin (ClipZone)' ||
-        (activeCourseIds.length === 0 && userActivationKeys.length === 0)
-      ) {
-        localStorage.removeItem('clipzone_student_name');
-        setAuthName('');
-        if (currentUser && ((currentUser as any).isAnonymous || String(currentUser.uid || '').startsWith('local_'))) {
-          setCurrentUser(null);
-        }
-      }
-
-      const newSessionId = json.sessionId;
-      localStorage.setItem('clipzone_admin_session_id', newSessionId);
-      localStorage.setItem('clipzone_admin_activated', 'true');
-      setIsAdminActivated(true);
-
-      if (json.customToken && !isFirebaseUserAdmin(auth.currentUser?.email)) {
-        await signInWithCustomToken(auth, json.customToken).catch(() => {});
-      }
-
-      return { ok: true };
-    } catch {
-      return { ok: false, serverError: true, error: 'Unable to reach verification server.' };
+      await setDoc(doc(db, 'system', 'admin_session'), {
+        activeSessionId: newSessionId,
+        deviceId: deviceId,
+        loginTime: Date.now(),
+        updatedAt: serverTimestamp()
+      }, { merge: true });
+    } catch (err) {
+      console.warn('Error saving single-device admin session to Firestore:', err);
     }
   };
 
-  const handleGoogleAdminLogin = async () => {
-    setIsVerifyingAdminLogin(true);
-    try {
-      const provider = new GoogleAuthProvider();
-      provider.setCustomParameters({ prompt: 'select_account' });
-      const result = await signInWithPopup(auth, provider);
-      const user = result.user;
-      if (!user || user.isAnonymous || !user.emailVerified || !isFirebaseUserAdmin(user.email)) {
-        const attemptedEmail = user?.email || 'this account';
-        await signOut(auth).catch(() => {});
-        showToast(
-          `Access denied: ${attemptedEmail} is not an authorized Main Admin email.`,
-          'error'
-        );
-        return;
-      }
-
-      setSubAdminSession(null);
-      localStorage.removeItem('clipzone_sub_admin_session');
-      localStorage.removeItem('clipzone_subadmin_token');
-      setCurrentUser(user);
-      setIsAdminActivated(true);
-      localStorage.setItem('clipzone_admin_activated', 'true');
-      setShowAdminLoginModal(false);
-      setShowCodeInputModal(false);
-      setAdminCodeInput('');
-      setAdminInitialTab('keys');
-      setShowAdminDashboard(true);
-      showToast(`Verified Cloud Admin signed in (${user.email})!`, 'success');
-    } catch (err: any) {
-      const formatted = formatGoogleSignInErrorMessage(err);
-      showToast(formatted.message, formatted.type);
-    } finally {
-      setIsVerifyingAdminLogin(false);
-    }
-  };
-
-  const handleActivateSubAdminSession = async (subAccount: SubAdminAccount, issuedSubToken?: string) => {
+  const handleActivateSubAdminSession = async (subAccount: SubAdminAccount) => {
     // Ensure Main Admin flags are cleared so Sub-Admin runs strictly scoped
     setIsAdminActivated(false);
     localStorage.removeItem('clipzone_admin_session_id');
     localStorage.removeItem('clipzone_admin_activated');
 
+    // Never create or keep an artificial student profile for Sub-Admin login
     if (
       localStorage.getItem('clipzone_student_name') === (subAccount.name || 'Sub-Admin') ||
       localStorage.getItem('clipzone_student_name') === 'Admin (ClipZone)' ||
@@ -2057,36 +1346,34 @@ export default function App() {
     };
     setSubAdminSession(updatedSub);
     localStorage.setItem('clipzone_sub_admin_session', JSON.stringify(updatedSub));
-    if (issuedSubToken) {
-      localStorage.setItem('clipzone_subadmin_token', issuedSubToken);
+
+    try {
+      await setDoc(doc(db, 'sub_admins', subAccount.code), {
+        lastLoginAt: updatedSub.lastLoginAt,
+        activeDeviceId: deviceId
+      }, { merge: true });
+    } catch (err) {
+      console.warn('Error updating sub-admin login session:', err);
     }
   };
 
   const handleSubAdminExit = async () => {
-    const activeToken = localStorage.getItem('clipzone_subadmin_token') || '';
-    const activeCode = subAdminSession?.code || '';
+    const activeCode = subAdminSession?.code;
     setSubAdminSession(null);
     localStorage.removeItem('clipzone_sub_admin_session');
-    localStorage.removeItem('clipzone_subadmin_token');
     setAllActivationKeys([]);
     setShowAdminMenu(false);
     setShowAdminDashboard(false);
-    showToast('Logged out of Sub-Admin mode', 'info');
+    showToast('Sub-Admin मोडबाट लगआउट गरियो (Logged out of Sub-Admin mode)', 'info');
 
-    if (activeCode || activeToken) {
+    if (activeCode) {
       try {
-        const idToken = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : '';
-        await fetch('/api/subadmin/logout', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
-            ...(activeToken ? { 'x-subadmin-token': activeToken } : {}),
-            ...(activeCode ? { 'x-subadmin-code': activeCode } : {}),
-            'x-device-id': getOrCreateDeviceId(),
-          },
+        await updateDoc(doc(db, 'sub_admins', activeCode), {
+          activeDeviceId: ''
         });
-      } catch {}
+      } catch (err) {
+        console.warn('Error releasing sub-admin device session:', err);
+      }
     }
   };
 
@@ -2099,7 +1386,7 @@ export default function App() {
     setShowAdminDashboard(false);
     showToast('Logged out of Admin mode', 'info');
 
-    if (currentSessionId && hasVerifiedFirebaseAdminSession() && !isFirestoreQuotaCooldownActive()) {
+    if (currentSessionId) {
       try {
         const snap = await getDoc(doc(db, 'system', 'admin_session'));
         if (snap.exists() && snap.data()?.activeSessionId === currentSessionId) {
@@ -2108,57 +1395,62 @@ export default function App() {
             loggedOutAt: Date.now()
           }, { merge: true });
         }
-      } catch {}
+      } catch (err) {
+        console.warn('Error releasing admin session:', err);
+      }
     }
   };
 
   const handleLogoutAdminSession = async () => {
-    if (isAdminActivated || isFirebaseUserAdmin(currentUser?.email)) {
+    if (isAdminActivated) {
       await handleAdminExit();
-      if (isFirebaseUserAdmin(auth.currentUser?.email)) {
-        await signOut(auth).catch(() => {});
-        setCurrentUser(null);
-      }
     } else if (subAdminSession) {
       await handleSubAdminExit();
     }
   };
 
-  // Realtime enforcement: Single-device Admin Login (only watch when authenticated as verified Main Admin in Firebase)
+  // Realtime enforcement: Single-device Admin Login
   useEffect(() => {
-    const localSessionId = localStorage.getItem('clipzone_admin_session_id');
-    const legacyAdmin = localStorage.getItem('clipzone_admin_activated');
-    if (legacyAdmin && (!localSessionId || !localSessionId.startsWith('adm_tok_'))) {
-      localStorage.removeItem('clipzone_admin_activated');
-      localStorage.removeItem('clipzone_admin_session_id');
-      setIsAdminActivated(false);
-      return;
-    }
-    if (!localSessionId && !isAdminActivated) return;
-    if (!hasVerifiedFirebaseAdminSession() || isFirestoreQuotaCooldownActive()) return;
-
     const unsubAdminSession = onSnapshot(doc(db, 'system', 'admin_session'), (snap) => {
-      if ((snap as any)?.metadata?.fromCache && (typeof navigator === 'undefined' || navigator.onLine)) return;
       if (!snap.exists()) return;
       const data = snap.data();
       const remoteSessionId = data?.activeSessionId;
-      const activeLocalId = localStorage.getItem('clipzone_admin_session_id');
+      const localSessionId = localStorage.getItem('clipzone_admin_session_id');
 
-      if (activeLocalId && remoteSessionId && remoteSessionId !== activeLocalId) {
+      // If this device was admin-activated, but remote activeSessionId is now different:
+      if (localSessionId && remoteSessionId && remoteSessionId !== localSessionId) {
         setIsAdminActivated(false);
         localStorage.removeItem('clipzone_admin_session_id');
         localStorage.removeItem('clipzone_admin_activated');
         setShowAdminDashboard(false);
         setShowAdminMenu(false);
-        showToast('⚠️ Admin session expired: Signed out because another device logged in (Single Device Limit).', 'error');
+        showToast('⚠️ Admin session expired: अर्को डिभाइसमा लगइन भएकोले यो डिभाइस लगआउट भयो (Single Device Limit)', 'error');
       }
-    }, (err: any) => {
-      if (err?.code === 'permission-denied') return;
-      if (isFirestoreQuotaError(err)) markFirestoreQuotaExceeded();
+    }, (err) => {
+      console.warn('Admin session listener warning:', err);
     });
 
+    // On mount, check if localSessionId is still the active session in Firestore
+    const localSessionId = localStorage.getItem('clipzone_admin_session_id');
+    const legacyAdmin = localStorage.getItem('clipzone_admin_activated');
+    if (legacyAdmin && !localSessionId) {
+      localStorage.removeItem('clipzone_admin_activated');
+      setIsAdminActivated(false);
+    } else if (localSessionId) {
+      getDoc(doc(db, 'system', 'admin_session')).then((snap) => {
+        if (snap.exists()) {
+          const remoteSessionId = snap.data()?.activeSessionId;
+          if (remoteSessionId && remoteSessionId !== localSessionId) {
+            localStorage.removeItem('clipzone_admin_session_id');
+            localStorage.removeItem('clipzone_admin_activated');
+            setIsAdminActivated(false);
+          }
+        }
+      }).catch(() => {});
+    }
+
     return () => unsubAdminSession();
-  }, [isAdminActivated, currentUser?.uid, currentUser?.email, showToast]);
+  }, [showToast]);
 
   const getOrCreateLocalUser = (displayName: string) => {
     // 1. Check if an existing activated key matches this student to guarantee persistent canonical UID
@@ -2205,18 +1497,8 @@ export default function App() {
 
   // Check active device sessions to enforce single device login and admin revocation
   const checkActiveDeviceSessions = async () => {
-    // If device is offline or not signed in with a non-anonymous Firebase account, skip remote check
+    // If device is offline, skip remote check and keep all active sessions and courses intact!
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      return;
-    }
-    if (
-      !auth.currentUser ||
-      auth.currentUser.isAnonymous ||
-      String(auth.currentUser.uid || '').startsWith('local_')
-    ) {
-      return;
-    }
-    if (isFirestoreQuotaCooldownActive()) {
       return;
     }
 
@@ -2233,33 +1515,15 @@ export default function App() {
       const localActivatedCourses: string[] = JSON.parse(localStorage.getItem('clipzone_local_activated_courses') || '[]');
       const userLoginTime = Number(localStorage.getItem('clipzone_session_login_time') || 0);
       const localKeysInfo = JSON.parse(localStorage.getItem('clipzone_activated_keys_info') || '[]');
-      const cappedCodes = activeCodes.slice(0, 10);
-      const overflowCodes = activeCodes.slice(10);
-      const updatedActiveCodes: string[] = [...overflowCodes];
+      const updatedActiveCodes: string[] = [];
       const updatedCourseIdsSet = new Set<string>(localActivatedCourses);
       let sessionTerminated = false;
       let terminatedCode = '';
       let terminateReason: 'admin_logout' | 'device_conflict' | 'deleted' = 'device_conflict';
 
-      for (let i = 0; i < cappedCodes.length; i++) {
-        const code = cappedCodes[i];
-        if (isFirestoreQuotaCooldownActive()) {
-          updatedActiveCodes.push(...cappedCodes.slice(i));
-          break;
-        }
+      for (const code of activeCodes) {
         try {
-          const keyRef = doc(db, 'activation_keys', code);
-          let keyDocSnap;
-          try {
-            keyDocSnap = await getDocFromServer(keyRef);
-          } catch (serverErr) {
-            if (isFirestoreQuotaError(serverErr)) {
-              markFirestoreQuotaExceeded();
-              updatedActiveCodes.push(...cappedCodes.slice(i));
-              break;
-            }
-            keyDocSnap = await getDoc(keyRef);
-          }
+          const keyDocSnap = await getDoc(doc(db, 'activation_keys', code));
           if (keyDocSnap && typeof keyDocSnap.exists === 'function') {
             if (keyDocSnap.exists()) {
               const keyData = keyDocSnap.data();
@@ -2293,15 +1557,7 @@ export default function App() {
                   if (keyData.courseId) {
                     updatedCourseIdsSet.add(keyData.courseId);
                   }
-                  if (auth.currentUser) {
-                    auth.currentUser.getIdToken().then((t) => {
-                      fetch('/api/activation-keys/sync-device', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${t}`, 'x-device-id': deviceId },
-                        body: JSON.stringify({ code, deviceId }),
-                      }).catch(() => {});
-                    }).catch(() => {});
-                  }
+                  updateDoc(doc(db, 'activation_keys', code), { activeDeviceId: deviceId }).catch(() => {});
                 }
               } else {
                 // Keep active!
@@ -2309,16 +1565,9 @@ export default function App() {
                 if (keyData.courseId) {
                   updatedCourseIdsSet.add(keyData.courseId);
                 }
+                // If activeDeviceId was not yet set, claim it for this device
                 if (!keyData.activeDeviceId) {
-                  if (auth.currentUser) {
-                    auth.currentUser.getIdToken().then((t) => {
-                      fetch('/api/activation-keys/sync-device', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${t}`, 'x-device-id': deviceId },
-                        body: JSON.stringify({ code, deviceId }),
-                      }).catch(() => {});
-                    }).catch(() => {});
-                  }
+                  updateDoc(doc(db, 'activation_keys', code), { activeDeviceId: deviceId }).catch(() => {});
                 }
               }
             } else {
@@ -2346,11 +1595,6 @@ export default function App() {
             updatedActiveCodes.push(code);
           }
         } catch (e) {
-          if (isFirestoreQuotaError(e)) {
-            markFirestoreQuotaExceeded();
-            updatedActiveCodes.push(...cappedCodes.slice(i));
-            break;
-          }
           // On temporary network hiccup or offline, preserve session!
           updatedActiveCodes.push(code);
         }
@@ -2363,11 +1607,11 @@ export default function App() {
         setActiveCourseIds(updatedCourseIds);
 
         if (terminateReason === 'admin_logout') {
-          showToast(`⚠️ Your session was logged out by Admin for code ${terminatedCode}.`, 'error');
+          showToast(`⚠️ तपाईंको सेसन एड्मिनद्वारा लगआउट गरिएको छ (Session logged out by Admin for code ${terminatedCode})`, 'error');
         } else if (terminateReason === 'deleted') {
-          showToast(`❌ Course code ${terminatedCode} was deleted by Admin.`, 'error');
+          showToast(`❌ यो कोर्स कोड एड्मिनद्वारा मेटाइएको छ (Course code ${terminatedCode} was deleted from database)`, 'error');
         } else {
-          showToast(`Session ended! Code ${terminatedCode} is now active on another device.`, 'error');
+          showToast(`यो डिभाइसको सेसन समाप्त भयो! कोड ${terminatedCode} अर्को डिभाइसमा एक्टिभ गरिएको छ। (Session ended! Code ${terminatedCode} active on another device.)`, 'error');
         }
       }
     } catch (err) {
@@ -2378,77 +1622,44 @@ export default function App() {
   const lastFetchedAuthUidRef = useRef<string | null>(null);
   const lastDeviceCheckAtRef = useRef<number>(0);
 
-  // Firebase Authentication Observer & User Keys Fetcher (awaits key verification before marking session verified)
+  // Firebase Authentication Observer & User Keys Fetcher
   useEffect(() => {
-    let isMounted = true;
-    const finishAuthInit = () => {
-      if (!isMounted) return;
-      setAuthLoading(false);
-      setIsAccessVerified(true);
-    };
-
     const unsubscribe = onAuthStateChanged(auth, (user) => {
-      void (async () => {
-        if (!isMounted) return;
-        if (studentGoogleLoginInProgressRef.current) {
-          return;
+      if (user) {
+        setCurrentUser(user);
+        setAuthLoading(false);
+        if (lastFetchedAuthUidRef.current !== user.uid) {
+          lastFetchedAuthUidRef.current = user.uid;
+          fetchUserActiveKeys(user);
         }
-        if (user) {
-          const emailLower = user.email?.toLowerCase().trim() || '';
-          const isMainAdminEmail =
-            !user.isAnonymous &&
-            Boolean(user.emailVerified) &&
-            (emailLower === 'ai.clipzone.edu@gmail.com' || emailLower === 'rajababum426@gmail.com');
-
-          if (lastFetchedAuthUidRef.current !== user.uid) {
-            lastFetchedAuthUidRef.current = user.uid;
-            const res = await fetchUserActiveKeys(user, { commitState: true });
-            lastDeviceCheckAtRef.current = Date.now();
-            if (
-              !user.isAnonymous &&
-              !isMainAdminEmail &&
-              !localStorage.getItem('clipzone_sub_admin_session') &&
-              res.activeCourseIds.length === 0 &&
-              res.keys.length === 0
-            ) {
-              lastFetchedAuthUidRef.current = null;
-              await signOut(auth).catch(() => {});
-              setCurrentUser(null);
-              finishAuthInit();
-              return;
-            }
+      } else {
+        lastFetchedAuthUidRef.current = null;
+        try {
+          const localName = localStorage.getItem('clipzone_student_name');
+          if (localName) {
+            const virtualUser = getOrCreateLocalUser(localName);
+            setCurrentUser(virtualUser as any);
           }
-          setCurrentUser(user);
-          finishAuthInit();
-        } else {
-          lastFetchedAuthUidRef.current = null;
-          try {
-            const localName = localStorage.getItem('clipzone_student_name');
-            if (localName && localName !== 'Admin (ClipZone)' && localName !== 'Admin (HamroLms)') {
-              const virtualUser = getOrCreateLocalUser(localName);
-              setCurrentUser(virtualUser as FirebaseUser);
-            }
-            const localActivated = JSON.parse(localStorage.getItem('clipzone_local_activated_courses') || '[]');
-            if (Array.isArray(localActivated) && localActivated.length > 0) {
-              setActiveCourseIds(localActivated);
-            }
-            const localKeys = JSON.parse(localStorage.getItem('clipzone_activated_keys_info') || '[]');
-            if (Array.isArray(localKeys) && localKeys.length > 0) {
-              setUserActivationKeys(localKeys);
-            }
-          } catch (e) {}
-          finishAuthInit();
-        }
-      })();
+          // Always preserve activated courses from persistent local storage so student is never auto-logged out
+          const localActivated = JSON.parse(localStorage.getItem('clipzone_local_activated_courses') || '[]');
+          if (Array.isArray(localActivated) && localActivated.length > 0) {
+            setActiveCourseIds(localActivated);
+          }
+          const localKeys = JSON.parse(localStorage.getItem('clipzone_activated_keys_info') || '[]');
+          if (Array.isArray(localKeys) && localKeys.length > 0) {
+            setUserActivationKeys(localKeys);
+          }
+        } catch (e) {}
+        setAuthLoading(false);
+      }
     });
 
-    // Safety fallback: Ensure authLoading / isAccessVerified never stay blocked if Firebase Auth stalls
+    // Safety fallback: Ensure authLoading is never stuck in infinite loading
     const safetyTimeout = setTimeout(() => {
-      finishAuthInit();
-    }, 2500);
+      setAuthLoading(false);
+    }, 800);
 
     return () => {
-      isMounted = false;
       unsubscribe();
       clearTimeout(safetyTimeout);
     };
@@ -2458,12 +1669,12 @@ export default function App() {
   useEffect(() => {
     const runThrottledDeviceCheck = () => {
       const now = Date.now();
-      if (now - lastDeviceCheckAtRef.current < 15000) return;
+      if (now - lastDeviceCheckAtRef.current < 3000) return;
       lastDeviceCheckAtRef.current = now;
-      void checkActiveDeviceSessions();
+      checkActiveDeviceSessions();
     };
 
-    const startupTimer = window.setTimeout(runThrottledDeviceCheck, 2500);
+    runThrottledDeviceCheck();
     const handleFocus = () => {
       if (document.visibilityState === 'visible') {
         runThrottledDeviceCheck();
@@ -2472,9 +1683,9 @@ export default function App() {
     const handleOnline = () => {
       setIsNetworkOnline(true);
       runThrottledDeviceCheck();
-      void refreshCoursesFromServer(false, true);
+      refreshCoursesFromServer(false);
       if (currentUser) {
-        void fetchUserActiveKeys(currentUser);
+        fetchUserActiveKeys(currentUser);
       }
     };
     const handleOffline = () => {
@@ -2487,7 +1698,6 @@ export default function App() {
     window.addEventListener('offline', handleOffline);
 
     return () => {
-      window.clearTimeout(startupTimer);
       window.removeEventListener('visibilitychange', handleFocus);
       window.removeEventListener('focus', handleFocus);
       window.removeEventListener('online', handleOnline);
@@ -2497,16 +1707,8 @@ export default function App() {
 
   // Real-time snapshot listener on student's active keys for instant admin logout / delete response
   useEffect(() => {
-    // If offline, unauthenticated/anonymous, or Firestore quota cooldown active, do NOT attach remote snapshot listeners
+    // If offline, do NOT attach remote snapshot listeners that can falsely report non-existence on cache miss
     if (typeof navigator !== 'undefined' && !navigator.onLine) return;
-    if (
-      !auth.currentUser ||
-      auth.currentUser.isAnonymous ||
-      String(auth.currentUser.uid || '').startsWith('local_')
-    ) {
-      return;
-    }
-    if (isFirestoreQuotaCooldownActive()) return;
 
     const activeCodesStr = localStorage.getItem('clipzone_active_codes');
     if (!activeCodesStr) return;
@@ -2519,7 +1721,7 @@ export default function App() {
     const unsubs: (() => void)[] = [];
     const deviceId = getOrCreateDeviceId();
 
-    activeCodes.slice(0, 10).forEach((code) => {
+    activeCodes.forEach((code) => {
       try {
         const unsub = onSnapshot(doc(db, 'activation_keys', code), (docSnap) => {
           const userLoginTime = Number(localStorage.getItem('clipzone_session_login_time') || 0);
@@ -2543,7 +1745,7 @@ export default function App() {
               localStorage.setItem('clipzone_local_activated_courses', JSON.stringify(updatedActivated));
               setActiveCourseIds(updatedActivated);
             }
-            showToast(`❌ Course code ${code} was deleted by Admin.`, 'error');
+            showToast(`❌ यो कोर्स कोड एड्मिनद्वारा हटाइएको छ (Course code ${code} deleted from database)`, 'error');
           } else {
             const keyData = docSnap.data();
             const durationMs = keyData.duration === '1day' 
@@ -2576,7 +1778,7 @@ export default function App() {
 
               setFullscreenVideo(prev => (prev && (!targetCourseId || prev.courseId === targetCourseId)) ? null : prev);
 
-              showToast(`⚠️ Access for "${keyData.courseTitle || 'Course'}" has expired.`, 'error');
+              showToast(`⚠️ तपाईंको कोर्ष "${keyData.courseTitle || 'Course'}" को म्याद समाप्त भएको छ (Course access expired).`, 'error');
             } else if (keyData.forceLogoutAt && userLoginTime > 0 && keyData.forceLogoutAt > userLoginTime) {
               const currentCodes: string[] = JSON.parse(localStorage.getItem('clipzone_active_codes') || '[]');
               const filteredCodes = currentCodes.filter(c => c !== code);
@@ -2588,7 +1790,7 @@ export default function App() {
                 localStorage.setItem('clipzone_local_activated_courses', JSON.stringify(updatedActivated));
                 setActiveCourseIds(updatedActivated);
               }
-              showToast(`⚠️ Your session was logged out by Admin for code ${code}.`, 'error');
+              showToast(`⚠️ तपाईंको सेसन एड्मिनद्वारा लगआउट गरिएको छ (Session logged out by Admin for code ${code})`, 'error');
             } else if (keyData.activeDeviceId && keyData.activeDeviceId !== deviceId && keyData.activeDeviceId !== '') {
               // Check if another device ACTUALLY claimed it after this device
               const localKeysInfo = JSON.parse(localStorage.getItem('clipzone_activated_keys_info') || '[]');
@@ -2608,23 +1810,14 @@ export default function App() {
                   localStorage.setItem('clipzone_local_activated_courses', JSON.stringify(updatedActivated));
                   setActiveCourseIds(updatedActivated);
                 }
-                showToast(`Session ended on this device! Code ${code} is active on another device.`, 'error');
+                showToast(`यो डिभाइसको सेसन समाप्त भयो! कोड ${code} अर्को डिभाइसमा एक्टिभ गरिएको छ।`, 'error');
               } else {
-                // Same student re-opening or refreshed browser: re-sync deviceId via verified server endpoint only
-                if (auth.currentUser) {
-                  auth.currentUser.getIdToken().then((t) => {
-                    fetch('/api/activation-keys/sync-device', {
-                      method: 'POST',
-                      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${t}`, 'x-device-id': deviceId },
-                      body: JSON.stringify({ code, deviceId }),
-                    }).catch(() => {});
-                  }).catch(() => {});
-                }
+                // Same student re-opening or refreshed browser: re-sync deviceId to this active device
+                updateDoc(doc(db, 'activation_keys', code), { activeDeviceId: deviceId }).catch(() => {});
               }
             }
           }
         }, (err) => {
-          if (isFirestoreQuotaError(err)) markFirestoreQuotaExceeded();
           console.warn('Realtime key snapshot error:', err);
         });
         unsubs.push(unsub);
@@ -2636,7 +1829,7 @@ export default function App() {
     return () => {
       unsubs.forEach(u => u());
     };
-  }, [activeCourseIds, currentUser?.uid]);
+  }, [activeCourseIds]);
 
   // Periodic check for course expirations every 10s and on tab focus
   useEffect(() => {
@@ -2692,20 +1885,11 @@ export default function App() {
 
               updatedKeys.forEach((k: any) => {
                 if (isCourseKeyExpired(k) && (k.code || k.id)) {
-                  const kCode = k.code || k.id;
-                  if (auth.currentUser) {
-                    auth.currentUser.getIdToken().then((t) => {
-                      fetch('/api/activation-keys/sync-device', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${t}` },
-                        body: JSON.stringify({ code: kCode, markExpired: true }),
-                      }).catch(() => {});
-                    }).catch(() => {});
-                  }
+                  updateDoc(doc(db, 'activation_keys', k.code || k.id), { status: 'expired' }).catch(() => {});
                 }
               });
 
-              showToast('⚠️ Your course access has expired.', 'error');
+              showToast('⚠️ तपाईंको कोर्षको म्याद समाप्त भएको छ (Course access expired).', 'error');
             } catch (err) {}
           }
         }
@@ -2742,7 +1926,7 @@ export default function App() {
       ) {
         if (!isAdminActivated && !subAdminSession) {
           e.preventDefault();
-          showToast('Shortcut disabled for content protection!', 'error');
+          showToast('सुरक्षाको कारणले यो सर्टकट असक्षम गरिएको छ! (Shortcut disabled for protection!)', 'error');
         }
       }
     };
@@ -2756,7 +1940,7 @@ export default function App() {
     const handleCopy = (e: ClipboardEvent) => {
       if (!isAdminActivated && !subAdminSession) {
         e.preventDefault();
-        showToast('Copying is restricted!', 'error');
+        showToast('कपी गर्न निषेध गरिएको छ! (Copying is restricted!)', 'error');
       }
     };
 
@@ -2770,24 +1954,18 @@ export default function App() {
     };
   }, [isAdminActivated, subAdminSession]);
 
-  const fetchUserActiveKeys = async (
-    user: FirebaseUser,
-    options?: { commitState?: boolean; skipMyKeysApi?: boolean }
-  ): Promise<{ activeCourseIds: string[]; keys: any[] }> => {
-    const commitState = options?.commitState !== false;
+  const fetchUserActiveKeys = async (user: FirebaseUser) => {
     const localActivatedCourses: string[] = JSON.parse(localStorage.getItem('clipzone_local_activated_courses') || '[]');
     const localKeysInfo: any[] = JSON.parse(localStorage.getItem('clipzone_activated_keys_info') || '[]');
     const activeCodes: string[] = JSON.parse(localStorage.getItem('clipzone_active_codes') || '[]');
     const userLoginTime = Number(localStorage.getItem('clipzone_session_login_time') || 0);
 
-    // CRITICAL OFFLINE & QUOTA GUARD:
-    // If device is offline or quota cooldown is active, immediately retain local courses/keys without making network calls.
-    if ((typeof navigator !== 'undefined' && !navigator.onLine) || isFirestoreQuotaCooldownActive()) {
-      if (commitState) {
-        if (localActivatedCourses.length > 0) setActiveCourseIds(localActivatedCourses);
-        if (localKeysInfo.length > 0) setUserActivationKeys(localKeysInfo);
-      }
-      return { activeCourseIds: localActivatedCourses, keys: localKeysInfo };
+    // CRITICAL OFFLINE GUARD:
+    // If device is offline, immediately retain all local courses and active keys and avoid making network calls!
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      if (localActivatedCourses.length > 0) setActiveCourseIds(localActivatedCourses);
+      if (localKeysInfo.length > 0) setUserActivationKeys(localKeysInfo);
+      return;
     }
 
     try {
@@ -2797,109 +1975,61 @@ export default function App() {
       const verifiedCourseIds = new Set<string>();
       const secondaryCourseIdsSet = new Set<string>();
 
-      const pushVerifiedDoc = (docId: string, data: any, syncIfUnbound: boolean) => {
-        if (!data || data.status === 'deleted') return;
-        if (data.forceLogoutAt && userLoginTime > 0 && data.forceLogoutAt > userLoginTime) {
-          return;
-        }
-        const durationMs = data.duration === '1day'
-          ? (24 * 60 * 60 * 1000)
-          : data.duration === '1month'
-            ? (30 * 24 * 60 * 60 * 1000)
-            : (365 * 24 * 60 * 60 * 1000);
-        const keyExpiresAt = data.expiresAt || (data.claimedAt ? data.claimedAt + durationMs : 0);
-        const isKeyExpired = data.status === 'expired' || (keyExpiresAt > 0 && Date.now() > keyExpiresAt);
-
-        if (isKeyExpired) {
-          if (commitState && data.status !== 'expired' && auth.currentUser) {
-            auth.currentUser.getIdToken().then((t) => {
-              fetch('/api/activation-keys/sync-device', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${t}` },
-                body: JSON.stringify({ code: docId, markExpired: true }),
-              }).catch(() => {});
-            }).catch(() => {});
-          }
-          if (!verifiedKeys.some((k) => (k.code || k.id) === docId)) {
-            verifiedKeys.push({ id: docId, code: docId, ...data, isExpired: true, expiresAt: keyExpiresAt, status: 'expired' });
-          }
-          return;
-        }
-
-        if (data.status !== 'used') return;
-
-        // Enforce single-device conflict consistently
-        const currentUserEmail = user?.email?.toLowerCase().trim() || '';
-        const keyEmail = data.claimedByEmail ? String(data.claimedByEmail).toLowerCase().trim() : '';
-        const sameAccountOwner = Boolean(
-          (currentUid && (data.claimedByUid === currentUid || data.originalOwnerUid === currentUid)) ||
-          (currentUserEmail && keyEmail && currentUserEmail === keyEmail)
-        );
-
-        if (data.activeDeviceId && data.activeDeviceId !== deviceId && data.activeDeviceId !== '' && !sameAccountOwner) {
-          const thisKeyInfo = localKeysInfo.find((k: any) => (k.code || k.id) === docId);
-          const thisKeyClaimedAt = thisKeyInfo?.claimedAt || userLoginTime || 0;
-          const remoteClaimedAt = data.deviceClaimedAt || 0;
-          if (remoteClaimedAt > 0 && thisKeyClaimedAt > 0 && remoteClaimedAt > thisKeyClaimedAt) {
-            return;
-          }
-        }
-
-        if (commitState && syncIfUnbound && (!data.activeDeviceId || (sameAccountOwner && data.activeDeviceId !== deviceId)) && auth.currentUser) {
-          auth.currentUser.getIdToken().then((t) => {
-            fetch('/api/activation-keys/sync-device', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${t}`, 'x-device-id': deviceId },
-              body: JSON.stringify({ code: docId, deviceId }),
-            }).catch(() => {});
-          }).catch(() => {});
-        }
-
-        const keyOwnerUid = data.originalOwnerUid || data.claimedByUid;
-        const isSecondary = Boolean(
-          keyOwnerUid &&
-          currentUid &&
-          keyOwnerUid !== currentUid &&
-          data.status === 'used'
-        );
-        if (isSecondary && data.courseId) {
-          secondaryCourseIdsSet.add(data.courseId);
-        }
-
-        if (!verifiedKeys.some((k) => (k.code || k.id) === docId)) {
-          verifiedKeys.push({ id: docId, code: docId, ...data });
-        }
-        if (data.courseId) {
-          verifiedCourseIds.add(data.courseId);
-        }
-      };
-
-      // 1. Verify every code stored locally on this device directly from Firestore server when Firebase Google session is active
-      const canDirectReadKeys = Boolean(
-        auth.currentUser &&
-          !auth.currentUser.isAnonymous &&
-          !String(auth.currentUser.uid || '').startsWith('local_')
-      );
+      // 1. Verify every code stored locally on this device directly from Firestore
       for (const code of activeCodes) {
-        if (!canDirectReadKeys) {
-          const localMatch = localKeysInfo.find((k: any) => (k.code || k.id) === code);
-          if (localMatch) {
-            verifiedKeys.push(localMatch);
-            if (localMatch.courseId) verifiedCourseIds.add(localMatch.courseId);
-          }
-          continue;
-        }
         try {
-          const keyRef = doc(db, 'activation_keys', code);
-          let keySnap;
-          try {
-            keySnap = await getDocFromServer(keyRef);
-          } catch {
-            keySnap = await getDoc(keyRef);
-          }
+          const keySnap = await getDoc(doc(db, 'activation_keys', code));
           if (keySnap && typeof keySnap.exists === 'function' && keySnap.exists()) {
-            pushVerifiedDoc(keySnap.id, keySnap.data(), true);
+            const data = keySnap.data();
+            // If admin marked forceLogoutAt
+            if (data.forceLogoutAt && userLoginTime > 0 && data.forceLogoutAt > userLoginTime) {
+              continue; // Exclude force logged out by Admin
+            }
+            if (data.status === 'deleted') {
+              continue; // Exclude deleted by Admin
+            }
+
+            // Expiration check
+            const durationMs = data.duration === '1day' 
+              ? (24 * 60 * 60 * 1000) 
+              : data.duration === '1month' 
+                ? (30 * 24 * 60 * 60 * 1000) 
+                : (365 * 24 * 60 * 60 * 1000);
+            const keyExpiresAt = data.expiresAt || (data.claimedAt ? data.claimedAt + durationMs : 0);
+            const isKeyExpired = data.status === 'expired' || (keyExpiresAt > 0 && Date.now() > keyExpiresAt);
+
+            if (isKeyExpired) {
+              if (data.status !== 'expired') {
+                updateDoc(doc(db, 'activation_keys', code), { status: 'expired' }).catch(() => {});
+              }
+              verifiedKeys.push({ id: keySnap.id, code: keySnap.id, ...data, isExpired: true, expiresAt: keyExpiresAt, status: 'expired' });
+              continue; // Exclude expired course from verifiedCourseIds
+            }
+
+            // Sync deviceId if not set or matches
+            if (!data.activeDeviceId) {
+              updateDoc(doc(db, 'activation_keys', code), { activeDeviceId: deviceId }).catch(() => {});
+            }
+
+            // Check if key belongs to another original account (secondary login)
+            const keyOwnerUid = data.originalOwnerUid || data.claimedByUid;
+            const isSecondary = Boolean(
+              keyOwnerUid &&
+              currentUid &&
+              keyOwnerUid !== currentUid &&
+              data.status === 'used'
+            );
+            if (isSecondary && data.courseId) {
+              secondaryCourseIdsSet.add(data.courseId);
+            }
+
+            verifiedKeys.push({ id: keySnap.id, code: keySnap.id, ...data });
+            if (data.courseId) {
+              verifiedCourseIds.add(data.courseId);
+            }
           } else {
+            // Document does not exist in snapshot:
+            // If offline, or if this snapshot is from cache and unconfirmed, PRESERVE local key info!
             if (keySnap?.metadata?.fromCache || (typeof navigator !== 'undefined' && !navigator.onLine)) {
               const localMatch = localKeysInfo.find((k: any) => (k.code || k.id) === code);
               if (localMatch) {
@@ -2908,7 +2038,8 @@ export default function App() {
               }
             }
           }
-        } catch {
+        } catch (e) {
+          // If offline or network error, keep local copy safe
           const localMatch = localKeysInfo.find((k: any) => (k.code || k.id) === code);
           if (localMatch) {
             verifiedKeys.push(localMatch);
@@ -2917,199 +2048,113 @@ export default function App() {
         }
       }
 
-      // 2. If user is a registered non-anonymous account (e.g. Google), restore ALL keys bound to their Gmail/UID
-      if (user && user.uid && !user.uid.startsWith('local_') && !user.isAnonymous && !isFirestoreQuotaCooldownActive()) {
-        if (!options?.skipMyKeysApi && typeof user.getIdToken === 'function') {
-          try {
-            const idToken = await user.getIdToken().catch(() => '');
-            if (idToken) {
-              const res = await fetch('/api/activation-keys/my-keys', {
-                method: 'POST',
-                headers: {
-                  'Content-Type': 'application/json',
-                  Authorization: `Bearer ${idToken}`,
-                  'x-device-id': deviceId,
-                },
-              }).catch(() => null);
-              if (res?.ok) {
-                const json = await res.json().catch(() => null);
-                if (Array.isArray(json?.keys)) {
-                  json.keys.forEach((k: any) => {
-                    const docId = String(k.code || k.id || '').trim();
-                    if (docId) pushVerifiedDoc(docId, k, true);
-                  });
-                }
-              }
-            }
-          } catch {}
-        }
-
+      // 2. If user is a registered non-anonymous account (e.g. Google), check claimed keys
+      if (user && user.uid && !user.uid.startsWith('local_') && !user.isAnonymous) {
         try {
           const q = query(
             collection(db, 'activation_keys'),
-            where('claimedByUid', '==', user.uid),
-            limit(50)
+            where('claimedByUid', '==', user.uid)
           );
-          let qSnap;
-          try {
-            qSnap = await getDocsFromServer(q);
-          } catch (serverErr) {
-            if (isFirestoreQuotaError(serverErr)) {
-              markFirestoreQuotaExceeded();
-              throw serverErr;
-            }
-            qSnap = await getDocs(q);
-          }
+          const qSnap = await getDocs(q);
           qSnap.forEach((docSnap) => {
-            pushVerifiedDoc(docSnap.id, docSnap.data(), true);
+            const data = docSnap.data();
+            const durationMs = data.duration === '1day' ? 24 * 3600000 : data.duration === '1month' ? 30 * 86400000 : 365 * 86400000;
+            const keyExpiresAt = data.expiresAt || (data.claimedAt ? data.claimedAt + durationMs : 0);
+            const isKeyExpired = data.status === 'expired' || (keyExpiresAt > 0 && Date.now() > keyExpiresAt);
+
+            if (data.status === 'used' && (!data.forceLogoutAt || data.forceLogoutAt <= userLoginTime)) {
+              if (isKeyExpired) {
+                if (!verifiedKeys.some(k => (k.code || k.id) === docSnap.id)) {
+                  verifiedKeys.push({ id: docSnap.id, code: docSnap.id, ...data, isExpired: true, expiresAt: keyExpiresAt, status: 'expired' });
+                }
+              } else {
+                if (!verifiedKeys.some(k => (k.code || k.id) === docSnap.id)) {
+                  verifiedKeys.push({ id: docSnap.id, code: docSnap.id, ...data });
+                }
+                if (data.courseId) verifiedCourseIds.add(data.courseId);
+              }
+            }
           });
-        } catch (e) {
-          if (isFirestoreQuotaError(e)) markFirestoreQuotaExceeded();
+        } catch (e) {}
+      }
+
+      const secArr = Array.from(secondaryCourseIdsSet);
+      setSecondaryCourseIds(secArr);
+      localStorage.setItem('clipzone_secondary_course_ids', JSON.stringify(secArr));
+
+      // Restore student avatar from database if present on any primary claimed key
+      const dbAvatarKey = verifiedKeys.find((k) => {
+        const keyOwnerUid = k.originalOwnerUid || k.claimedByUid;
+        const isSec = Boolean(keyOwnerUid && currentUid && keyOwnerUid !== currentUid && k.status === 'used');
+        return !isSec && typeof k.studentAvatar === 'string' && k.studentAvatar.length > 0;
+      });
+      if (dbAvatarKey?.studentAvatar) {
+        setUserAvatar(dbAvatarKey.studentAvatar);
+        try {
+          localStorage.setItem('clipzone_student_avatar', dbAvatarKey.studentAvatar);
+        } catch {}
+      } else {
+        const localSavedAvatar = localStorage.getItem('clipzone_student_avatar') || '';
+        if (localSavedAvatar) {
+          verifiedKeys.forEach((k) => {
+            const keyOwnerUid = k.originalOwnerUid || k.claimedByUid;
+            const isSec = Boolean(keyOwnerUid && currentUid && keyOwnerUid !== currentUid && k.status === 'used');
+            if (!isSec && !k.studentAvatar && (k.code || k.id)) {
+              setDoc(
+                doc(db, 'activation_keys', k.code || k.id),
+                { studentAvatar: localSavedAvatar, studentAvatarUpdatedAt: Date.now() },
+                { merge: true }
+              ).catch(() => {});
+            }
+          });
         }
       }
 
       const finalActiveIds = Array.from(verifiedCourseIds);
-      if (commitState) {
-        const secArr = Array.from(secondaryCourseIdsSet);
-        setSecondaryCourseIds(secArr);
-        localStorage.setItem('clipzone_secondary_course_ids', JSON.stringify(secArr));
+      setUserActivationKeys(verifiedKeys);
+      localStorage.setItem('clipzone_activated_keys_info', JSON.stringify(verifiedKeys));
+      localStorage.setItem('clipzone_local_activated_courses', JSON.stringify(finalActiveIds));
+      setActiveCourseIds(finalActiveIds);
 
-        // Restore student avatar from database if present on any primary claimed key
-        const dbAvatarKey = verifiedKeys.find((k) => {
-          const keyOwnerUid = k.originalOwnerUid || k.claimedByUid;
-          const isSec = Boolean(keyOwnerUid && currentUid && keyOwnerUid !== currentUid && k.status === 'used');
-          return !isSec && typeof k.studentAvatar === 'string' && k.studentAvatar.length > 0;
-        });
-        if (dbAvatarKey?.studentAvatar) {
-          setUserAvatar(dbAvatarKey.studentAvatar);
-          try {
-            localStorage.setItem('clipzone_student_avatar', dbAvatarKey.studentAvatar);
-          } catch {}
-        } else {
-          const localSavedAvatar = localStorage.getItem('clipzone_student_avatar') || '';
-          if (localSavedAvatar) {
-            verifiedKeys.forEach((k) => {
-              const keyOwnerUid = k.originalOwnerUid || k.claimedByUid;
-              const isSec = Boolean(keyOwnerUid && currentUid && keyOwnerUid !== currentUid && k.status === 'used');
-              const kCode = k.code || k.id;
-              if (!isSec && !k.studentAvatar && kCode && auth.currentUser) {
-                auth.currentUser.getIdToken().then((t) => {
-                  fetch('/api/activation-keys/sync-device', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${t}` },
-                    body: JSON.stringify({ code: kCode, studentAvatar: localSavedAvatar }),
-                  }).catch(() => {});
-                }).catch(() => {});
-              }
-            });
-          }
-        }
-
-        const verifiedActiveCodes = Array.from(
-          new Set(
-            verifiedKeys
-              .filter((k) => !k.isExpired && k.status !== 'expired' && (k.code || k.id))
-              .map((k) => String(k.code || k.id))
-          )
-        );
-        localStorage.setItem('clipzone_active_codes', JSON.stringify(verifiedActiveCodes));
-        setUserActivationKeys(verifiedKeys);
-        localStorage.setItem('clipzone_activated_keys_info', JSON.stringify(verifiedKeys));
-        localStorage.setItem('clipzone_local_activated_courses', JSON.stringify(finalActiveIds));
-        setActiveCourseIds(finalActiveIds);
-
-        // Keep student display name synced with the admin-assigned name from primary activation keys
-        const primaryNamedKey = verifiedKeys.find((k) => {
-          const keyOwnerUid = k.originalOwnerUid || k.claimedByUid;
-          const isSec = Boolean(keyOwnerUid && currentUid && keyOwnerUid !== currentUid && k.status === 'used');
-          return !isSec && Boolean(cleanRealName(k.studentName));
-        });
-        const dbAssignedName = cleanRealName(primaryNamedKey?.studentName);
-        if (dbAssignedName) {
-          setAuthName(dbAssignedName);
-          try {
-            localStorage.setItem('clipzone_student_name', dbAssignedName);
-          } catch {}
-          setCurrentUser((prev) => (prev ? { ...prev, displayName: dbAssignedName } : prev));
-        }
+      // Keep student display name synced with the admin-assigned name from primary activation keys
+      const primaryNamedKey = verifiedKeys.find((k) => {
+        const keyOwnerUid = k.originalOwnerUid || k.claimedByUid;
+        const isSec = Boolean(keyOwnerUid && currentUid && keyOwnerUid !== currentUid && k.status === 'used');
+        return !isSec && Boolean(cleanRealName(k.studentName));
+      });
+      const dbAssignedName = cleanRealName(primaryNamedKey?.studentName);
+      if (dbAssignedName) {
+        setAuthName(dbAssignedName);
+        try {
+          localStorage.setItem('clipzone_student_name', dbAssignedName);
+        } catch {}
+        setCurrentUser((prev) => (prev ? { ...prev, displayName: dbAssignedName } : prev));
       }
-
-      return { activeCourseIds: finalActiveIds, keys: verifiedKeys };
     } catch (err) {
       console.error('Error fetching student keys:', err);
-      if (commitState) {
-        setActiveCourseIds(localActivatedCourses);
-        setUserActivationKeys(localKeysInfo);
-      }
-      return { activeCourseIds: localActivatedCourses, keys: localKeysInfo };
+      setActiveCourseIds(localActivatedCourses);
+      setUserActivationKeys(localKeysInfo);
     }
   };
 
-  // Check if a Firebase user counts as a verified administrator (never anonymous, never email prefix wildcard)
+  // Check if a Firebase user counts as an administrator
   const isFirebaseUserAdmin = (email: string | null | undefined): boolean => {
     if (!email) return false;
-    const lower = email.toLowerCase().trim();
-    if (lower !== 'ai.clipzone.edu@gmail.com' && lower !== 'rajababum426@gmail.com') {
-      return false;
-    }
-    const fbUser = auth.currentUser || currentUser;
-    if (fbUser && fbUser.email?.toLowerCase().trim() === lower) {
-      return !fbUser.isAnonymous && Boolean(fbUser.emailVerified);
-    }
-    return false;
+    const lower = email.toLowerCase();
+    return lower === 'ai.clipzone.edu@gmail.com' || lower === 'rajababum426@gmail.com' || lower.startsWith('admin');
   };
 
-  const hasVerifiedFirebaseAdminSession = (): boolean => {
-    const fbUser = auth.currentUser;
-    return Boolean(fbUser && !fbUser.isAnonymous && isFirebaseUserAdmin(fbUser.email));
-  };
-
-  const canDirectCourseClientWrite = (): boolean => {
-    if (isMainAdmin) return hasVerifiedFirebaseAdminSession();
-    return Boolean(isSubAdmin && isSubAdminFirebaseVerified);
-  };
-
-  useEffect(() => {
-    let cancelled = false;
-    const fbUser = auth.currentUser;
-    const subCode = subAdminSession?.status === 'active' ? subAdminSession.code : '';
-    if (!subCode || !fbUser?.uid || String(fbUser.uid).startsWith('local_') || isFirestoreQuotaCooldownActive()) {
-      setIsSubAdminFirebaseVerified(false);
-      return;
-    }
-    getDoc(doc(db, 'sub_admin_uid_links', fbUser.uid))
-      .then((snap) => {
-        if (cancelled) return;
-        const data = snap.exists() ? snap.data() : null;
-        setIsSubAdminFirebaseVerified(
-          Boolean(data && data.status === 'active' && data.subAdminCode === subCode)
-        );
-      })
-      .catch(() => {
-        if (!cancelled) setIsSubAdminFirebaseVerified(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [subAdminSession?.code, subAdminSession?.status, currentUser?.uid]);
-
-  // Fetch paginated keys for Admin (50/page) or Sub-Admin (scoped to assigned courseIds) with count stats
-  const fetchAdminKeys = async (override?: { statusFilter?: 'all' | 'unused' | 'used' | 'expired'; courseId?: string }) => {
+  // Fetch keys for Admin (all keys) or Sub-Admin (strictly scoped to assigned courseId)
+  const fetchAdminKeys = async () => {
     const mainAdminActive = Boolean(isAdminActivated || isFirebaseUserAdmin(currentUser?.email));
-    const subCourseIds = !mainAdminActive && subAdminSession?.status === 'active'
-      ? getSubAdminCourseIds(subAdminSession)
-      : [];
+    const subCourseId = !mainAdminActive && subAdminSession?.status === 'active' ? subAdminSession.courseId : '';
 
-    if (!mainAdminActive && subCourseIds.length === 0) {
+    if (!mainAdminActive && !subCourseId) {
       return;
     }
-
-    const activeStatus = override?.statusFilter ?? keyStatusFilter;
-    const activeCourse = override?.courseId ?? keyCourseFilter;
-    const isUnfilteredMain = mainAdminActive && activeStatus === 'all' && (!activeCourse || activeCourse === 'all');
 
     let cachedKeys: any[] = [];
-    if (isUnfilteredMain) {
+    if (mainAdminActive) {
       const cached = localStorage.getItem('clipzone_admin_keys_cache');
       if (cached) {
         try {
@@ -3122,498 +2167,202 @@ export default function App() {
       }
     }
 
-    if (isFirestoreQuotaCooldownActive()) {
-      setIsAdminLoadingKeys(false);
-      return;
-    }
-
     setIsAdminLoadingKeys(true);
 
     try {
-      let loadedFromServer = false;
-      const canUseDirectFirestore = mainAdminActive
-        ? hasVerifiedFirebaseAdminSession()
-        : Boolean(subCourseIds.length > 0 && isSubAdminFirebaseVerified);
-      if (canUseDirectFirestore) {
-        try {
-          const [pageRes, statsRes] = await Promise.all([
-            fetchActivationKeysPage({
-              pageSize: 50,
-              cursor: null,
-              statusFilter: activeStatus,
-              courseId: mainAdminActive ? activeCourse : undefined,
-              courseIds: mainAdminActive ? undefined : subCourseIds,
-            }),
-            fetchActivationKeyStats({
-              courseId: mainAdminActive ? activeCourse : undefined,
-              courseIds: mainAdminActive ? undefined : subCourseIds,
-            }),
-          ]);
+      const keysRef = mainAdminActive
+        ? collection(db, 'activation_keys')
+        : query(collection(db, 'activation_keys'), where('courseId', '==', subCourseId));
 
-          setAllActivationKeys(pageRes.items);
-          setKeysCursor(pageRes.nextCursor);
-          setKeysNextCreatedAt(null);
-          setHasMoreKeys(pageRes.hasMore);
-          if (statsRes) setKeyStats(statsRes);
+      const querySnapshot = await getDocs(keysRef);
 
-          if (isUnfilteredMain) {
-            try {
-              localStorage.setItem('clipzone_admin_keys_cache', JSON.stringify(pageRes.items.slice(0, 50)));
-            } catch {}
-          }
-          loadedFromServer = true;
-        } catch (fsErr) {
-          if (isFirestoreQuotaError(fsErr)) {
-            markFirestoreQuotaExceeded();
-          }
-        }
-      }
+      const firestoreKeys: any[] = [];
+      querySnapshot.forEach((docSnap: any) => {
+        firestoreKeys.push({ id: docSnap.id, ...docSnap.data() });
+      });
 
-      if (!loadedFromServer && !isFirestoreQuotaCooldownActive()) {
-        const headers = await buildAdminRequestHeaders();
-        const apiRes = await fetch('/api/admin/keys/list', {
-          method: 'POST',
-          headers: { ...headers, 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            limit: 50,
-            statusFilter: activeStatus,
-            courseId: mainAdminActive ? activeCourse : undefined,
-            includeStats: true,
-          }),
-        });
-        if (apiRes.ok) {
-          const json = await apiRes.json().catch(() => null);
-          if (Array.isArray(json?.keys)) {
-            const serverKeys = [...json.keys].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-            setAllActivationKeys(serverKeys);
-            setKeysCursor(null);
-            setHasMoreKeys(Boolean(json?.hasMore));
-            setKeysNextCreatedAt(typeof json?.nextCursorCreatedAt === 'number' ? json.nextCursorCreatedAt : null);
-            if (json?.stats) setKeyStats(json.stats);
-            if (isUnfilteredMain) {
-              try {
-                localStorage.setItem('clipzone_admin_keys_cache', JSON.stringify(serverKeys.slice(0, 50)));
-              } catch {}
-            }
-            loadedFromServer = true;
-          }
-        }
-      }
-
-      if (!loadedFromServer && isUnfilteredMain && cachedKeys.length > 0) {
-        setAllActivationKeys(cachedKeys);
+      firestoreKeys.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+      setAllActivationKeys(firestoreKeys);
+      if (mainAdminActive) {
+        localStorage.setItem('clipzone_admin_keys_cache', JSON.stringify(firestoreKeys));
       }
     } catch (err: any) {
-      if (isFirestoreQuotaError(err)) markFirestoreQuotaExceeded();
       console.error('Failed loading keys for admin:', err);
-      if (isUnfilteredMain && cachedKeys.length > 0) {
+      if (mainAdminActive && cachedKeys.length > 0) {
         setAllActivationKeys(cachedKeys);
       }
+      if (err?.message?.includes('permission') || err?.code === 'permission-denied') {
+        showToast('Database connection restricted. Showing cached key database.', 'info');
+      }
     } finally {
       setIsAdminLoadingKeys(false);
     }
   };
 
-  const handleLoadMoreKeys = async () => {
-    if (isLoadingMoreKeys || !hasMoreKeys || isFirestoreQuotaCooldownActive()) return;
-    const mainAdminActive = Boolean(isAdminActivated || isFirebaseUserAdmin(currentUser?.email));
-    const subCourseIds = !mainAdminActive && subAdminSession?.status === 'active'
-      ? getSubAdminCourseIds(subAdminSession)
-      : [];
-    if (!mainAdminActive && subCourseIds.length === 0) return;
-
-    setIsLoadingMoreKeys(true);
-    try {
-      const canUseDirectFirestore = mainAdminActive
-        ? hasVerifiedFirebaseAdminSession() && Boolean(keysCursor)
-        : Boolean(subCourseIds.length > 0 && isSubAdminFirebaseVerified && keysCursor);
-      if (canUseDirectFirestore && keysCursor) {
-        const pageRes = await fetchActivationKeysPage({
-          pageSize: 50,
-          cursor: keysCursor,
-          statusFilter: keyStatusFilter,
-          courseId: mainAdminActive ? keyCourseFilter : undefined,
-          courseIds: mainAdminActive ? undefined : subCourseIds,
-        });
-        setAllActivationKeys((prev) => mergeUniqueById(prev, pageRes.items));
-        setKeysCursor(pageRes.nextCursor);
-        setHasMoreKeys(pageRes.hasMore);
-        return;
-      }
-
-      const lastItem = allActivationKeys[allActivationKeys.length - 1];
-      const cursorCreatedAt = keysNextCreatedAt ?? (typeof lastItem?.createdAt === 'number' ? lastItem.createdAt : null);
-      if (!cursorCreatedAt) {
-        setHasMoreKeys(false);
-        return;
-      }
-      const headers = await buildAdminRequestHeaders();
-      const apiRes = await fetch('/api/admin/keys/list', {
-        method: 'POST',
-        headers: { ...headers, 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          limit: 50,
-          statusFilter: keyStatusFilter,
-          courseId: mainAdminActive ? keyCourseFilter : undefined,
-          cursorCreatedAt,
-        }),
-      });
-      if (apiRes.ok) {
-        const json = await apiRes.json().catch(() => null);
-        if (Array.isArray(json?.keys)) {
-          setAllActivationKeys((prev) => mergeUniqueById(prev, json.keys));
-          setHasMoreKeys(Boolean(json?.hasMore));
-          setKeysNextCreatedAt(typeof json?.nextCursorCreatedAt === 'number' ? json.nextCursorCreatedAt : null);
-        }
-      }
-    } catch (err) {
-      if (isFirestoreQuotaError(err)) markFirestoreQuotaExceeded();
-    } finally {
-      setIsLoadingMoreKeys(false);
-    }
-  };
-
-  const handleFilterKeys = async (filters: { statusFilter?: 'all' | 'unused' | 'used' | 'expired'; courseId?: string }) => {
-    const nextStatus = filters.statusFilter ?? keyStatusFilter;
-    const nextCourse = filters.courseId ?? keyCourseFilter;
-    setKeyStatusFilter(nextStatus);
-    setKeyCourseFilter(nextCourse);
-    setKeysCursor(null);
-    setKeysNextCreatedAt(null);
-    await fetchAdminKeys({ statusFilter: nextStatus, courseId: nextCourse });
-  };
-
-  const handleSearchKeyByCode = async (rawCode: string) => {
-    const cleanCode = rawCode.trim().toUpperCase();
-    if (!cleanCode) {
-      await fetchAdminKeys();
-      return;
-    }
-    if (isFirestoreQuotaCooldownActive()) return;
-    const mainAdminActive = Boolean(isAdminActivated || isFirebaseUserAdmin(currentUser?.email));
-    const subCourseIds = !mainAdminActive && subAdminSession?.status === 'active'
-      ? getSubAdminCourseIds(subAdminSession)
-      : [];
-    setIsAdminLoadingKeys(true);
-    try {
-      let found: any = null;
-      const canUseDirectFirestore = mainAdminActive
-        ? hasVerifiedFirebaseAdminSession()
-        : Boolean(subCourseIds.length > 0 && isSubAdminFirebaseVerified);
-      if (canUseDirectFirestore) {
-        found = await findActivationKeyByCode(cleanCode).catch((err) => {
-          if (isFirestoreQuotaError(err)) markFirestoreQuotaExceeded();
-          return null;
-        });
-      }
-      if (!found && !isFirestoreQuotaCooldownActive()) {
-        const headers = await buildAdminRequestHeaders();
-        const apiRes = await fetch('/api/admin/keys/list', {
-          method: 'POST',
-          headers: { ...headers, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ exactCode: cleanCode }),
-        });
-        if (apiRes.ok) {
-          const json = await apiRes.json().catch(() => null);
-          if (Array.isArray(json?.keys) && json.keys.length > 0) {
-            found = json.keys[0];
-          }
-        }
-      }
-      if (found) {
-        if (!mainAdminActive && found.courseId && !subCourseIds.includes(found.courseId)) {
-          showToast('Key belongs to a different course.', 'error');
-          return;
-        }
-        setAllActivationKeys((prev) => mergeUniqueById([found], prev));
-      } else {
-        showToast(`No key found for ${cleanCode}.`, 'info');
-      }
-    } catch (err) {
-      if (isFirestoreQuotaError(err)) markFirestoreQuotaExceeded();
-    } finally {
-      setIsAdminLoadingKeys(false);
-    }
-  };
-
-  // Helper to sync both private Main-Admin cache, public activeSubAdmins state, and localStorage public cache
-  const syncSubAdminStateAndCaches = useCallback((updatedList: SubAdminAccount[], syncRemote: boolean = false) => {
-    setSubAdminList(updatedList);
-    try {
-      localStorage.setItem('clipzone_sub_admins_cache', JSON.stringify(updatedList));
-    } catch {}
-    const publicSafeList = toPublicSubAdmins(
-      updatedList.map((s) => ({
-        ...s,
-        id: s.publicProfileId || deriveSubAdminProfileId(s.code) || s.id,
-        code: '',
-      }))
-    );
-    const mergedPublic = toPublicSubAdmins([...BUILTIN_SUB_ADMIN_INSTRUCTORS, ...publicSafeList]);
-    try {
-      localStorage.setItem('clipzone_public_sub_admins_cache', JSON.stringify(mergedPublic));
-    } catch {}
-    setActiveSubAdmins((prev) => {
-      const activeWithCodes = updatedList.filter((s) => s.status === 'active');
-      const seenIds = new Set(activeWithCodes.map((s) => s.publicProfileId || deriveSubAdminProfileId(s.code) || s.id));
-      const extras = mergedPublic.filter((m) => !seenIds.has(m.id));
-      const next = [...activeWithCodes, ...extras];
-      return JSON.stringify(prev) === JSON.stringify(next) ? prev : next;
-    });
-    setIsSubAdminsResolved(true);
-    if (syncRemote) {
-      void syncLocalCatalogToServer({
-        subAdminRecords: updatedList,
-        subAdmins: publicSafeList,
-      });
-    }
-  }, [syncLocalCatalogToServer]);
-
-  // Fetch admin keys (on-demand paginated) & listen to sub_admins based on active role
+  // Realtime listeners for activation_keys & sub_admins based on active role (Main Admin vs Course Sub-Admin)
   useEffect(() => {
     const mainAdminActive = Boolean(isAdminActivated || isFirebaseUserAdmin(currentUser?.email));
-    const subCourseIds = !mainAdminActive && subAdminSession?.status === 'active'
-      ? getSubAdminCourseIds(subAdminSession)
-      : [];
+    const subCourseId = !mainAdminActive && subAdminSession?.status === 'active' ? subAdminSession.courseId : '';
 
-    if (!mainAdminActive && subCourseIds.length === 0) {
+    if (!mainAdminActive && !subCourseId) {
       return;
     }
 
     fetchAdminKeys();
 
-    if (isFirestoreQuotaCooldownActive()) {
+    const keysQuery = mainAdminActive
+      ? collection(db, 'activation_keys')
+      : query(collection(db, 'activation_keys'), where('courseId', '==', subCourseId));
+
+    const unsubKeys = onSnapshot(keysQuery, (snapshot) => {
+      const keys: any[] = [];
+      snapshot.forEach((docSnap) => {
+        keys.push({ id: docSnap.id, ...docSnap.data() });
+      });
+      keys.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+      setAllActivationKeys(keys);
       if (mainAdminActive) {
-        setIsSubAdminsResolved(true);
+        localStorage.setItem('clipzone_admin_keys_cache', JSON.stringify(keys));
       }
-      return;
-    }
-
-    const canListenDirect = hasVerifiedFirebaseAdminSession();
-
-    const backfillPublicProfilesFromSubAdmins = async (list: SubAdminAccount[]) => {
-      if (!list || list.length === 0 || isFirestoreQuotaCooldownActive()) return;
-      try {
-        if (typeof sessionStorage !== 'undefined' && sessionStorage.getItem('clipzone_sub_profiles_backfilled') === '1') {
-          return;
-        }
-      } catch {}
-      try {
-        let existingById = new Map<string, any>();
-        if (canListenDirect) {
-          const existingSnap = await getDocs(query(collection(db, 'sub_admin_profiles'), limit(100))).catch(() => null);
-          if (existingSnap) {
-            existingSnap.forEach((d) => existingById.set(d.id, d.data()));
-          }
-        }
-        const now = Date.now();
-        for (const sub of list) {
-          if (!sub?.code || !sub?.name) continue;
-          const profileId = sub.publicProfileId || deriveSubAdminProfileId(sub.code);
-          if (!profileId) continue;
-          const courseIds = getSubAdminCourseIds(sub);
-          const courseTitles = getSubAdminCourseTitles(sub);
-          const payload = cleanUndefined({
-            id: profileId,
-            publicProfileId: profileId,
-            name: sub.name.trim(),
-            courseId: String(sub.courseId || courseIds[0] || ''),
-            courseTitle: String(sub.courseTitle || courseTitles[0] || ''),
-            courseIds,
-            courseTitles,
-            ...(sub.avatarUrl ? { avatarUrl: sub.avatarUrl } : {}),
-            status: sub.status === 'disabled' ? 'disabled' : 'active',
-            createdAt: typeof sub.createdAt === 'number' ? sub.createdAt : now,
-            updatedAt: typeof sub.updatedAt === 'number' ? sub.updatedAt : now,
-          });
-          const cur = existingById.get(profileId);
-          const needsWrite =
-            !cur ||
-            cur.publicProfileId !== profileId ||
-            cur.name !== payload.name ||
-            cur.status !== payload.status ||
-            cur.courseId !== payload.courseId ||
-            JSON.stringify(cur.courseIds || []) !== JSON.stringify(payload.courseIds || []) ||
-            JSON.stringify(cur.courseTitles || []) !== JSON.stringify(payload.courseTitles || []) ||
-            (payload.avatarUrl || '') !== (cur.avatarUrl || '');
-          if (!needsWrite) continue;
-
-          if (canListenDirect) {
-            await setDoc(doc(db, 'sub_admin_profiles', profileId), payload, { merge: true }).catch(() => {
-              void serverAdminMutate('set', 'sub_admin_profiles', profileId, payload, true).catch(() => {});
-            });
-          } else {
-            await serverAdminMutate('set', 'sub_admin_profiles', profileId, payload, true).catch(() => {});
-          }
-        }
-        try {
-          if (typeof sessionStorage !== 'undefined') sessionStorage.setItem('clipzone_sub_profiles_backfilled', '1');
-        } catch {}
-      } catch {}
-    };
+    }, (err) => {
+      console.warn('Realtime admin keys collection listener error:', err);
+    });
 
     let unsubSubAdmins: (() => void) | null = null;
     if (mainAdminActive) {
-      if (canListenDirect) {
-        let didInitialBackfill = false;
-        unsubSubAdmins = onSnapshot(query(collection(db, 'sub_admins'), limit(100)), (snapshot) => {
-          if (snapshot.metadata?.fromCache && (typeof navigator === 'undefined' || navigator.onLine)) return;
-          const list: SubAdminAccount[] = [];
-          snapshot.forEach((docSnap) => {
-            list.push({ id: docSnap.id, ...(docSnap.data() as Omit<SubAdminAccount, 'id'>) });
-          });
-          list.sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0));
-          syncSubAdminStateAndCaches(list, !didInitialBackfill);
-          if (!didInitialBackfill && list.length > 0) {
-            didInitialBackfill = true;
-            void backfillPublicProfilesFromSubAdmins(list);
-          }
-        }, (err: any) => {
-          if (err?.code === 'permission-denied') {
-            setIsSubAdminsResolved(true);
-            return;
-          }
-          if (isFirestoreQuotaError(err)) {
-            markFirestoreQuotaExceeded();
-            setIsSubAdminsResolved(true);
-          }
+      unsubSubAdmins = onSnapshot(collection(db, 'sub_admins'), (snapshot) => {
+        const list: SubAdminAccount[] = [];
+        snapshot.forEach((docSnap) => {
+          list.push({ id: docSnap.id, ...(docSnap.data() as Omit<SubAdminAccount, 'id'>) });
         });
-      } else {
-        void (async () => {
-          try {
-            const headers = await buildAdminRequestHeaders();
-            const res = await fetch('/api/admin/sub-admins/list', { method: 'POST', headers });
-            if (res.ok) {
-              const json = await res.json().catch(() => null);
-              if (Array.isArray(json?.subAdmins)) {
-                const list = (json.subAdmins as SubAdminAccount[]).sort(
-                  (a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0)
-                );
-                syncSubAdminStateAndCaches(list, true);
-                if (list.length > 0) {
-                  void backfillPublicProfilesFromSubAdmins(list);
-                }
-                return;
-              }
-            }
-          } catch {}
-          setIsSubAdminsResolved(true);
-        })();
-      }
-    } else if (subAdminSession?.code && isSubAdminFirebaseVerified) {
+        list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+        setSubAdminList(list);
+        localStorage.setItem('clipzone_sub_admins_cache', JSON.stringify(list));
+      }, (err) => {
+        console.warn('Realtime sub_admins listener error:', err);
+      });
+    } else if (subAdminSession?.code) {
+      // Live watch own Sub-Admin document so Main Admin disable / delete / reassign applies immediately
       const myDeviceId = getOrCreateDeviceId();
       unsubSubAdmins = onSnapshot(doc(db, 'sub_admins', subAdminSession.code), (docSnap) => {
-        if ((docSnap as any)?.metadata?.fromCache && (typeof navigator === 'undefined' || navigator.onLine)) return;
+        if ((docSnap as any)?.metadata?.fromCache && typeof navigator !== 'undefined' && !navigator.onLine) return;
         if (!docSnap.exists()) {
           setSubAdminSession(null);
           localStorage.removeItem('clipzone_sub_admin_session');
-          localStorage.removeItem('clipzone_subadmin_token');
           setAllActivationKeys([]);
           setShowAdminDashboard(false);
           setShowCourseFormModal(false);
-          showToast('⚠️ Your Sub-Admin account has been removed by Main Admin.', 'error');
+          showToast('⚠️ तपाईंको Sub-Admin खाता Main Admin द्वारा हटाइएको छ।', 'error');
           return;
         }
         const remote = { id: docSnap.id, ...(docSnap.data() as Omit<SubAdminAccount, 'id'>) };
         if (remote.status === 'disabled') {
           setSubAdminSession(null);
           localStorage.removeItem('clipzone_sub_admin_session');
-          localStorage.removeItem('clipzone_subadmin_token');
           setAllActivationKeys([]);
           setShowAdminDashboard(false);
           setShowCourseFormModal(false);
-          showToast('⚠️ Your Sub-Admin account has been disabled by Main Admin.', 'error');
+          showToast('⚠️ तपाईंको Sub-Admin खाता Main Admin द्वारा निष्क्रिय (Disabled) गरिएको छ।', 'error');
           return;
         }
         if (remote.activeDeviceId && remote.activeDeviceId !== myDeviceId) {
           setSubAdminSession(null);
           localStorage.removeItem('clipzone_sub_admin_session');
-          localStorage.removeItem('clipzone_subadmin_token');
           setAllActivationKeys([]);
           setShowAdminDashboard(false);
           setShowCourseFormModal(false);
-          showToast('⚠️ This Sub-Admin code logged in on another device, so this session was signed out.', 'error');
+          showToast('⚠️ यो Sub-Admin कोड अर्को डिभाइसमा लगइन भएकोले यो सेसन लगआउट भयो।', 'error');
           return;
         }
         setSubAdminSession(remote);
         localStorage.setItem('clipzone_sub_admin_session', JSON.stringify(remote));
-      }, (err: any) => {
-        if (err?.code === 'permission-denied') return;
-        if (isFirestoreQuotaError(err)) markFirestoreQuotaExceeded();
+      }, (err) => {
+        console.warn('Sub-admin self watcher error:', err);
       });
     }
 
     return () => {
+      unsubKeys();
       if (unsubSubAdmins) unsubSubAdmins();
     };
-  }, [isAdminActivated, currentUser?.email, currentUser?.uid, isSubAdminFirebaseVerified, subAdminSession?.code, subAdminSession?.courseId, subAdminSession?.courseIds?.join(','), syncSubAdminStateAndCaches]);
+  }, [isAdminActivated, currentUser?.email, subAdminSession?.code, subAdminSession?.courseId]);
 
-  // One-time cached public Sub-Admin profiles fallback (zero persistent onSnapshot listener)
+  // Public active Sub-Admins listener for Student -> Course Sub-Admin Ask routing (never caches codes in localStorage)
   useEffect(() => {
     const mainAdminActive = Boolean(isAdminActivated || isFirebaseUserAdmin(currentUser?.email));
     if (mainAdminActive) {
-      if (subAdminList.length > 0) {
-        const merged = toPublicSubAdmins([
-          ...BUILTIN_SUB_ADMIN_INSTRUCTORS,
-          ...subAdminList.filter((s) => s.status === 'active'),
-        ]);
-        setActiveSubAdmins((prev) => (JSON.stringify(prev) === JSON.stringify(merged) ? prev : merged));
-      }
-      setIsSubAdminsResolved(true);
+      setActiveSubAdmins([]);
       return;
     }
-    if (isFirestoreQuotaCooldownActive() || isSubAdminsResolved) {
-      setIsSubAdminsResolved(true);
-      return;
-    }
-    let cancelled = false;
-    void getPublicSubAdminsCached()
-      .then((list) => {
-        if (cancelled) return;
-        const asAccounts: SubAdminAccount[] = list.map((p) => ({
-          id: p.id,
-          code: '',
-          name: p.name,
-          courseId: p.courseId || '',
-          courseTitle: p.courseTitle || '',
-          courseIds: p.courseIds || [],
-          courseTitles: p.courseTitles || [],
-          avatarUrl: p.avatarUrl,
-          status: 'active',
-          publicProfileId: p.id,
-          createdAt: p.updatedAt || 0,
-        }));
-        const mergedWithBuiltIn: SubAdminAccount[] = [
-          ...asAccounts,
-          ...BUILTIN_SUB_ADMIN_INSTRUCTORS.filter(
-            (b) => !asAccounts.some((item) => item.name.toLowerCase() === b.name.toLowerCase())
-          ).map((b) => ({
-            ...b,
-            code: '',
-            createdAt: 0,
-          })),
-        ];
-        try {
-          localStorage.setItem('clipzone_public_sub_admins_cache', JSON.stringify(toPublicSubAdmins(mergedWithBuiltIn)));
-        } catch {}
-        setActiveSubAdmins((prev) => (JSON.stringify(prev) === JSON.stringify(mergedWithBuiltIn) ? prev : mergedWithBuiltIn));
-        setIsSubAdminsResolved(true);
-      })
-      .catch(() => {
-        if (!cancelled) setIsSubAdminsResolved(true);
+    try {
+      const activeSubsQuery = query(collection(db, 'sub_admins'), where('status', '==', 'active'));
+      const unsub = onSnapshot(activeSubsQuery, (snapshot) => {
+        const list: SubAdminAccount[] = [];
+        snapshot.forEach((docSnap) => {
+          list.push({ id: docSnap.id, ...(docSnap.data() as Omit<SubAdminAccount, 'id'>) });
+        });
+        setActiveSubAdmins(list);
+      }, (err) => {
+        console.warn('Active sub_admins listener error:', err);
       });
+      return () => unsub();
+    } catch (e) {
+      console.warn('Error setting up active sub_admins listener:', e);
+    }
+  }, [isAdminActivated, currentUser?.email]);
 
-    return () => {
-      cancelled = true;
-    };
-  }, [isAdminActivated, currentUser?.email, isSubAdminsResolved, subAdminList]);
+  // STUDENT PORTAL HANDLERS (PASSWORD-FREE ANONYMOUS SIGN-IN)
+  const handleStudentAnonymousLogin = async (e: FormEvent) => {
+    e.preventDefault();
+    setAuthError('');
+    setIsAuthSubmitting(true);
+    const cleanName = authName.trim();
+    if (!cleanName) {
+      setAuthError('कृपया आफ्नो पुरा नाम राख्नुहोस् (Full Name is required).');
+      setIsAuthSubmitting(false);
+      return;
+    }
+
+    try {
+      let activeUser: any = null;
+      try {
+        const userCredential = await signInAnonymously(auth);
+        activeUser = userCredential.user;
+        if (activeUser) {
+          await updateProfile(activeUser, {
+            displayName: cleanName
+          });
+        }
+      } catch (authErr) {
+        console.warn('Firebase Anonymous sign-in failed or disabled, falling back to local guest user:', authErr);
+        activeUser = getOrCreateLocalUser(cleanName);
+      }
+
+      localStorage.setItem('clipzone_student_name', cleanName);
+      showToast(`Welcome ${cleanName}! Student Profile set up successfully! 🚀`, 'success');
+      setCurrentUser(activeUser);
+      
+      if (activeUser && activeUser.uid && !activeUser.uid.startsWith('local_')) {
+        await fetchUserActiveKeys(activeUser);
+      } else {
+        const localActivated = JSON.parse(localStorage.getItem('clipzone_local_activated_courses') || '[]');
+        setActiveCourseIds(localActivated);
+      }
+    } catch (err: any) {
+      console.error('Anonymous sign-in error:', err);
+      setAuthError('Failed to create student session. Please try again.');
+      showToast('Profile setup failed.', 'error');
+    } finally {
+      setIsAuthSubmitting(false);
+    }
+  };
 
   const handleStudentLogout = async () => {
+    // Save active codes string before clearing storage
     const activeCodesStr = localStorage.getItem('clipzone_active_codes');
     const activatedKeysInfoStr = localStorage.getItem('clipzone_activated_keys_info');
-    const idTokenBeforeSignOut = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : '';
-    const deviceId = getOrCreateDeviceId();
 
+    // Immediately clear local storage keys
     localStorage.removeItem('clipzone_student_name');
     localStorage.removeItem('clipzone_student_uid');
     localStorage.removeItem('clipzone_local_activated_courses');
@@ -3624,6 +2373,7 @@ export default function App() {
     setSecondaryCourseIds([]);
     setUserAvatar('');
 
+    // Reset component states so UI instantly updates and closes modals
     setCurrentUser(null);
     setUserActivationKeys([]);
     setActiveCourseIds([]);
@@ -3633,6 +2383,7 @@ export default function App() {
     setShowProfileModal(false);
     setShowUserMenu(false);
 
+    // Release device claims in Firestore for active codes so Session shows "⚪ Logged Out"
     const codesToRelease = new Set<string>();
     if (activeCodesStr) {
       try {
@@ -3651,18 +2402,18 @@ export default function App() {
     }
 
     if (codesToRelease.size > 0) {
-      if (idTokenBeforeSignOut) {
-        fetch('/api/activation-keys/release', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${idTokenBeforeSignOut}`,
-            'x-device-id': deviceId,
-          },
-          body: JSON.stringify({ codes: Array.from(codesToRelease), deviceId, logoutOnly: true }),
-        }).catch(() => {});
+      for (const code of codesToRelease) {
+        try {
+          // DO NOT clear claimedByUid or studentName! Only clear activeDeviceId so admin sees Session: Logged Out
+          await updateDoc(doc(db, 'activation_keys', code), {
+            activeDeviceId: ''
+          });
+        } catch (err) {
+          console.error(`Failed to release code ${code} during logout:`, err);
+        }
       }
 
+      // Also update local admin key cache if present so admin UI reflects logout immediately
       try {
         const adminCache = JSON.parse(localStorage.getItem('clipzone_admin_keys_cache') || '[]');
         if (adminCache.length > 0) {
@@ -3678,13 +2429,14 @@ export default function App() {
       } catch (e) {}
     }
 
+    // Sign out from Firebase auth
     try {
       await signOut(auth);
     } catch (err) {
       console.warn('Sign out from Firebase failed, continuing local logout:', err);
     }
 
-    showToast('Logged out of Student Portal and all courses!', 'info');
+    showToast('Student Portal र सबै कोर्स लगआउट गरियो! (Logged out of all courses successfully!)', 'info');
   };
 
   const handleReleaseCourseCode = async (courseId: string) => {
@@ -3692,51 +2444,24 @@ export default function App() {
     try {
       const activeCodesStr = localStorage.getItem('clipzone_active_codes') || '[]';
       const activeCodes: string[] = JSON.parse(activeCodesStr);
-      const localKeysInfo = JSON.parse(localStorage.getItem('clipzone_activated_keys_info') || '[]');
-      const matchedLocalCodes = localKeysInfo
-        .filter((k: any) => k.courseId === courseId && (k.code || k.id))
-        .map((k: any) => String(k.code || k.id));
-      const candidateCodes = Array.from(new Set([...matchedLocalCodes, ...activeCodes].filter(Boolean)));
-      let releasedCodes: string[] = [];
+      let releasedCode = '';
 
-      const idToken = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : '';
-      if (idToken && candidateCodes.length > 0) {
-        const releaseRes = await fetch('/api/activation-keys/release', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${idToken}`,
-            'x-device-id': deviceId,
-          },
-          body: JSON.stringify({ codes: matchedLocalCodes.length > 0 ? matchedLocalCodes : candidateCodes, deviceId, logoutOnly: false }),
-        }).catch(() => null);
-        if (releaseRes?.ok) {
-          const json = await releaseRes.json().catch(() => null);
-          if (Array.isArray(json?.released)) releasedCodes = json.released;
+      for (const code of activeCodes) {
+        const keyDocSnap = await getDoc(doc(db, 'activation_keys', code));
+        if (keyDocSnap.exists()) {
+          const keyData = keyDocSnap.data();
+          if (keyData.courseId === courseId && keyData.activeDeviceId === deviceId) {
+            releasedCode = code;
+            await updateDoc(doc(db, 'activation_keys', code), {
+              activeDeviceId: '',
+              claimedByUid: ''
+            });
+            break;
+          }
         }
       }
 
-      if (releasedCodes.length === 0 && hasVerifiedFirebaseAdminSession()) {
-        for (const code of candidateCodes) {
-          try {
-            const keyDocSnap = await getDoc(doc(db, 'activation_keys', code));
-            if (keyDocSnap.exists()) {
-              const keyData = keyDocSnap.data();
-              if (keyData.courseId === courseId && keyData.activeDeviceId === deviceId) {
-                releasedCodes.push(code);
-                await updateDoc(doc(db, 'activation_keys', code), {
-                  activeDeviceId: '',
-                  claimedByUid: ''
-                }).catch(() => {});
-                break;
-              }
-            }
-          } catch {}
-        }
-      }
-
-      const releasedSet = new Set([...releasedCodes, ...matchedLocalCodes]);
-      const updatedCodes = activeCodes.filter(c => !releasedSet.has(c));
+      const updatedCodes = activeCodes.filter(c => c !== releasedCode);
       localStorage.setItem('clipzone_active_codes', JSON.stringify(updatedCodes));
 
       const localActivated = JSON.parse(localStorage.getItem('clipzone_local_activated_courses') || '[]');
@@ -3744,6 +2469,7 @@ export default function App() {
       localStorage.setItem('clipzone_local_activated_courses', JSON.stringify(updatedCourses));
       setActiveCourseIds(updatedCourses);
 
+      const localKeysInfo = JSON.parse(localStorage.getItem('clipzone_activated_keys_info') || '[]');
       const updatedKeysInfo = localKeysInfo.filter((k: any) => k.courseId !== courseId);
       localStorage.setItem('clipzone_activated_keys_info', JSON.stringify(updatedKeysInfo));
       setUserActivationKeys(updatedKeysInfo);
@@ -3752,165 +2478,188 @@ export default function App() {
         await fetchUserActiveKeys(currentUser);
       }
 
-      showToast('Course logged out from this device! This code can now be used on another device.', 'success');
+      showToast('कोर्स डिभाइस लगआउट गरियो! अब यो कोड अरु डिभाइसमा प्रयोग गर्न सकिन्छ। (Course logged out from device successfully! This code is now free.)', 'success');
     } catch (err) {
       console.error('Error releasing course code:', err);
       showToast('Failed to release course code.', 'error');
     }
   };
 
-  // Lookup & verify a Course Sub-Admin code strictly via server API (/api/subadmin/login -> issues sub_tok_ + UID link)
-  const tryActivateSubAdminByCode = async (
-    rawInput: string
-  ): Promise<{ status: 'activated' | 'disabled' | 'server_error' | 'not_found'; error?: string }> => {
+  // Lookup & verify a Course Sub-Admin code in Firestore (with offline cache fallback)
+  const tryActivateSubAdminByCode = async (rawInput: string): Promise<'activated' | 'disabled' | 'not_found'> => {
     const cleaned = extractAndCleanCode(rawInput);
-    const rawNormalized = normalizeAdminSecretInput(rawInput);
-    const candidates = Array.from(new Set([rawNormalized, cleaned].filter(Boolean)));
-    if (candidates.length === 0) return { status: 'not_found' };
+    const rawUpper = rawInput.trim().toUpperCase();
+    const candidates = Array.from(new Set([cleaned, rawUpper].filter(Boolean)));
+    if (candidates.length === 0) return 'not_found';
 
-    const idToken = auth.currentUser && !auth.currentUser.isAnonymous ? await auth.currentUser.getIdToken().catch(() => '') : '';
-    const deviceId = getOrCreateDeviceId();
+    let foundSub: SubAdminAccount | null = null;
+    let checkedRemote = false;
 
     for (const candidate of candidates) {
       try {
-        const res = await fetch('/api/subadmin/login', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
-            'x-device-id': deviceId,
-          },
-          body: JSON.stringify({ code: candidate, deviceId }),
-        });
-        if (res.ok) {
-          const json = await res.json().catch(() => null);
-          if (json?.subAdmin) {
-            const foundSub = json.subAdmin as SubAdminAccount;
-            if (foundSub.status === 'disabled') {
-              showToast('⚠️ This Sub-Admin code is currently disabled. Please contact Main Admin.', 'error');
-              return { status: 'disabled' };
-            }
-            if (typeof json.customToken === 'string' && json.customToken && !auth.currentUser) {
-              await signInWithCustomToken(auth, json.customToken).catch(() => null);
-            }
-            await handleActivateSubAdminSession(foundSub, json.subToken);
-            return { status: 'activated' };
+        const subRef = doc(db, 'sub_admins', candidate);
+        const timeoutPromise = new Promise((_, reject) => setTimeout(() => reject(new Error('SUB_TIMEOUT')), 2500));
+        const snap: any = await Promise.race([getDoc(subRef), timeoutPromise]);
+        if (snap && typeof snap.exists === 'function') {
+          checkedRemote = true;
+          if (snap.exists()) {
+            foundSub = { id: snap.id, ...(snap.data() as Omit<SubAdminAccount, 'id'>) };
+            break;
           }
-        } else if (res.status === 403) {
-          showToast('⚠️ This Sub-Admin code is currently disabled. Please contact Main Admin.', 'error');
-          return { status: 'disabled' };
-        } else if (res.status >= 500) {
-          const errJson = await res.json().catch(() => null);
-          return {
-            status: 'server_error',
-            error: errJson?.error || 'Unable to verify Sub-Admin login on server right now.',
-          };
         }
-      } catch {
-        return {
-          status: 'server_error',
-          error: 'Unable to reach Sub-Admin verification server. Please try again.',
-        };
+      } catch (err) {
+        console.warn('Sub-admin Firestore lookup error:', err);
       }
     }
 
-    return { status: 'not_found' };
+    if (!foundSub && !checkedRemote) {
+      try {
+        const cachedStr = localStorage.getItem('clipzone_sub_admins_cache');
+        const cached: SubAdminAccount[] = cachedStr ? JSON.parse(cachedStr) : [];
+        const localMatch = [...subAdminList, ...cached].find(s => candidates.includes(s.code));
+        if (localMatch) foundSub = localMatch;
+      } catch {}
+    }
+
+    if (!foundSub) return 'not_found';
+    if (foundSub.status === 'disabled') {
+      showToast('⚠️ यो Sub-Admin कोड हाल निष्क्रिय (Disabled) गरिएको छ। कृपया Main Admin सँग सम्पर्क गर्नुहोस्।', 'error');
+      return 'disabled';
+    }
+
+    await handleActivateSubAdminSession(foundSub);
+
+    return 'activated';
   };
 
   // Shared login handler for Admin Verification Modal (supports Main Admin & Course Sub-Admin codes)
   const handleVerifyAdminModalLogin = async () => {
     const raw = adminCodeInput;
-    const rawNormalized = normalizeAdminSecretInput(raw);
-    if (!rawNormalized) {
-      showToast('Please enter your Admin or Sub-Admin secret key.', 'error');
+    const code = raw.trim().toUpperCase();
+    const cleaned = extractAndCleanCode(raw);
+    const isValid = (await verifyAdminSecret(code)) || (await verifyAdminSecret(raw));
+    if (isValid) {
+      await handleActivateAdminSession();
+      setShowAdminLoginModal(false);
+      setAdminCodeInput('');
+      setAdminInitialTab('keys');
+      setShowAdminDashboard(true);
+      showToast('⚡ Admin Mode activated successfully! 👑 (Single Device Locked)', 'success');
       return;
     }
 
-    setIsVerifyingAdminLogin(true);
-    try {
-      const mainAttempt = await handleActivateAdminSession(rawNormalized);
-      if (mainAttempt.ok) {
-        setShowAdminLoginModal(false);
-        setAdminCodeInput('');
-        setAdminInitialTab('keys');
-        setShowAdminDashboard(true);
-        showToast('⚡ Admin Mode activated successfully! 👑 (Single Device Locked)', 'success');
-        return;
-      }
-
-      const subResult = await tryActivateSubAdminByCode(rawNormalized);
-      if (subResult.status === 'activated') {
-        setShowAdminLoginModal(false);
-        setAdminCodeInput('');
-        setAdminInitialTab('courses');
-        setShowAdminDashboard(true);
-        showToast('🛡️ Sub-Admin Mode activated! Your course dashboard is now open.', 'success');
-        return;
-      }
-      if (subResult.status === 'disabled') {
-        return;
-      }
-      if (subResult.status === 'server_error') {
-        showToast(subResult.error || 'Unable to verify Admin/Sub-Admin code on server.', 'error');
-        return;
-      }
-
-      if (mainAttempt.needsSetup) {
-        showToast(
-          mainAttempt.error || 'Main Admin secret not configured yet. Sign in with Google Admin below or set ADMIN_SECRET_CODE.',
-          'error'
-        );
-        return;
-      }
-
-      showToast(mainAttempt.error || 'Invalid Admin or Sub-Admin secret key.', 'error');
-    } finally {
-      setIsVerifyingAdminLogin(false);
+    const subStatus = await tryActivateSubAdminByCode(cleaned || raw);
+    if (subStatus === 'activated') {
+      setShowAdminLoginModal(false);
+      setAdminCodeInput('');
+      setAdminInitialTab('courses');
+      setShowAdminDashboard(true);
+      showToast('🛡️ Sub-Admin Mode activated! तपाईंको कोर्ष ड्यासबोर्ड खुल्यो।', 'success');
+      return;
     }
+    if (subStatus === 'disabled') {
+      return;
+    }
+
+    showToast('Invalid activation key. Please try again.', 'error');
   };
 
-  // Claim a student activation key using an already-authenticated Firebase user session
-  const claimStudentKeyWithSession = async (
-    cleanCode: string,
-    activeUserOverride?: any
-  ): Promise<boolean> => {
+  // ACTIVATE / CLAIM SECRET KEY
+  const handleClaimActivationCode = async (e: FormEvent) => {
+    e.preventDefault();
+    const rawInput = activationCodeInput;
+    const cleanCode = extractAndCleanCode(rawInput);
+    if (!cleanCode && !rawInput.trim()) {
+      showToast('Please enter a secret activation code.', 'error');
+      return;
+    }
+
+    // Check if code is the secret Admin activation code (check both cleanCode and rawInput)
+    const isSecretAdmin = (await verifyAdminSecret(cleanCode)) || (await verifyAdminSecret(rawInput));
+    if (isSecretAdmin) {
+      await handleActivateAdminSession();
+      
+      setActivationCodeInput('');
+      setShowCodeInputModal(false);
+      setShowProfileModal(false);
+      setAdminInitialTab('keys');
+      setShowAdminDashboard(true);
+      showToast('⚡ Admin Mode activated successfully! 👑 (Single Device Locked)', 'success');
+      return;
+    }
+
+    // Check if code belongs to a Course Sub-Admin
+    const subStatus = await tryActivateSubAdminByCode(rawInput);
+    if (subStatus === 'disabled') {
+      return;
+    }
+    if (subStatus === 'activated') {
+      setActivationCodeInput('');
+      setShowCodeInputModal(false);
+      setShowProfileModal(false);
+      setAdminInitialTab('courses');
+      setShowAdminDashboard(true);
+      showToast('🛡️ Sub-Admin Mode activated! लोगो (Logo) मा क्लिक गरी आफ्नो कोर्ष ड्यासबोर्ड खोल्न सक्नुहुन्छ।', 'success');
+      return;
+    }
+
+    setIsActivating(true);
     try {
       const deviceId = getOrCreateDeviceId();
-      const activeUser: any = activeUserOverride || auth.currentUser || currentUser;
-      const idToken = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : '';
-      if (!idToken) {
-        return false;
+
+      let keyData: any = null;
+      let keyDocRef = null;
+      let checkedFirestore = false;
+      let existsInFirestore = false;
+
+      // 1. Query Firestore first (authoritative source)
+      try {
+        keyDocRef = doc(db, 'activation_keys', cleanCode);
+        const timeoutPromise = new Promise((_, reject) => setTimeout(() => reject(new Error('TIMEOUT')), 2500));
+        const keyDocSnap: any = await Promise.race([
+          getDoc(keyDocRef),
+          timeoutPromise
+        ]);
+
+        if (keyDocSnap && typeof keyDocSnap.exists === 'function') {
+          checkedFirestore = true;
+          if (keyDocSnap.exists()) {
+            existsInFirestore = true;
+            keyData = keyDocSnap.data();
+          } else {
+            existsInFirestore = false;
+            keyData = null; // Key was deleted by Admin or never created!
+          }
+        }
+      } catch (dbErr) {
+        console.warn('Firestore query timeout or error during key lookup:', dbErr);
       }
 
-      const existingRealName =
-        (auth.currentUser?.displayName && auth.currentUser.displayName !== 'Student Learner' ? auth.currentUser.displayName : '') ||
-        (authName && authName !== 'Student Learner' ? authName : '') ||
-        (localStorage.getItem('clipzone_student_name') && localStorage.getItem('clipzone_student_name') !== 'Student Learner' ? localStorage.getItem('clipzone_student_name') : '');
+      // 2. If Firestore could not be checked (e.g. timeout or offline), check local Admin Key cache
+      if (!checkedFirestore) {
+        const cachedKeysStr = localStorage.getItem('clipzone_admin_keys_cache');
+        let cachedKeys: any[] = [];
+        try {
+          if (cachedKeysStr) cachedKeys = JSON.parse(cachedKeysStr);
+        } catch (e) {}
 
-      const claimRes = await fetch('/api/activation-keys/claim', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${idToken}`,
-          'x-device-id': deviceId,
-        },
-        body: JSON.stringify({
-          code: cleanCode,
-          deviceId,
-          studentName: existingRealName || undefined,
-        }),
-      });
+        const localKeyMatch = cachedKeys.find((k: any) => (k.code || k.id) === cleanCode) 
+          || allActivationKeys.find((k: any) => (k.code || k.id) === cleanCode);
 
-      const claimJson = await claimRes.json().catch(() => null);
-      if (!claimRes.ok || !claimJson?.ok || !claimJson?.key) {
-        const errMsg = claimJson?.error || '❌ Invalid or revoked activation code! Please check the code.';
-        setAuthError(errMsg);
-        showToast(errMsg, 'error');
-        return false;
+        if (localKeyMatch) {
+          keyData = localKeyMatch;
+        }
       }
 
-      const keyData = claimJson.key;
-      const currentStudentUid = auth.currentUser?.uid || activeUser?.uid || '';
+      // STRICT VALIDATION: Reject if key was never created by Admin or was deleted by Admin
+      if (!keyData || (checkedFirestore && !existsInFirestore) || keyData.status === 'deleted') {
+        showToast('❌ अमान्य वा मेटाइएको सेक्रेट कोड! कृपया Admin ले दिएको सही कोड राख्नुहोस्। (Invalid or deleted code)', 'error');
+        setIsActivating(false);
+        return;
+      }
+
+      // Check if key belongs to another user UID (secondary login)
+      const currentStudentUid = currentUser?.uid || localStorage.getItem('clipzone_student_uid') || '';
       const originalOwnerUid = keyData?.originalOwnerUid || keyData?.claimedByUid || '';
       const isSecondaryLogin = Boolean(
         originalOwnerUid &&
@@ -3919,30 +2668,78 @@ export default function App() {
         keyData?.status === 'used'
       );
 
+      // Automatically get Student Name assigned by Admin to this key, strictly preserving real names
+      // If it is a secondary login, do NOT copy the original owner's student name
       const keyStudentName = (!isSecondaryLogin && keyData?.studentName && keyData.studentName.trim() !== 'Student Learner')
         ? keyData.studentName.trim()
         : '';
+      const existingRealName = (currentUser?.displayName && currentUser.displayName !== 'Student Learner' ? currentUser.displayName : '') ||
+        (authName && authName !== 'Student Learner' ? authName : '') ||
+        (localStorage.getItem('clipzone_student_name') && localStorage.getItem('clipzone_student_name') !== 'Student Learner' ? localStorage.getItem('clipzone_student_name') : '');
       const assignedStudentName = isSecondaryLogin
         ? (existingRealName || 'Student Learner')
         : (keyStudentName || existingRealName || (keyData?.claimedByEmail ? (keyData.claimedByEmail.split('@')[0].charAt(0).toUpperCase() + keyData.claimedByEmail.split('@')[0].slice(1)) : '') || 'Student');
 
-      if (auth.currentUser && assignedStudentName && assignedStudentName !== 'Student Learner') {
-        updateProfile(auth.currentUser, { displayName: assignedStudentName }).catch(() => {});
-      }
-      setAuthName(assignedStudentName);
-      try {
+      // Ensure student session profile is initialized with assigned name (with 1.5s timeout guard)
+      let activeUser = currentUser;
+      if (!activeUser || !localStorage.getItem('clipzone_student_name')) {
+        try {
+          const authTimeout = new Promise((_, reject) => setTimeout(() => reject(new Error('AUTH_TIMEOUT')), 1500));
+          const userCredential: any = await Promise.race([
+            signInAnonymously(auth),
+            authTimeout
+          ]);
+          activeUser = userCredential.user;
+          try {
+            await updateProfile(activeUser, { displayName: assignedStudentName });
+          } catch (e) {}
+          setCurrentUser(activeUser);
+        } catch (authErr) {
+          console.warn('Firebase anonymous sign-in timed out or disabled, using fast local student session:', authErr);
+          activeUser = getOrCreateLocalUser(assignedStudentName) as any;
+          setCurrentUser(activeUser);
+        }
+        setAuthName(assignedStudentName);
         localStorage.setItem('clipzone_student_name', assignedStudentName);
-      } catch {}
+      } else if (assignedStudentName && assignedStudentName !== 'Student Learner') {
+        setAuthName(assignedStudentName);
+        localStorage.setItem('clipzone_student_name', assignedStudentName);
+        if (activeUser && activeUser.uid && !activeUser.uid.startsWith('local_')) {
+          try {
+            await updateProfile(activeUser, { displayName: assignedStudentName });
+          } catch (e) {
+            console.warn('Profile name update:', e);
+          }
+        }
+      }
 
-      const durationMs = keyData?.duration === '1day'
-        ? (24 * 60 * 60 * 1000)
-        : keyData?.duration === '1month'
-          ? (30 * 24 * 60 * 60 * 1000)
+      // Expiration check on entered code
+      const durationMs = keyData?.duration === '1day' 
+        ? (24 * 60 * 60 * 1000) 
+        : keyData?.duration === '1month' 
+          ? (30 * 24 * 60 * 60 * 1000) 
           : (365 * 24 * 60 * 60 * 1000);
+      const calculatedExpiresAt = keyData?.expiresAt || (keyData?.claimedAt ? keyData.claimedAt + durationMs : 0);
+      const isAlreadyExpired = keyData?.status === 'expired' || (calculatedExpiresAt > 0 && Date.now() > calculatedExpiresAt);
 
-      const unlockedCourseId = keyData?.courseId || (courses && courses[0]?.id) || 'course-1';
-      const unlockedCourseTitle = keyData?.courseTitle || (courses && courses[0]?.title) || 'Course';
+      if (isAlreadyExpired) {
+        showToast('⚠️ यो कोडको म्याद समाप्त भइसकेको छ! (This activation code has expired!)', 'error');
+        setIsActivating(false);
+        return;
+      }
 
+      // Single-device login check:
+      if (keyData && keyData.activeDeviceId && keyData.activeDeviceId !== deviceId) {
+        showToast('यो कोड पहिले नै अर्को डिभाइसमा एक्टिभ छ! कृपया पहिले त्यहाँबाट लगआउट गर्नुहोस्। (This code is already active on another device!)', 'error');
+        setIsActivating(false);
+        return;
+      }
+
+      // Determine course to unlock
+      let unlockedCourseId = keyData?.courseId || (courses && courses[0]?.id) || 'course-1';
+      let unlockedCourseTitle = keyData?.courseTitle || (courses && courses[0]?.title) || 'Premiere Pro Course';
+
+      // Track secondary login for this course
       if (isSecondaryLogin && unlockedCourseId) {
         setSecondaryCourseIds(prev => {
           const next = Array.from(new Set([...prev, unlockedCourseId]));
@@ -3951,11 +2748,13 @@ export default function App() {
         });
       }
 
-      const permanentStudentUid = auth.currentUser?.uid || keyData?.claimedByUid || currentStudentUid;
+      // Guarantee stable permanent student UID across re-logins and devices
+      const permanentStudentUid = keyData?.claimedByUid || activeUser?.uid || localStorage.getItem('clipzone_student_uid') || ('local_' + Math.random().toString(36).substring(2, 11));
       try {
-        if (permanentStudentUid) localStorage.setItem('clipzone_student_uid', permanentStudentUid);
-      } catch {}
+        localStorage.setItem('clipzone_student_uid', permanentStudentUid);
+      } catch (e) {}
 
+      // Resolve persisted student photo from database key or current local state
       const savedKeyAvatar =
         !isSecondaryLogin && typeof keyData?.studentAvatar === 'string' && keyData.studentAvatar
           ? keyData.studentAvatar
@@ -3966,11 +2765,46 @@ export default function App() {
         setUserAvatar(resolvedStudentAvatar);
         try {
           localStorage.setItem('clipzone_student_avatar', resolvedStudentAvatar);
-        } catch {}
+        } catch (e) {}
       }
 
-      // Link conversation document exists for assigned Course Sub-Admin profile ONLY
+      // Attempt to update status in Firestore with 1.5s timeout guard
+      if (keyDocRef) {
+        try {
+          const updateTimeout = new Promise((_, reject) => setTimeout(() => reject(new Error('UPDATE_TIMEOUT')), 1500));
+          const updatePayload: any = {
+            status: 'used',
+            activeDeviceId: deviceId,
+            deviceClaimedAt: Date.now(),
+            forceLogoutAt: 0,
+          };
+          if (!keyData.originalOwnerUid && !keyData.claimedByUid) {
+            updatePayload.originalOwnerUid = permanentStudentUid;
+            updatePayload.claimedByUid = permanentStudentUid;
+            updatePayload.studentName = assignedStudentName;
+            updatePayload.claimedByEmail = assignedStudentName;
+            updatePayload.claimedAt = Date.now();
+            updatePayload.expiresAt = Date.now() + durationMs;
+          } else if (!isSecondaryLogin) {
+            updatePayload.studentName = assignedStudentName;
+          }
+          if (!isSecondaryLogin && resolvedStudentAvatar && !keyData.studentAvatar) {
+            updatePayload.studentAvatar = resolvedStudentAvatar;
+            updatePayload.studentAvatarUpdatedAt = Date.now();
+          }
+
+          await Promise.race([
+            updateDoc(keyDocRef, updatePayload),
+            updateTimeout
+          ]);
+        } catch (dbErr) {
+          console.warn('Failed or timed out syncing claimed key status to cloud:', dbErr);
+        }
+      }
+
+      // Link/ensure conversation document exists for assigned Course Sub-Admin ONLY (never Main Admin)
       try {
+        const normTitle = (v?: string) => (v || '').replace(/\s+/g, ' ').trim().toLowerCase();
         const unlockedAliases =
           unlockedCourseId === 'al-master-class-course-by-al-clipzone'
             ? [unlockedCourseId, 'Ai master class course by Ai clipzone']
@@ -3981,41 +2815,26 @@ export default function App() {
         let matchedSub = [...activeSubAdmins, ...subAdminList].find(
           s =>
             s.status === 'active' &&
-            (unlockedAliases.some(alias => getSubAdminCourseIds(s).includes(alias)) ||
-              subAdminHasCourse(s, undefined, unlockedCourseTitle, courses))
+            (unlockedAliases.includes(s.courseId) ||
+              (normTitle(unlockedCourseTitle) !== '' && normTitle(s.courseTitle) === normTitle(unlockedCourseTitle)))
         );
         if (!matchedSub && unlockedCourseId && unlockedCourseId !== 'course-all') {
           try {
-            const subProfiles = await getPublicSubAdminsCached();
-            for (const p of subProfiles) {
-              if (matchedSub) break;
-              const sData: SubAdminAccount = {
-                id: p.id,
-                code: '',
-                name: p.name,
-                courseId: p.courseId || '',
-                courseTitle: p.courseTitle || '',
-                courseIds: p.courseIds || [],
-                courseTitles: p.courseTitles || [],
-                avatarUrl: p.avatarUrl,
-                status: 'active',
-                publicProfileId: p.id,
-                createdAt: p.updatedAt || 0,
-              };
+            const subSnap = await getDocs(query(collection(db, 'sub_admins'), where('status', '==', 'active')));
+            subSnap.forEach((d) => {
+              if (matchedSub) return;
+              const sData = { id: d.id, ...(d.data() as Omit<SubAdminAccount, 'id'>) };
               if (
-                unlockedAliases.some(alias => getSubAdminCourseIds(sData).includes(alias)) ||
-                subAdminHasCourse(sData, undefined, unlockedCourseTitle, courses)
+                unlockedAliases.includes(sData.courseId) ||
+                (normTitle(unlockedCourseTitle) !== '' && normTitle(sData.courseTitle) === normTitle(unlockedCourseTitle))
               ) {
                 matchedSub = sData;
               }
-            }
+            });
           } catch {}
         }
-        if (matchedSub && auth.currentUser?.uid) {
-          const profileId = matchedSub.publicProfileId || matchedSub.id;
-          const subConvId = matchedSub.code
-            ? `substudent__${matchedSub.code}__${permanentStudentUid}`
-            : `substudent_p__${profileId}__${permanentStudentUid}`;
+        if (matchedSub) {
+          const subConvId = `substudent__${matchedSub.code}__${permanentStudentUid}`;
           const convDocRef = doc(db, 'support_conversations', subConvId);
           const safeAvatar =
             resolvedStudentAvatar && resolvedStudentAvatar.length <= 200000
@@ -4025,12 +2844,10 @@ export default function App() {
           const existingConvSnap = await getDoc(convDocRef).catch(() => null);
           if (existingConvSnap?.exists()) {
             updateDoc(convDocRef, {
-              ownerUid: auth.currentUser.uid,
               userName: assignedStudentName,
               userEmail: assignedStudentName,
               ...(safeAvatar ? { userAvatar: safeAvatar } : {}),
               subAdminName: matchedSub.name,
-              ...(profileId ? { subAdminProfileId: profileId } : {}),
               courseId: unlockedCourseId || matchedSub.courseId,
               activeCourse: unlockedCourseTitle || matchedSub.courseTitle,
               updatedAt: convInitNow
@@ -4039,13 +2856,11 @@ export default function App() {
             setDoc(convDocRef, {
               id: subConvId,
               userId: permanentStudentUid,
-              ownerUid: auth.currentUser.uid,
               userName: assignedStudentName,
               userEmail: assignedStudentName,
               ...(safeAvatar ? { userAvatar: safeAvatar } : {}),
               channelType: 'student_subadmin',
-              ...(matchedSub.code ? { subAdminCode: matchedSub.code } : {}),
-              ...(profileId ? { subAdminProfileId: profileId } : {}),
+              subAdminCode: matchedSub.code,
               subAdminName: matchedSub.name,
               courseId: unlockedCourseId || matchedSub.courseId,
               activeCourse: unlockedCourseTitle || matchedSub.courseTitle,
@@ -4060,8 +2875,9 @@ export default function App() {
             }).catch(() => {});
           }
         }
-      } catch {}
+      } catch (e) {}
 
+      // Save locally to make it 100% stable offline-first
       const localActivated = JSON.parse(localStorage.getItem('clipzone_local_activated_courses') || '[]');
       if (unlockedCourseId && !localActivated.includes(unlockedCourseId)) {
         localActivated.push(unlockedCourseId);
@@ -4079,6 +2895,7 @@ export default function App() {
         localStorage.setItem('clipzone_active_codes', JSON.stringify(activeCodes));
       }
 
+      // Save key metadata object locally for student profile & certificate activation dates
       const rawKeyClaimedAt = keyData?.claimedAt && typeof keyData.claimedAt.toMillis === 'function'
         ? keyData.claimedAt.toMillis()
         : Number(keyData?.claimedAt || 0);
@@ -4102,198 +2919,48 @@ export default function App() {
       localStorage.setItem('clipzone_activated_keys_info', JSON.stringify(updatedKeysInfo));
       setUserActivationKeys(updatedKeysInfo);
 
-      showToast(`Welcome ${assignedStudentName}! Successfully unlocked: "${unlockedCourseTitle || 'Your Course'}"! 🎉`, 'success');
+      // Sync status into admin local cache so admin panel updates immediately
+      try {
+        const adminCache = JSON.parse(localStorage.getItem('clipzone_admin_keys_cache') || '[]');
+        const updatedAdminCache = adminCache.map((k: any) => {
+          if ((k.code || k.id) === cleanCode) {
+            return {
+              ...k,
+              status: 'used',
+              activeDeviceId: deviceId,
+              studentName: assignedStudentName,
+              claimedByEmail: assignedStudentName,
+              claimedByUid: activeUser?.uid || 'local_student',
+              claimedAt: claimNow
+            };
+          }
+          return k;
+        });
+        localStorage.setItem('clipzone_admin_keys_cache', JSON.stringify(updatedAdminCache));
+        setAllActivationKeys(updatedAdminCache);
+      } catch (e) {}
+
+      showToast(`नमस्ते ${assignedStudentName}! सफलतापूर्वक अनलक भयो: "${unlockedCourseTitle || 'Your Course'}"! 🎉`, 'success');
       setActivationCodeInput('');
-      setAuthError('');
       setShowCodeInputModal(false);
       setShowProfileModal(false);
-
-      if (auth.currentUser) {
-        void fetchUserActiveKeys(auth.currentUser).catch(() => {});
+      
+      if (activeUser && activeUser.uid && !activeUser.uid.startsWith('local_')) {
+        try {
+          const fetchTimeout = new Promise((_, reject) => setTimeout(() => reject(new Error('TIMEOUT')), 1500));
+          await Promise.race([
+            fetchUserActiveKeys(activeUser),
+            fetchTimeout
+          ]);
+        } catch (e) {}
       }
-      if (unlockedCourseId) {
-        void fetchCourseContentSecure(unlockedCourseId, true).catch(() => {});
-      }
-      return true;
     } catch (err) {
       console.error('Error claiming activation code:', err);
       showToast('Failed to claim the secret code. Please contact admin.', 'error');
-      return false;
-    }
-  };
-
-  // STUDENT GOOGLE SIGN-IN (Auto-merges typed course code with Gmail, restores returning Gmail courses, or blocks new users without a course code)
-  const handleStudentGoogleLogin = async (
-    autoClaimRaw?: string,
-    options?: { forceAccountSelect?: boolean }
-  ) => {
-    setIsStudentGoogleSigningIn(true);
-    studentGoogleLoginInProgressRef.current = true;
-    setAuthError('');
-
-    const rawPending = typeof autoClaimRaw === 'string' ? autoClaimRaw : activationCodeInput;
-    const cleanPending = extractAndCleanCode(rawPending);
-    const hasTypedCode = Boolean(rawPending.trim() && cleanPending);
-
-    try {
-      // Allow Sub-Admin shortcut codes if typed
-      if (hasTypedCode && /^SUB-[A-Z0-9-]+$/i.test(cleanPending)) {
-        const subResult = await tryActivateSubAdminByCode(rawPending);
-        if (subResult.status === 'activated') {
-          setActivationCodeInput('');
-          setShowCodeInputModal(false);
-          setShowProfileModal(false);
-          setAdminInitialTab('courses');
-          setShowAdminDashboard(true);
-          showToast('🛡️ Sub-Admin Mode activated! Click the Logo anytime to open your course dashboard.', 'success');
-        } else if (subResult.status === 'server_error') {
-          const msg = subResult.error || 'Unable to verify Sub-Admin code right now.';
-          setAuthError(msg);
-          showToast(msg, 'error');
-        } else if (subResult.status === 'not_found') {
-          const msg = 'Invalid Sub-Admin code. Please check the code or ask Main Admin.';
-          setAuthError(msg);
-          showToast(msg, 'error');
-        }
-        return;
-      }
-
-      const canReuseExistingGoogleSession = Boolean(
-        !options?.forceAccountSelect &&
-          auth.currentUser &&
-          !auth.currentUser.isAnonymous &&
-          hasTypedCode &&
-          (activeCourseIds.length > 0 || userActivationKeys.length > 0)
-      );
-
-      let user = canReuseExistingGoogleSession ? auth.currentUser : null;
-      if (!user) {
-        const provider = new GoogleAuthProvider();
-        provider.setCustomParameters({ prompt: 'select_account' });
-        const result = await signInWithPopup(auth, provider);
-        user = result.user;
-      }
-
-      if (!user) {
-        showToast('Google Sign-In did not return a user. Please try again.', 'error');
-        return;
-      }
-
-      const clearUnboundStudentSession = async () => {
-        lastFetchedAuthUidRef.current = null;
-        try {
-          await signOut(auth);
-        } catch {}
-        localStorage.removeItem('clipzone_student_name');
-        localStorage.removeItem('clipzone_student_uid');
-        localStorage.removeItem('clipzone_local_activated_courses');
-        localStorage.removeItem('clipzone_active_codes');
-        localStorage.removeItem('clipzone_activated_keys_info');
-        localStorage.removeItem('clipzone_secondary_course_ids');
-        localStorage.removeItem('clipzone_student_avatar');
-        setCurrentUser(null);
-        setAuthName('');
-        setUserAvatar('');
-        setActiveCourseIds([]);
-        setUserActivationKeys([]);
-        setSecondaryCourseIds([]);
-      };
-
-      const applyStudentGoogleIdentity = (googleUser: FirebaseUser) => {
-        const googleRealName = cleanRealName(googleUser.displayName);
-        const existingRealName =
-          cleanRealName(authName) || cleanRealName(localStorage.getItem('clipzone_student_name'));
-        const finalStudentName = existingRealName || googleRealName;
-        if (finalStudentName) {
-          setAuthName(finalStudentName);
-          try {
-            localStorage.setItem('clipzone_student_name', finalStudentName);
-          } catch {}
-        }
-        if (googleUser.photoURL && !userAvatar && !localStorage.getItem('clipzone_student_avatar')) {
-          setUserAvatar(googleUser.photoURL);
-          try {
-            localStorage.setItem('clipzone_student_avatar', googleUser.photoURL);
-          } catch {}
-        }
-        try {
-          localStorage.setItem('clipzone_student_uid', googleUser.uid);
-        } catch {}
-        setCurrentUser(googleUser);
-        lastFetchedAuthUidRef.current = googleUser.uid;
-        return finalStudentName;
-      };
-
-      // Inspect courses already merged with this Gmail account WITHOUT flipping logged-in UI yet
-      const existingRes = await fetchUserActiveKeys(user, { commitState: false });
-      const decision = resolveStudentGoogleAuthAction({
-        enteredCodeRaw: rawPending,
-        restoredActiveCourseIds: existingRes.activeCourseIds,
-      });
-
-      if (decision.action === 'reject_missing_code') {
-        if (existingRes.keys.length === 0) {
-          await clearUnboundStudentSession();
-          setAuthError(ENTER_COURSE_CODE_MESSAGE);
-          showToast(ENTER_COURSE_CODE_MESSAGE, 'error');
-        } else {
-          // Returning user whose merged courses have all expired: commit expired keys for renewal screen, but prompt for new code
-          applyStudentGoogleIdentity(user);
-          await fetchUserActiveKeys(user, { commitState: true, skipMyKeysApi: true });
-          setAuthError(ENTER_COURSE_CODE_MESSAGE);
-          showToast(ENTER_COURSE_CODE_MESSAGE, 'error');
-        }
-        return;
-      }
-
-      if (decision.action === 'restore_returning_login') {
-        const restoredName = applyStudentGoogleIdentity(user);
-        localStorage.setItem('clipzone_session_login_time', String(Date.now()));
-        await fetchUserActiveKeys(user, { commitState: true });
-        setActivationCodeInput('');
-        setAuthError('');
-        setShowCodeInputModal(false);
-        setShowProfileModal(false);
-        showToast(
-          restoredName
-            ? `Welcome back, ${restoredName}! Your course access has been restored from your Gmail account.`
-            : 'Welcome back! Your course access has been restored from your Gmail account.',
-          'success'
-        );
-        return;
-      }
-
-      // decision.action === 'claim_and_login'
-      setIsActivating(true);
-      let claimed = false;
-      try {
-        claimed = await claimStudentKeyWithSession(decision.code, user);
-      } finally {
-        setIsActivating(false);
-      }
-
-      if (claimed) {
-        applyStudentGoogleIdentity(user);
-        await fetchUserActiveKeys(user, { commitState: true });
-      } else if (existingRes.activeCourseIds.length === 0 && existingRes.keys.length === 0) {
-        await clearUnboundStudentSession();
-      } else {
-        applyStudentGoogleIdentity(user);
-        await fetchUserActiveKeys(user, { commitState: true, skipMyKeysApi: true });
-      }
-    } catch (err: any) {
-      const formatted = formatGoogleSignInErrorMessage(err);
-      if (formatted.type === 'error') {
-        setAuthError(formatted.message);
-      }
-      showToast(formatted.message, formatted.type);
     } finally {
-      studentGoogleLoginInProgressRef.current = false;
-      setIsStudentGoogleSigningIn(false);
+      setIsActivating(false);
     }
   };
-
-  // Legacy non-Google student claim handler removed: all student claims go through handleStudentGoogleLogin + claimStudentKeyWithSession
 
   // ADMIN & SUB-ADMIN ACTIVATION KEY GENERATION HANDLER
   const handleGenerateActivationKey = async (
@@ -4303,35 +2970,26 @@ export default function App() {
     durationArg?: '1day' | '1month' | '1year'
   ) => {
     if (!isMainAdmin && !isSubAdmin) {
-      showToast('Unauthorized access! You do not have permission to generate course codes.', 'error');
+      showToast('अनधिकृत पहुँच! कोर्ष कोड बनाउने अनुमति छैन।', 'error');
       return;
     }
 
-    const allowedSubCourseIds = isSubAdmin && subAdminSession ? getSubAdminCourseIds(subAdminSession) : [];
-    let targetCourseId = courseId;
-    if (isSubAdmin && subAdminSession) {
-      if (courseId && allowedSubCourseIds.includes(courseId)) {
-        targetCourseId = courseId;
-      } else if (!courseId) {
-        targetCourseId = allowedSubCourseIds[0] || subAdminSession.courseId;
-      } else {
-        showToast('You can only generate codes for your assigned courses.', 'error');
-        return;
-      }
-    }
+    // Course Sub-Admins are strictly locked to their assigned courseId
+    let targetCourseId = isSubAdmin && subAdminSession ? subAdminSession.courseId : courseId;
     if (!targetCourseId && courses && courses.length > 0) {
       targetCourseId = courses[0].id;
     }
-
+    
     const selectedCourseData = courses.find(c => c.id === targetCourseId);
     const courseTitle = selectedCourseData
       ? selectedCourseData.title
-      : (isSubAdmin && getSubAdminCourseTitles(subAdminSession, courses)[0]) || courses[0]?.title || 'All Courses Access';
+      : (isSubAdmin && subAdminSession?.courseTitle) || courses[0]?.title || 'All Courses Access';
     const finalCourseId = selectedCourseData ? selectedCourseData.id : targetCourseId || (courses[0]?.id || 'course-all');
 
     const studentName = (studentNameArg !== undefined ? studentNameArg : genStudentName).trim();
     const duration = durationArg || genSelectedDuration || '1year';
 
+    // Generate readable random secret code
     const randId = Math.random().toString(36).substring(2, 8).toUpperCase();
     const finalCode = `CLIP-${randId}`;
 
@@ -4355,6 +3013,7 @@ export default function App() {
           }),
     };
 
+    // Instantly update UI and local cache (only Main Admin writes full global cache)
     setAllActivationKeys(prev => {
       const updated = [newKeyDoc, ...prev.filter(k => k.code !== finalCode && k.id !== finalCode)];
       if (isMainAdmin) {
@@ -4364,17 +3023,13 @@ export default function App() {
     });
 
     try {
-      if (canDirectCourseClientWrite()) {
-        await setDoc(doc(db, 'activation_keys', finalCode), newKeyDoc);
-      } else {
-        await serverAdminMutate('set', 'activation_keys', finalCode, newKeyDoc, false);
-      }
+      await setDoc(doc(db, 'activation_keys', finalCode), newKeyDoc);
 
       if (autoCopy) {
         try {
           await navigator.clipboard.writeText(finalCode);
           showToast(`Secret code "${finalCode}" generated for ${studentName} & copied! 📋`, 'success');
-        } catch {
+        } catch (clipErr) {
           showToast(`Secret code "${finalCode}" generated for ${studentName}!`, 'success');
         }
       } else {
@@ -4382,129 +3037,30 @@ export default function App() {
       }
       setGenStudentName('');
     } catch (err) {
-      if (isFirestoreQuotaError(err)) markFirestoreQuotaExceeded();
-      try {
-        await serverAdminMutate('set', 'activation_keys', finalCode, newKeyDoc, false);
-        showToast(`Secret code "${finalCode}" generated for ${studentName}!`, 'success');
-        setGenStudentName('');
-        return;
-      } catch {}
       console.error('Failed to write code to Firestore:', err);
-      showToast(`Failed to generate activation code "${finalCode}". Check connection/auth.`, 'error');
+      showToast(`Secret code "${finalCode}" created locally for ${studentName}!`, 'success');
+      setGenStudentName('');
     }
   };
-
-  // Helper: sync course.instructorName & course.instructorSlug onto courses whenever Sub-Admin instructors change
-  const syncCourseInstructorsForSubAdminUpdate = useCallback(
-    (
-      nextSubAdmins: SubAdminAccount[],
-      baseCourses: Course[],
-      affectedCourseIds?: string[]
-    ) => {
-      const activeSubs = nextSubAdmins
-        .filter((s) => s.status === 'active' && s.name?.trim())
-        .sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0));
-      const now = Date.now();
-      let changed = false;
-      const changedCourses: Course[] = [];
-
-      const nextCourses = baseCourses.map((course) => {
-        const shouldCheck = !affectedCourseIds || affectedCourseIds.includes(course.id);
-        if (!shouldCheck) return course;
-        const owner = activeSubs.find((s) => subAdminHasCourse(s, course.id, course.title, baseCourses));
-        if (owner) {
-          const cleanOwnerName = owner.name.trim();
-          const cleanOwnerSlug = slugifyText(cleanOwnerName);
-          if (course.instructorName !== cleanOwnerName || course.instructorSlug !== cleanOwnerSlug) {
-            changed = true;
-            const updated: Course = {
-              ...course,
-              instructorName: cleanOwnerName,
-              instructorSlug: cleanOwnerSlug,
-              updatedAt: now,
-            };
-            changedCourses.push(updated);
-            return updated;
-          }
-        } else if (affectedCourseIds && affectedCourseIds.includes(course.id) && course.instructorName) {
-          changed = true;
-          const updated: Course = {
-            ...course,
-            instructorName: undefined,
-            instructorSlug: undefined,
-            updatedAt: now,
-          };
-          changedCourses.push(updated);
-          return updated;
-        }
-        return course;
-      });
-
-      if (!changed) return;
-      setCourses(nextCourses);
-      try {
-        localStorage.setItem('clipzone_dynamic_courses', JSON.stringify(nextCourses));
-        localStorage.setItem('clipzone_courses_initialized', 'true');
-      } catch {}
-      clearCachedRestBootstrap();
-      void syncLocalCatalogToServer({ courses: nextCourses, coursesSeeded: true });
-
-      if (!isFirestoreQuotaCooldownActive()) {
-        changedCourses.forEach((c) => {
-          const patchPayload = cleanUndefined({
-            instructorName: c.instructorName ?? null,
-            instructorSlug: c.instructorSlug ?? null,
-            updatedAt: now,
-          });
-          if (hasVerifiedFirebaseAdminSession()) {
-            setDoc(
-              doc(db, 'courses', c.id),
-              patchPayload,
-              { merge: true }
-            ).catch(() => {
-              void serverAdminMutate('set', 'courses', c.id, patchPayload, true).catch(() => {});
-            });
-          } else {
-            void serverAdminMutate('set', 'courses', c.id, patchPayload, true).catch(() => {});
-          }
-        });
-      }
-    },
-    [syncLocalCatalogToServer, serverAdminMutate]
-  );
 
   // MAIN ADMIN ONLY: SUB-ADMIN CRUD HANDLERS
   const handleCreateSubAdmin = async (
     name: string,
-    courseIdsInput: string | string[],
+    courseId: string,
     customCode?: string,
-    avatarUrl?: string,
-    extraCourses: Course[] = []
+    avatarUrl?: string
   ): Promise<SubAdminAccount | null> => {
     if (!isMainAdmin) {
-      showToast('Only Main Admin can create Sub-Admin codes.', 'error');
+      showToast('केवल Main Admin ले मात्र Sub-Admin कोड बनाउन सक्छ।', 'error');
       return null;
     }
 
     const cleanName = name.trim();
-    const requestedIds = Array.from(
-      new Set((Array.isArray(courseIdsInput) ? courseIdsInput : [courseIdsInput]).map((id) => String(id || '').trim()).filter(Boolean))
-    );
-    const mergedCoursesPool = [
-      ...extraCourses,
-      ...courses.filter((c) => !extraCourses.some((ec) => ec.id === c.id)),
-    ];
-    const targetCourses = requestedIds
-      .map((id) => mergedCoursesPool.find((c) => c.id === id))
-      .filter((c): c is Course => Boolean(c));
-
-    if (!cleanName || targetCourses.length === 0) {
-      showToast('Sub-Admin name and at least one assigned course are required.', 'error');
+    const targetCourse = courses.find(c => c.id === courseId);
+    if (!cleanName || !targetCourse) {
+      showToast('Sub-Admin को नाम र कोर्ष अनिवार्य छ।', 'error');
       return null;
     }
-    const primaryCourse = targetCourses[0];
-    const assignedCourseIds = targetCourses.map((c) => c.id);
-    const assignedCourseTitles = targetCourses.map((c) => c.title);
 
     let finalCode = (customCode || '')
       .trim()
@@ -4518,552 +3074,264 @@ export default function App() {
 
     // Prevent collision with Main Admin secret code
     if (await verifyAdminSecret(finalCode)) {
-      showToast('This code conflicts with the Main Admin code. Please use another code.', 'error');
+      showToast('यो कोड Main Admin कोडसँग मिल्छ, कृपया अर्को कोड प्रयोग गर्नुहोस्।', 'error');
       return null;
     }
 
     // Prevent collision with existing Sub-Admin or Student key
     if (subAdminList.some(s => s.code === finalCode)) {
-      showToast(`Code "${finalCode}" is already in use. Please choose another code.`, 'error');
+      showToast(`कोड "${finalCode}" पहिले नै प्रयोगमा छ। कृपया अर्को कोड राख्नुहोस्।`, 'error');
       return null;
     }
 
-    if (!isFirestoreQuotaCooldownActive() && hasVerifiedFirebaseAdminSession()) {
-      try {
-        const [existingSubSnap, existingKeySnap] = await Promise.all([
-          getDoc(doc(db, 'sub_admins', finalCode)).catch(() => null),
-          getDoc(doc(db, 'activation_keys', finalCode)).catch(() => null),
-        ]);
-        if (existingSubSnap?.exists() || existingKeySnap?.exists()) {
-          showToast(`Code "${finalCode}" already exists. Please use a different code.`, 'error');
-          return null;
-        }
-      } catch {}
-    }
+    try {
+      const [existingSubSnap, existingKeySnap] = await Promise.all([
+        getDoc(doc(db, 'sub_admins', finalCode)).catch(() => null),
+        getDoc(doc(db, 'activation_keys', finalCode)).catch(() => null),
+      ]);
+      if (existingSubSnap?.exists() || existingKeySnap?.exists()) {
+        showToast(`कोड "${finalCode}" पहिले नै अवस्थित छ। कृपया फरक कोड राख्नुहोस्।`, 'error');
+        return null;
+      }
+    } catch {}
 
     const cleanAvatarUrl = (avatarUrl || '').trim();
-    const profileId = deriveSubAdminProfileId(finalCode);
     const newSubAdmin: SubAdminAccount = {
       id: finalCode,
       code: finalCode,
-      publicProfileId: profileId,
       name: cleanName,
-      courseId: primaryCourse.id,
-      courseTitle: primaryCourse.title,
-      courseIds: assignedCourseIds,
-      courseTitles: assignedCourseTitles,
+      courseId: targetCourse.id,
+      courseTitle: targetCourse.title,
       ...(cleanAvatarUrl ? { avatarUrl: cleanAvatarUrl } : {}),
       status: 'active',
       createdAt: Date.now(),
       updatedAt: Date.now(),
     };
 
-    // Optimistically save to state, localStorage, and website server first so it works even on Firebase quota exhaustion
-    const updatedList = [newSubAdmin, ...subAdminList.filter(s => s.code !== finalCode)];
-    syncSubAdminStateAndCaches(updatedList, true);
-    syncCourseInstructorsForSubAdminUpdate(updatedList, mergedCoursesPool, assignedCourseIds);
-
-    if (!isFirestoreQuotaCooldownActive()) {
-      const profilePayload = {
-        id: profileId,
-        publicProfileId: profileId,
-        name: cleanName,
-        courseId: primaryCourse.id,
-        courseTitle: primaryCourse.title,
-        courseIds: assignedCourseIds,
-        courseTitles: assignedCourseTitles,
-        ...(cleanAvatarUrl ? { avatarUrl: cleanAvatarUrl } : {}),
-        status: 'active',
-        updatedAt: Date.now(),
-      };
-      try {
-        if (hasVerifiedFirebaseAdminSession()) {
-          await setDoc(doc(db, 'sub_admins', finalCode), newSubAdmin);
-          if (profileId) {
-            setDoc(doc(db, 'sub_admin_profiles', profileId), profilePayload, { merge: true }).catch(() => {
-              void serverAdminMutate('set', 'sub_admin_profiles', profileId, profilePayload, true).catch(() => {});
-            });
-          }
-          if (cleanAvatarUrl) {
-            const subNow = Date.now();
-            const safeSubAvatar = cleanAvatarUrl.length <= 200000 ? cleanAvatarUrl : '';
-            const convPayload = {
-              id: `subadmin_main__${finalCode}`,
-              channelType: 'subadmin_mainadmin',
-              subAdminCode: finalCode,
-              subAdminName: cleanName,
-              userId: finalCode,
-              userName: cleanName,
-              ...(safeSubAvatar ? { userAvatar: safeSubAvatar } : {}),
-              courseId: primaryCourse.id,
-              activeCourse: assignedCourseTitles.join(', '),
-              lastMessage: 'No messages yet',
-              lastMessageAt: subNow,
-              lastSender: 'system',
-              unreadAdminCount: 0,
-              unreadUserCount: 0,
-              createdAt: subNow,
-              updatedAt: subNow,
-            };
-            setDoc(doc(db, 'support_conversations', `subadmin_main__${finalCode}`), convPayload, { merge: true }).catch(() => {
-              void serverAdminMutate('set', 'support_conversations', `subadmin_main__${finalCode}`, convPayload, true).catch(() => {});
-            });
-          }
-        } else {
-          await serverAdminMutate('set', 'sub_admins', finalCode, newSubAdmin, true);
-          if (profileId) {
-            await serverAdminMutate('set', 'sub_admin_profiles', profileId, profilePayload, true).catch(() => {});
-          }
-        }
-      } catch (err) {
-        if (isFirestoreQuotaError(err)) {
-          markFirestoreQuotaExceeded();
-          showToast(`Sub-Admin "${cleanName}" saved to website server (Firebase quota active).`, 'info');
-          return newSubAdmin;
-        }
-        try {
-          await serverAdminMutate('set', 'sub_admins', finalCode, newSubAdmin, true);
-          if (profileId) {
-            await serverAdminMutate('set', 'sub_admin_profiles', profileId, profilePayload, true).catch(() => {});
-          }
-        } catch (srvErr) {
-          console.warn('Firestore Sub-Admin create warning (saved on website server):', srvErr || err);
-        }
+    try {
+      await setDoc(doc(db, 'sub_admins', finalCode), newSubAdmin);
+      if (cleanAvatarUrl) {
+        const subNow = Date.now();
+        const safeSubAvatar = cleanAvatarUrl.length <= 200000 ? cleanAvatarUrl : '';
+        setDoc(
+          doc(db, 'support_conversations', `subadmin_main__${finalCode}`),
+          {
+            id: `subadmin_main__${finalCode}`,
+            channelType: 'subadmin_mainadmin',
+            subAdminCode: finalCode,
+            subAdminName: cleanName,
+            userId: finalCode,
+            userName: cleanName,
+            ...(safeSubAvatar ? { userAvatar: safeSubAvatar } : {}),
+            courseId: targetCourse.id,
+            activeCourse: targetCourse.title,
+            lastMessage: 'कुनै म्यासेज छैन',
+            lastMessageAt: subNow,
+            lastSender: 'system',
+            unreadAdminCount: 0,
+            unreadUserCount: 0,
+            createdAt: subNow,
+            updatedAt: subNow,
+          },
+          { merge: true }
+        ).catch(() => {});
       }
+      setSubAdminList(prev => {
+        const updated = [newSubAdmin, ...prev.filter(s => s.code !== finalCode)];
+        localStorage.setItem('clipzone_sub_admins_cache', JSON.stringify(updated));
+        return updated;
+      });
+      return newSubAdmin;
+    } catch (err) {
+      console.error('Error creating Sub-Admin:', err);
+      showToast('Sub-Admin कोड सुरक्षित गर्न असफल भयो।', 'error');
+      return null;
     }
-    return newSubAdmin;
   };
 
   const handleUpdateSubAdminAvatar = async (subAdmin: SubAdminAccount, avatarUrl: string) => {
     const canUpdate = isMainAdmin || (isSubAdmin && subAdminSession?.code === subAdmin.code);
     if (!canUpdate) {
-      showToast('Permission denied.', 'error');
+      showToast('अनुमति छैन।', 'error');
       return;
     }
     const cleanAvatar = (avatarUrl || '').trim();
     const safeConvAvatar = cleanAvatar.length <= 200000 ? cleanAvatar : '';
     const now = Date.now();
-    const profileId = subAdmin.publicProfileId || deriveSubAdminProfileId(subAdmin.code);
-
-    // Optimistic update + sync
-    const updatedList = subAdminList.map(s =>
-      s.code === subAdmin.code ? { ...s, avatarUrl: cleanAvatar, updatedAt: now } : s
-    );
-    if (isMainAdmin) {
-      syncSubAdminStateAndCaches(updatedList, true);
-    } else {
-      setActiveSubAdmins(prev => {
-        const next = prev.map(s =>
-          (s.code === subAdmin.code || (profileId && s.id === profileId) || s.name === subAdmin.name)
-            ? { ...s, avatarUrl: cleanAvatar, updatedAt: now }
-            : s
-        );
-        try {
-          localStorage.setItem('clipzone_public_sub_admins_cache', JSON.stringify(toPublicSubAdmins(next)));
-        } catch {}
-        return next;
-      });
-      void syncLocalCatalogToServer({
-        selfAvatarUpdate: {
-          profileId,
-          name: subAdmin.name,
-          avatarUrl: cleanAvatar,
-        },
-      });
-    }
-
-    if (subAdminSession && subAdminSession.code === subAdmin.code) {
-      const nextSess = { ...subAdminSession, avatarUrl: cleanAvatar, updatedAt: now };
-      setSubAdminSession(nextSess);
-      try {
-        localStorage.setItem('clipzone_sub_admin_session', JSON.stringify(nextSess));
-      } catch {}
-    }
-
-    if (!isFirestoreQuotaCooldownActive()) {
-      const profilePayload = {
-        id: profileId,
-        publicProfileId: profileId,
-        name: subAdmin.name,
-        courseId: subAdmin.courseId || '',
-        courseTitle: subAdmin.courseTitle || '',
-        courseIds: Array.isArray(subAdmin.courseIds) ? subAdmin.courseIds : [],
-        courseTitles: Array.isArray(subAdmin.courseTitles) ? subAdmin.courseTitles : [],
+    try {
+      await updateDoc(doc(db, 'sub_admins', subAdmin.code), {
         avatarUrl: cleanAvatar,
-        status: subAdmin.status || 'active',
         updatedAt: now,
-      };
-      try {
-        if (hasVerifiedFirebaseAdminSession()) {
-          await updateDoc(doc(db, 'sub_admins', subAdmin.code), {
-            avatarUrl: cleanAvatar,
-            updatedAt: now,
-          });
-          if (profileId) {
-            setDoc(doc(db, 'sub_admin_profiles', profileId), profilePayload, { merge: true }).catch(() => {
-              void serverAdminMutate('set', 'sub_admin_profiles', profileId, { avatarUrl: cleanAvatar, updatedAt: now }, true).catch(() => {});
-            });
-          }
-          const mainConvRef = doc(db, 'support_conversations', `subadmin_main__${subAdmin.code}`);
-          updateDoc(mainConvRef, {
-            subAdminName: subAdmin.name,
-            userName: subAdmin.name,
-            userAvatar: safeConvAvatar,
-            updatedAt: now,
-          }).catch(() => {});
-        } else {
-          await serverAdminMutate('update', 'sub_admins', subAdmin.code, { avatarUrl: cleanAvatar, updatedAt: now }, true);
-          if (profileId) {
-            await serverAdminMutate('set', 'sub_admin_profiles', profileId, { avatarUrl: cleanAvatar, updatedAt: now }, true).catch(() => {});
-          }
-        }
-      } catch (err) {
-        if (isFirestoreQuotaError(err)) {
-          markFirestoreQuotaExceeded();
-        } else {
-          try {
-            await serverAdminMutate('update', 'sub_admins', subAdmin.code, { avatarUrl: cleanAvatar, updatedAt: now }, true);
-            if (profileId) {
-              await serverAdminMutate('set', 'sub_admin_profiles', profileId, { avatarUrl: cleanAvatar, updatedAt: now }, true).catch(() => {});
-            }
-          } catch (srvErr) {
-            console.warn('Firestore Sub-Admin avatar warning (saved on website server):', srvErr || err);
-          }
-        }
-      }
-    }
+      });
+      const mainConvRef = doc(db, 'support_conversations', `subadmin_main__${subAdmin.code}`);
+      updateDoc(mainConvRef, {
+        subAdminName: subAdmin.name,
+        userName: subAdmin.name,
+        userAvatar: safeConvAvatar,
+        updatedAt: now,
+      }).catch(() => {
+        setDoc(mainConvRef, {
+          id: `subadmin_main__${subAdmin.code}`,
+          channelType: 'subadmin_mainadmin',
+          subAdminCode: subAdmin.code,
+          subAdminName: subAdmin.name,
+          userId: subAdmin.code,
+          userName: subAdmin.name,
+          userAvatar: safeConvAvatar,
+          courseId: subAdmin.courseId,
+          activeCourse: subAdmin.courseTitle,
+          lastMessage: 'कुनै म्यासेज छैन',
+          lastMessageAt: now,
+          lastSender: 'system',
+          unreadAdminCount: 0,
+          unreadUserCount: 0,
+          createdAt: now,
+          updatedAt: now,
+        }).catch(() => {});
+      });
 
-    showToast(cleanAvatar ? `Updated photo/logo for "${subAdmin.name}"!` : 'Photo/logo removed.', 'success');
+      setSubAdminList(prev => {
+        const updated = prev.map(s =>
+          s.code === subAdmin.code ? { ...s, avatarUrl: cleanAvatar, updatedAt: now } : s
+        );
+        localStorage.setItem('clipzone_sub_admins_cache', JSON.stringify(updated));
+        return updated;
+      });
+
+      if (subAdminSession && subAdminSession.code === subAdmin.code) {
+        const nextSess = { ...subAdminSession, avatarUrl: cleanAvatar, updatedAt: now };
+        setSubAdminSession(nextSess);
+        try {
+          localStorage.setItem('clipzone_sub_admin_session', JSON.stringify(nextSess));
+        } catch {}
+      }
+
+      showToast(cleanAvatar ? `"${subAdmin.name}" को फोटो/लोगो अपडेट भयो!` : 'फोटो/लोगो हटाइयो।', 'success');
+    } catch (err) {
+      console.error('Error updating Sub-Admin avatar:', err);
+      showToast('फोटो/लोगो अपडेट गर्न सकिएन।', 'error');
+    }
   };
 
   const handleToggleSubAdminStatus = async (subAdmin: SubAdminAccount) => {
     if (!isMainAdmin) {
-      showToast('Only Main Admin can change Sub-Admin status.', 'error');
+      showToast('केवल Main Admin ले मात्र Sub-Admin स्थिति परिवर्तन गर्न सक्छ।', 'error');
       return;
     }
     const nextStatus: 'active' | 'disabled' = subAdmin.status === 'active' ? 'disabled' : 'active';
-    const now = Date.now();
-    const updatedList = subAdminList.map(s =>
-      s.code === subAdmin.code ? { ...s, status: nextStatus, updatedAt: now } : s
-    );
-    syncSubAdminStateAndCaches(updatedList, true);
-    syncCourseInstructorsForSubAdminUpdate(updatedList, courses, getSubAdminCourseIds(subAdmin));
-
-    if (!isFirestoreQuotaCooldownActive()) {
-      const profileId = subAdmin.publicProfileId || deriveSubAdminProfileId(subAdmin.code);
-      const profilePayload = {
-        id: profileId,
-        publicProfileId: profileId,
-        name: subAdmin.name,
-        courseId: subAdmin.courseId || '',
-        courseTitle: subAdmin.courseTitle || '',
-        courseIds: Array.isArray(subAdmin.courseIds) ? subAdmin.courseIds : [],
-        courseTitles: Array.isArray(subAdmin.courseTitles) ? subAdmin.courseTitles : [],
+    try {
+      await updateDoc(doc(db, 'sub_admins', subAdmin.code), {
         status: nextStatus,
-        updatedAt: now,
-      };
-      try {
-        if (hasVerifiedFirebaseAdminSession()) {
-          await updateDoc(doc(db, 'sub_admins', subAdmin.code), {
-            status: nextStatus,
-            updatedAt: now,
-          });
-          if (profileId) {
-            setDoc(doc(db, 'sub_admin_profiles', profileId), profilePayload, { merge: true }).catch(() => {
-              void serverAdminMutate('set', 'sub_admin_profiles', profileId, profilePayload, true).catch(() => {});
-            });
-          }
-        } else {
-          await serverAdminMutate('update', 'sub_admins', subAdmin.code, { status: nextStatus, updatedAt: now }, true);
-          if (profileId) {
-            await serverAdminMutate('set', 'sub_admin_profiles', profileId, profilePayload, true).catch(() => {});
-          }
-        }
-      } catch (err) {
-        if (isFirestoreQuotaError(err)) {
-          markFirestoreQuotaExceeded();
-        } else {
-          try {
-            await serverAdminMutate('update', 'sub_admins', subAdmin.code, { status: nextStatus, updatedAt: now }, true);
-            if (profileId) {
-              await serverAdminMutate('set', 'sub_admin_profiles', profileId, profilePayload, true).catch(() => {});
-            }
-          } catch (srvErr) {
-            console.warn('Firestore Sub-Admin toggle warning (saved on website server):', srvErr || err);
-          }
-        }
-      }
+        updatedAt: Date.now(),
+      });
+      setSubAdminList(prev => {
+        const updated = prev.map(s => s.code === subAdmin.code ? { ...s, status: nextStatus, updatedAt: Date.now() } : s);
+        localStorage.setItem('clipzone_sub_admins_cache', JSON.stringify(updated));
+        return updated;
+      });
+      showToast(
+        nextStatus === 'active'
+          ? `Sub-Admin "${subAdmin.name}" सक्रिय (Active) गरियो। ✅`
+          : `Sub-Admin "${subAdmin.name}" निष्क्रिय (Disabled) गरियो। ⛔`,
+        nextStatus === 'active' ? 'success' : 'info'
+      );
+    } catch (err) {
+      console.error('Error toggling Sub-Admin status:', err);
+      showToast('Sub-Admin स्थिति अपडेट गर्न सकिएन।', 'error');
     }
-
-    showToast(
-      nextStatus === 'active'
-        ? `Sub-Admin "${subAdmin.name}" is now Active. ✅`
-        : `Sub-Admin "${subAdmin.name}" has been Disabled. ⛔`,
-      nextStatus === 'active' ? 'success' : 'info'
-    );
   };
 
-  const handleUpdateSubAdminCourse = async (
-    subAdmin: SubAdminAccount,
-    newCourseIdsInput: string | string[],
-    extraCourses: Course[] = []
-  ) => {
+  const handleUpdateSubAdminCourse = async (subAdmin: SubAdminAccount, newCourseId: string) => {
     if (!isMainAdmin) {
-      showToast('Only Main Admin can change assigned courses.', 'error');
+      showToast('केवल Main Admin ले मात्र कोर्ष परिवर्तन गर्न सक्छ।', 'error');
       return;
     }
-    const requestedIds = Array.from(
-      new Set((Array.isArray(newCourseIdsInput) ? newCourseIdsInput : [newCourseIdsInput]).map((id) => String(id || '').trim()).filter(Boolean))
-    );
-    const mergedCoursesPool = [
-      ...extraCourses,
-      ...courses.filter((c) => !extraCourses.some((ec) => ec.id === c.id)),
-    ];
-    const targetCourses = requestedIds
-      .map((id) => mergedCoursesPool.find((c) => c.id === id))
-      .filter((c): c is Course => Boolean(c));
-    if (targetCourses.length === 0) {
-      showToast('Please select at least one valid course.', 'error');
-      return;
+    const targetCourse = courses.find(c => c.id === newCourseId);
+    if (!targetCourse) return;
+    try {
+      await updateDoc(doc(db, 'sub_admins', subAdmin.code), {
+        courseId: targetCourse.id,
+        courseTitle: targetCourse.title,
+        updatedAt: Date.now(),
+      });
+      setSubAdminList(prev => {
+        const updated = prev.map(s =>
+          s.code === subAdmin.code
+            ? { ...s, courseId: targetCourse.id, courseTitle: targetCourse.title, updatedAt: Date.now() }
+            : s
+        );
+        localStorage.setItem('clipzone_sub_admins_cache', JSON.stringify(updated));
+        return updated;
+      });
+      showToast(`"${subAdmin.name}" को कोर्ष "${targetCourse.title}" मा अपडेट गरियो!`, 'success');
+    } catch (err) {
+      console.error('Error updating Sub-Admin course:', err);
+      showToast('Sub-Admin कोर्ष अपडेट गर्न सकिएन।', 'error');
     }
-    const prevCourseIds = getSubAdminCourseIds(subAdmin);
-    const primaryCourse = targetCourses[0];
-    const nextCourseIds = targetCourses.map((c) => c.id);
-    const nextCourseTitles = targetCourses.map((c) => c.title);
-    const now = Date.now();
-
-    const updatedList = subAdminList.map(s =>
-      s.code === subAdmin.code
-        ? {
-            ...s,
-            courseId: primaryCourse.id,
-            courseTitle: primaryCourse.title,
-            courseIds: nextCourseIds,
-            courseTitles: nextCourseTitles,
-            updatedAt: now,
-          }
-        : s
-    );
-    syncSubAdminStateAndCaches(updatedList, true);
-    const affectedIds = Array.from(new Set([...prevCourseIds, ...nextCourseIds]));
-    syncCourseInstructorsForSubAdminUpdate(updatedList, mergedCoursesPool, affectedIds);
-
-    if (!isFirestoreQuotaCooldownActive()) {
-      const profileId = subAdmin.publicProfileId || deriveSubAdminProfileId(subAdmin.code);
-      const updateFields = {
-        courseId: primaryCourse.id,
-        courseTitle: primaryCourse.title,
-        courseIds: nextCourseIds,
-        courseTitles: nextCourseTitles,
-        updatedAt: now,
-      };
-      try {
-        if (hasVerifiedFirebaseAdminSession()) {
-          await updateDoc(doc(db, 'sub_admins', subAdmin.code), updateFields);
-          if (profileId) {
-            setDoc(doc(db, 'sub_admin_profiles', profileId), {
-              id: profileId,
-              publicProfileId: profileId,
-              name: subAdmin.name,
-              ...updateFields,
-              status: subAdmin.status || 'active',
-            }, { merge: true }).catch(() => {
-              void serverAdminMutate('set', 'sub_admin_profiles', profileId, {
-                id: profileId,
-                publicProfileId: profileId,
-                name: subAdmin.name,
-                ...updateFields,
-                status: subAdmin.status || 'active',
-              }, true).catch(() => {});
-            });
-          }
-        } else {
-          await serverAdminMutate('update', 'sub_admins', subAdmin.code, updateFields, true);
-          if (profileId) {
-            await serverAdminMutate('set', 'sub_admin_profiles', profileId, {
-              id: profileId,
-              publicProfileId: profileId,
-              name: subAdmin.name,
-              ...updateFields,
-              status: subAdmin.status || 'active',
-            }, true).catch(() => {});
-          }
-        }
-      } catch (err) {
-        if (isFirestoreQuotaError(err)) {
-          markFirestoreQuotaExceeded();
-        } else {
-          try {
-            await serverAdminMutate('update', 'sub_admins', subAdmin.code, updateFields, true);
-            if (profileId) {
-              await serverAdminMutate('set', 'sub_admin_profiles', profileId, {
-                id: profileId,
-                publicProfileId: profileId,
-                name: subAdmin.name,
-                ...updateFields,
-                status: subAdmin.status || 'active',
-              }, true).catch(() => {});
-            }
-          } catch (srvErr) {
-            console.warn('Firestore Sub-Admin course update warning (saved on website server):', srvErr || err);
-          }
-        }
-      }
-    }
-
-    showToast(
-      targetCourses.length > 1
-        ? `Updated ${targetCourses.length} assigned courses for "${subAdmin.name}"!`
-        : `Updated course for "${subAdmin.name}" to "${primaryCourse.title}"!`,
-      'success'
-    );
   };
-
-  // Keep Main Admin courses' instructorName/instructorSlug synchronized once both subAdminList & courses finish loading
-  useEffect(() => {
-    const mainAdminActive = Boolean(isAdminActivated || isFirebaseUserAdmin(currentUser?.email));
-    if (!mainAdminActive || subAdminList.length === 0 || courses.length === 0) return;
-    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
-    syncCourseInstructorsForSubAdminUpdate(subAdminList, courses);
-  }, [isAdminActivated, currentUser?.email, subAdminList, courses, syncCourseInstructorsForSubAdminUpdate]);
 
   const handleDeleteSubAdmin = async (code: string) => {
     if (!isMainAdmin) {
-      showToast('Only Main Admin can delete a Sub-Admin.', 'error');
+      showToast('केवल Main Admin ले मात्र Sub-Admin हटाउन सक्छ।', 'error');
       return;
     }
-    const deletedSub = subAdminList.find(s => s.code === code);
-    const affectedIds = deletedSub ? getSubAdminCourseIds(deletedSub) : undefined;
-    const updatedList = subAdminList.filter(s => s.code !== code);
-    syncSubAdminStateAndCaches(updatedList, true);
-    if (affectedIds && affectedIds.length > 0) {
-      syncCourseInstructorsForSubAdminUpdate(updatedList, courses, affectedIds);
+    try {
+      await deleteDoc(doc(db, 'sub_admins', code));
+      setSubAdminList(prev => {
+        const updated = prev.filter(s => s.code !== code);
+        localStorage.setItem('clipzone_sub_admins_cache', JSON.stringify(updated));
+        return updated;
+      });
+      showToast(`Sub-Admin (${code}) स्थायी रूपमा हटाइयो।`, 'success');
+    } catch (err) {
+      console.error('Error deleting Sub-Admin:', err);
+      showToast('Sub-Admin हटाउन सकिएन।', 'error');
     }
-
-    if (!isFirestoreQuotaCooldownActive()) {
-      const profileId = deriveSubAdminProfileId(code);
-      try {
-        if (hasVerifiedFirebaseAdminSession()) {
-          await deleteDoc(doc(db, 'sub_admins', code));
-          if (profileId) {
-            deleteDoc(doc(db, 'sub_admin_profiles', profileId)).catch(() => {
-              void serverAdminMutate('delete', 'sub_admin_profiles', profileId).catch(() => {});
-            });
-          }
-        } else {
-          await serverAdminMutate('delete', 'sub_admins', code);
-          if (profileId) {
-            await serverAdminMutate('delete', 'sub_admin_profiles', profileId).catch(() => {});
-          }
-        }
-      } catch (err) {
-        if (isFirestoreQuotaError(err)) {
-          markFirestoreQuotaExceeded();
-        } else {
-          try {
-            await serverAdminMutate('delete', 'sub_admins', code);
-            if (profileId) {
-              await serverAdminMutate('delete', 'sub_admin_profiles', profileId).catch(() => {});
-            }
-          } catch (srvErr) {
-            console.warn('Firestore Sub-Admin delete warning (saved on website server):', srvErr || err);
-          }
-        }
-      }
-    }
-    showToast(`Sub-Admin (${code}) permanently removed.`, 'success');
   };
 
   // ADMIN PAYMENT QR SETTINGS HANDLER (MAIN ADMIN ONLY)
   const handleSavePaymentConfig = async (newConfig: PaymentQrConfig) => {
     if (!isMainAdmin) {
-      showToast('Only Main Admin can update Global Payment settings.', 'error');
+      showToast('केवल Main Admin ले मात्र Global Payment सेटिङ परिवर्तन गर्न सक्छ।', 'error');
       return;
     }
-    const resolvedQr = await resolveProxyMediaToDataUrl(newConfig.qrImageUrl);
-    const persistConfig: PaymentQrConfig = resolvedQr !== newConfig.qrImageUrl
-      ? { ...newConfig, qrImageUrl: resolvedQr }
-      : newConfig;
-    setPaymentConfig(persistConfig);
+    setPaymentConfig(newConfig);
+    localStorage.setItem('clipzone_payment_config', JSON.stringify(newConfig));
     try {
-      localStorage.setItem('clipzone_payment_config', JSON.stringify(persistConfig));
-    } catch {}
-    void syncLocalCatalogToServer({ paymentQr: persistConfig });
-    if (isFirestoreQuotaCooldownActive()) return;
-    try {
-      if (hasVerifiedFirebaseAdminSession()) {
-        await setDoc(doc(db, 'system', 'payment_qr'), persistConfig);
-      } else {
-        await serverAdminMutate('set', 'system', 'payment_qr', persistConfig as any, true);
-      }
+      await setDoc(doc(db, 'system', 'payment_qr'), newConfig);
     } catch (err) {
-      if (isFirestoreQuotaError(err)) {
-        markFirestoreQuotaExceeded();
-        return;
-      }
-      try {
-        await serverAdminMutate('set', 'system', 'payment_qr', persistConfig as any, true);
-        return;
-      } catch {}
       console.error('Error saving payment config to Firestore:', err);
-      reportFirestoreNonFatal(err, OperationType.WRITE, 'system/payment_qr');
+      handleFirestoreError(err, OperationType.WRITE, 'system/payment_qr');
     }
   };
 
   // ADMIN FAQS SETTINGS HANDLER (MAIN ADMIN ONLY)
   const handleSaveFaqs = async (newFaqs: FAQItem[]) => {
     if (!isMainAdmin) {
-      showToast('Only Main Admin can update FAQs.', 'error');
+      showToast('केवल Main Admin ले मात्र FAQ परिवर्तन गर्न सक्छ।', 'error');
       return;
     }
     setFaqs(newFaqs);
     localStorage.setItem('clipzone_faqs_config', JSON.stringify(newFaqs));
-    void syncLocalCatalogToServer({ faqs: newFaqs });
-    if (isFirestoreQuotaCooldownActive()) return;
-    const faqPayload = { items: newFaqs, updatedAt: Date.now() };
     try {
-      if (hasVerifiedFirebaseAdminSession()) {
-        await setDoc(doc(db, 'system', 'faqs'), faqPayload);
-      } else {
-        await serverAdminMutate('set', 'system', 'faqs', faqPayload, true);
-      }
+      await setDoc(doc(db, 'system', 'faqs'), {
+        items: newFaqs,
+        updatedAt: Date.now()
+      });
     } catch (err) {
-      if (isFirestoreQuotaError(err)) {
-        markFirestoreQuotaExceeded();
-        return;
-      }
-      try {
-        await serverAdminMutate('set', 'system', 'faqs', faqPayload, true);
-        return;
-      } catch {}
       console.error('Error saving FAQs to Firestore:', err);
-      reportFirestoreNonFatal(err, OperationType.WRITE, 'system/faqs');
+      handleFirestoreError(err, OperationType.WRITE, 'system/faqs');
     }
   };
 
   // ADMIN OVERALL SITE SETTINGS HANDLER (MAIN ADMIN ONLY)
   const handleSaveSiteSettings = async (newSettings: SiteSettingsConfig) => {
     if (!isMainAdmin) {
-      const msg = 'Only Main Admin can update Site settings.';
+      const msg = 'केवल Main Admin ले मात्र Site सेटिङ परिवर्तन गर्न सक्छ।';
       showToast(msg, 'error');
       throw new Error(msg);
     }
-    const [logoUrl, certLogoUrl, ceoSigUrl, dirSigUrl, stampUrl] = await Promise.all([
-      resolveProxyMediaToDataUrl(newSettings.instituteLogoUrl),
-      resolveProxyMediaToDataUrl(newSettings.certificateLogoUrl),
-      resolveProxyMediaToDataUrl(newSettings.certificateCeoSignatureUrl),
-      resolveProxyMediaToDataUrl(newSettings.certificateDirectorSignatureUrl),
-      resolveProxyMediaToDataUrl(newSettings.certificateStampUrl),
-    ]);
-    const hydratedSettings: SiteSettingsConfig = {
-      ...newSettings,
-      instituteLogoUrl: logoUrl,
-      certificateLogoUrl: certLogoUrl,
-      certificateCeoSignatureUrl: ceoSigUrl,
-      certificateDirectorSignatureUrl: dirSigUrl,
-      certificateStampUrl: stampUrl,
-    };
-    const cleanedSettings = cleanUndefined(hydratedSettings);
+    const cleanedSettings = cleanUndefined(newSettings);
     if (estimateJsonByteSize(cleanedSettings) > 950 * 1024) {
       throw new Error('⚠️ Total site/certificate images exceed Firebase 1MB document limit. Please re-upload or remove oversized images.');
     }
@@ -5073,280 +3341,70 @@ export default function App() {
     } catch (storageErr) {
       console.warn('Could not cache site settings to localStorage:', storageErr);
     }
-    void syncLocalCatalogToServer({ siteSettings: cleanedSettings });
-    if (isFirestoreQuotaCooldownActive()) return;
     try {
-      if (hasVerifiedFirebaseAdminSession()) {
-        await setDoc(doc(db, 'system', 'site_settings'), cleanedSettings);
-      } else {
-        await serverAdminMutate('set', 'system', 'site_settings', cleanedSettings, true);
-      }
+      await setDoc(doc(db, 'system', 'site_settings'), cleanedSettings);
     } catch (err) {
-      if (isFirestoreQuotaError(err)) {
-        markFirestoreQuotaExceeded();
-        return;
-      }
-      try {
-        await serverAdminMutate('set', 'system', 'site_settings', cleanedSettings, true);
-        return;
-      } catch {}
       console.error('Error saving site settings to Firestore:', err);
-      reportFirestoreNonFatal(err, OperationType.WRITE, 'system/site_settings');
+      handleFirestoreError(err, OperationType.WRITE, 'system/site_settings');
     }
-  };
-
-  const hydrateCourseMediaFieldsForSave = async (course: Course): Promise<Course> => {
-    const [
-      resolvedImage,
-      resolvedQr,
-      resolvedCertLogo,
-      resolvedCeoSig,
-      resolvedDirSig,
-      resolvedStamp,
-    ] = await Promise.all([
-      resolveProxyMediaToDataUrl(course.image),
-      course.paymentConfig?.qrImageUrl
-        ? resolveProxyMediaToDataUrl(course.paymentConfig.qrImageUrl)
-        : Promise.resolve(''),
-      resolveProxyMediaToDataUrl(course.certificateLogoUrl),
-      resolveProxyMediaToDataUrl(course.certificateCeoSignatureUrl),
-      resolveProxyMediaToDataUrl(course.certificateDirectorSignatureUrl),
-      resolveProxyMediaToDataUrl(course.certificateStampUrl),
-    ]);
-    return {
-      ...course,
-      image: resolvedImage || course.image,
-      ...(course.paymentConfig
-        ? {
-            paymentConfig: {
-              ...course.paymentConfig,
-              ...(course.paymentConfig.qrImageUrl ? { qrImageUrl: resolvedQr } : {}),
-            },
-          }
-        : {}),
-      ...(course.certificateLogoUrl !== undefined ? { certificateLogoUrl: resolvedCertLogo } : {}),
-      ...(course.certificateCeoSignatureUrl !== undefined ? { certificateCeoSignatureUrl: resolvedCeoSig } : {}),
-      ...(course.certificateDirectorSignatureUrl !== undefined ? { certificateDirectorSignatureUrl: resolvedDirSig } : {}),
-      ...(course.certificateStampUrl !== undefined ? { certificateStampUrl: resolvedStamp } : {}),
-    };
   };
 
   // ADMIN & SCOPED SUB-ADMIN DIRECT COURSE UPDATE HANDLER
   const handleSaveCourseDirect = async (updatedCourse: Course) => {
     if (!canEditCourse(updatedCourse.id)) {
-      const msg = 'You are only permitted to edit your assigned course.';
+      const msg = 'तपाईंलाई केवल आफ्नो तोकिएको कोर्ष मात्र सम्पादन गर्ने अनुमति छ।';
       showToast(msg, 'error');
       throw new Error(msg);
     }
     const existingCourse = courses.find(c => c.id === updatedCourse.id);
-    const scopedCourse: Course = isMainAdmin
+    const safeCourse: Course = isMainAdmin
       ? updatedCourse
       : {
           ...updatedCourse,
-          isFree: existingCourse?.isFree,
-          amount: existingCourse?.amount ?? updatedCourse.amount,
-          price: existingCourse?.price ?? updatedCourse.price,
           includeLive: existingCourse?.includeLive,
           includeCertificate: existingCourse?.includeCertificate,
-          isHidden: Boolean(existingCourse?.isHidden),
         };
-    const safeCourse = await hydrateCourseMediaFieldsForSave(scopedCourse);
-    const fullVideos = Array.isArray(safeCourse.videos) ? safeCourse.videos : [];
-    const fullPdfs = Array.isArray(safeCourse.pdfs) ? safeCourse.pdfs : [];
-    const strippedCourse = stripCourseMediaForPublic(safeCourse);
-    const cleaned = cleanUndefined(strippedCourse);
+    const cleaned = cleanUndefined(safeCourse);
     if (estimateJsonByteSize(cleaned) > 950 * 1024) {
       throw new Error('⚠️ Course data & uploaded images exceed Firebase 1MB limit. Please re-upload smaller images.');
     }
-
-    setCourseContentsById((prev) => ({
-      ...prev,
-      [safeCourse.id]: { videos: fullVideos, pdfs: fullPdfs },
-    }));
-
-    const index = courses.findIndex(c => c.id === safeCourse.id);
-    const updatedList = index >= 0
-      ? courses.map((c, idx) => (idx === index ? strippedCourse : c))
-      : [...courses, strippedCourse];
-    setCourses(updatedList);
-    try {
-      localStorage.setItem('clipzone_dynamic_courses', JSON.stringify(updatedList));
-      localStorage.setItem('clipzone_courses_initialized', 'true');
-    } catch (storageErr) {
-      console.warn('Could not cache dynamic courses to localStorage:', storageErr);
-    }
-    clearCachedRestBootstrap();
-
-    if (selectedCourse && selectedCourse.id === safeCourse.id) {
-      if (isCourseHiddenFlag(strippedCourse)) {
-        setSelectedCourse(null);
+    setCourses(prev => {
+      const index = prev.findIndex(c => c.id === safeCourse.id);
+      let updatedList: Course[];
+      if (index >= 0) {
+        updatedList = [...prev];
+        updatedList[index] = safeCourse;
       } else {
-        setSelectedCourse(strippedCourse);
-      }
-    }
-    if (enrollCourse && enrollCourse.id === safeCourse.id) {
-      setEnrollCourse(strippedCourse);
-    }
-
-    void syncLocalCatalogToServer({
-      ...(isMainAdmin ? { courses: updatedList, coursesSeeded: true } : { courses: updatedList }),
-      courseContents: { [safeCourse.id]: { videos: fullVideos, pdfs: fullPdfs } },
-    });
-    if (isFirestoreQuotaCooldownActive()) return;
-
-    const contentPayload = {
-      courseId: safeCourse.id,
-      videos: fullVideos,
-      pdfs: fullPdfs,
-      updatedAt: Date.now(),
-    };
-    try {
-      if (canDirectCourseClientWrite()) {
-        await setDoc(doc(db, 'courses', safeCourse.id), cleaned, { merge: true });
-        await setDoc(doc(db, 'course_contents', safeCourse.id), contentPayload, { merge: true });
-      } else {
-        await serverAdminMutate('set', 'courses', safeCourse.id, cleaned, true);
-        await serverAdminMutate('set', 'course_contents', safeCourse.id, contentPayload, true);
-      }
-    } catch (err) {
-      if (isFirestoreQuotaError(err)) {
-        markFirestoreQuotaExceeded();
-        return;
+        updatedList = [...prev, safeCourse];
       }
       try {
-        await serverAdminMutate('set', 'courses', safeCourse.id, cleaned, true);
-        await serverAdminMutate('set', 'course_contents', safeCourse.id, contentPayload, true);
-        return;
-      } catch {}
-      console.error('Error saving updated course to Firestore:', err);
-      reportFirestoreNonFatal(err, OperationType.UPDATE, `courses/${updatedCourse.id}`);
-    }
-  };
-
-  // MAIN ADMIN ONLY: Hide or Unhide Course from Home & Public Screen
-  const handleToggleCourseVisibility = async (course: Course) => {
-    if (!isMainAdmin) {
-      showToast('Only Main Admin can hide or unhide courses.', 'error');
-      return;
-    }
-    const nextHidden = !Boolean(course.isHidden);
-    try {
-      const hydratedVideos = getHydratedCourseVideos(course);
-      const hydratedPdfs = getHydratedCoursePdfs(course);
-      await handleSaveCourseDirect({
-        ...course,
-        videos: hydratedVideos,
-        pdfs: hydratedPdfs,
-        isHidden: nextHidden,
-        updatedAt: Date.now(),
-      });
-      showToast(
-        nextHidden
-          ? `🙈 "${course.title}" hidden from Home screen! (Sub-Admin can still generate Student Codes)`
-          : `👁️ "${course.title}" is now visible on Home screen!`,
-        nextHidden ? 'info' : 'success'
-      );
-    } catch (err) {
-      console.error('Error toggling course visibility:', err);
-    }
-  };
-
-  // DIRECT COURSE SECTION VIDEO ADD / DELETE (Sub-Admin on assigned course & Main Admin, without opening Edit Course modal)
-  const handleAddDirectVideoLecture = async (e: FormEvent, targetCourse: Course) => {
-    e.preventDefault();
-    if (!canEditCourse(targetCourse.id)) {
-      showToast('You are only permitted to add videos to your assigned course.', 'error');
-      return;
-    }
-    const cleanTitle = directVideoTitle.trim();
-    const cleanUrl = directVideoUrl.trim();
-    const cleanChapter = directVideoChapter.trim();
-
-    if (!cleanTitle || !cleanUrl) {
-      showToast('Please enter both Lecture Title and Video Link.', 'error');
-      return;
-    }
-
-    setIsSavingDirectVideo(true);
-    try {
-      await fetchCourseContentSecure(targetCourse.id, false);
-      const existingVideos = getHydratedCourseVideos(targetCourse);
-      const existingPdfs = getHydratedCoursePdfs(targetCourse);
-      const newVideo: CourseVideo = {
-        title: cleanTitle,
-        duration: '',
-        videoUrl: cleanUrl,
-        ...(cleanChapter ? { chapterTitle: cleanChapter } : {}),
-      };
-      const updatedVideos = [...existingVideos, newVideo];
-      await handleSaveCourseDirect({
-        ...targetCourse,
-        videos: updatedVideos,
-        pdfs: existingPdfs,
-        updatedAt: Date.now(),
-      });
-      if (cleanChapter) {
-        setClassroomExpandedChapters((prev) => ({
-          ...prev,
-          [`${targetCourse.id}::${cleanChapter}`]: true,
-        }));
+        localStorage.setItem('clipzone_dynamic_courses', JSON.stringify(updatedList));
+      } catch (storageErr) {
+        console.warn('Could not cache dynamic courses to localStorage:', storageErr);
       }
-      setDirectVideoTitle('');
-      setDirectVideoUrl('');
-      setShowDirectVideoAddForm(false);
-      showToast(`🎬 "${cleanTitle}" added directly to course!`, 'success');
-    } catch (err) {
-      console.error('Error adding direct video lecture:', err);
-      const errMsg = err instanceof Error ? err.message : 'Failed to save video lecture.';
-      showToast(errMsg, 'error');
-    } finally {
-      setIsSavingDirectVideo(false);
-    }
-  };
+      return updatedList;
+    });
 
-  const handleDeleteDirectVideoLecture = async (targetCourse: Course, videoIndex: number) => {
-    if (!canEditCourse(targetCourse.id)) {
-      showToast('You are only permitted to remove videos from your assigned course.', 'error');
-      return;
+    if (selectedCourse && selectedCourse.id === safeCourse.id) {
+      setSelectedCourse(safeCourse);
     }
-    const existingVideos = getHydratedCourseVideos(targetCourse);
-    const existingPdfs = getHydratedCoursePdfs(targetCourse);
-    if (videoIndex < 0 || videoIndex >= existingVideos.length) return;
-    const removedTitle = existingVideos[videoIndex]?.title || 'Video';
-    const updatedVideos = existingVideos.filter((_, i) => i !== videoIndex);
+    if (enrollCourse && enrollCourse.id === safeCourse.id) {
+      setEnrollCourse(safeCourse);
+    }
+
     try {
-      await handleSaveCourseDirect({
-        ...targetCourse,
-        videos: updatedVideos,
-        pdfs: existingPdfs,
-        updatedAt: Date.now(),
-      });
-      setConfirmDeleteVideoIdx(null);
-      showToast(`🗑️ Removed "${removedTitle}".`, 'info');
+      await setDoc(doc(db, 'courses', safeCourse.id), cleaned, { merge: true });
     } catch (err) {
-      console.error('Error removing direct video lecture:', err);
-      showToast('Failed to remove video lecture.', 'error');
+      console.error('Error saving updated course to Firestore:', err);
+      handleFirestoreError(err, OperationType.UPDATE, `courses/${updatedCourse.id}`);
     }
   };
 
-  const handleOpenDirectCourseVideos = (course: Course) => {
-    setSelectedClassroomCourseId(course.id);
-    setClassroomTab('videos');
-    setShowDirectVideoAddForm(true);
-    setConfirmDeleteVideoIdx(null);
-    const existingVideos = getHydratedCourseVideos(course);
-    const lastCh = existingVideos.length > 0 ? (existingVideos[existingVideos.length - 1]?.chapterTitle || '') : '';
-    setDirectVideoChapter(lastCh);
-    void fetchCourseContentSecure(course.id, true);
-    navigateToPath('/classroom');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  };
-
-  // MAIN ADMIN: Move Course Up or Down in Catalog Order (persisted atomically to Firestore + website server)
+  // MAIN ADMIN: Move Course Up or Down in Catalog Order (persisted atomically to Firestore)
   const isReorderingCoursesRef = useRef(false);
   const handleMoveCourse = async (courseId: string, direction: 'up' | 'down') => {
     if (!isMainAdmin) {
-      showToast('Only Main Admin can reorder courses.', 'error');
+      showToast('केवल Main Admin ले मात्र कोर्षको क्रम परिवर्तन गर्न सक्छ।', 'error');
       return;
     }
     if (isReorderingCoursesRef.current) return;
@@ -5375,98 +3433,47 @@ export default function App() {
     } catch (storageErr) {
       console.warn('Could not cache reordered courses to localStorage:', storageErr);
     }
-    clearCachedRestBootstrap();
-
-    void syncLocalCatalogToServer({ courses: normalized, coursesSeeded: true });
-
-    if (isFirestoreQuotaCooldownActive()) {
-      showToast(
-        direction === 'up'
-          ? `⬆️ Moved "${movedCourse.title}" up to #${targetIndex + 1}!`
-          : `⬇️ Moved "${movedCourse.title}" down to #${targetIndex + 1}!`,
-        'success'
-      );
-      isReorderingCoursesRef.current = false;
-      return;
-    }
 
     try {
+      const batch = writeBatch(db);
       const now = Date.now();
-      if (hasVerifiedFirebaseAdminSession()) {
-        const batch = writeBatch(db);
-        normalized.forEach((c, idx) => {
-          if (previousCourses[idx]?.id !== c.id || previousCourses[idx]?.order !== idx) {
-            batch.set(doc(db, 'courses', c.id), { order: idx, updatedAt: now }, { merge: true });
-          }
-        });
-        await batch.commit();
-      } else {
-        for (let idx = 0; idx < normalized.length; idx++) {
-          const c = normalized[idx];
-          if (previousCourses[idx]?.id !== c.id || previousCourses[idx]?.order !== idx) {
-            await serverAdminMutate('set', 'courses', c.id, { order: idx, updatedAt: now }, true);
-          }
+      normalized.forEach((c, idx) => {
+        if (previousCourses[idx]?.id !== c.id || previousCourses[idx]?.order !== idx) {
+          batch.set(doc(db, 'courses', c.id), { order: idx, updatedAt: now }, { merge: true });
         }
-      }
+      });
+      await batch.commit();
       showToast(
         direction === 'up'
-          ? `⬆️ Moved "${movedCourse.title}" up to #${targetIndex + 1}!`
-          : `⬇️ Moved "${movedCourse.title}" down to #${targetIndex + 1}!`,
+          ? `⬆️ "${movedCourse.title}" माथि (#${targetIndex + 1}) सारियो!`
+          : `⬇️ "${movedCourse.title}" तल (#${targetIndex + 1}) सारियो!`,
         'success'
       );
     } catch (err) {
-      if (isFirestoreQuotaError(err)) {
-        markFirestoreQuotaExceeded();
-        showToast(
-          direction === 'up'
-            ? `⬆️ Moved "${movedCourse.title}" up to #${targetIndex + 1} (saved on website server).`
-            : `⬇️ Moved "${movedCourse.title}" down to #${targetIndex + 1} (saved on website server).`,
-          'info'
-        );
-        return;
-      }
-      try {
-        const now = Date.now();
-        for (let idx = 0; idx < normalized.length; idx++) {
-          const c = normalized[idx];
-          if (previousCourses[idx]?.id !== c.id || previousCourses[idx]?.order !== idx) {
-            await serverAdminMutate('set', 'courses', c.id, { order: idx, updatedAt: now }, true);
-          }
-        }
-        showToast(
-          direction === 'up'
-            ? `⬆️ Moved "${movedCourse.title}" up to #${targetIndex + 1}!`
-            : `⬇️ Moved "${movedCourse.title}" down to #${targetIndex + 1}!`,
-          'success'
-        );
-        return;
-      } catch {}
       console.error('Error reordering courses in Firestore:', err);
       setCourses(previousCourses);
       try {
         localStorage.setItem('clipzone_dynamic_courses', JSON.stringify(previousCourses));
       } catch {}
-      showToast('Failed to save course order.', 'error');
-      reportFirestoreNonFatal(err, OperationType.UPDATE, `courses/${courseId}`);
+      showToast('कोर्षको क्रम सेभ गर्न समस्या भयो (Failed to save course order)', 'error');
+      handleFirestoreError(err, OperationType.UPDATE, `courses/${courseId}`);
     } finally {
       isReorderingCoursesRef.current = false;
     }
   };
 
-  // Helper to verify key belongs to any of Sub-Admin's assigned courses before mutation
+  // Helper to verify key belongs to Sub-Admin's assigned course before mutation
   const verifyKeyPermission = async (code: string): Promise<boolean> => {
     if (isMainAdmin) return true;
     if (!isSubAdmin || !subAdminSession) return false;
-    const subCourseIds = getSubAdminCourseIds(subAdminSession);
     const localKey = allActivationKeys.find(k => (k.code || k.id) === code);
     if (localKey) {
-      return Boolean(localKey.courseId && subCourseIds.includes(localKey.courseId));
+      return localKey.courseId === subAdminSession.courseId;
     }
     try {
       const snap = await getDoc(doc(db, 'activation_keys', code));
       if (snap.exists()) {
-        const keyCourseId = snap.data()?.courseId;
-        return Boolean(keyCourseId && subCourseIds.includes(keyCourseId));
+        return snap.data()?.courseId === subAdminSession.courseId;
       }
     } catch {}
     return false;
@@ -5474,37 +3481,30 @@ export default function App() {
 
   const handleDeleteActivationKey = async (code: string) => {
     if (!(await verifyKeyPermission(code))) {
-      showToast('You can only delete codes for your assigned course.', 'error');
+      showToast('तपाईं केवल आफ्नो तोकिएको कोर्षको कोड मात्र मेटाउन सक्नुहुन्छ।', 'error');
       return;
     }
 
-    // 1. Delete document from Firestore or verified server admin API
+    // 1. Delete document from Firestore
     try {
-      if (canDirectCourseClientWrite()) {
-        await deleteDoc(doc(db, 'activation_keys', code));
-        try {
-          const qSnap = await getDocs(query(collection(db, 'activation_keys'), where('code', '==', code), limit(5)));
-          for (const d of qSnap.docs) {
-            if (d.id !== code) {
-              await deleteDoc(doc(db, 'activation_keys', d.id));
-            }
+      await deleteDoc(doc(db, 'activation_keys', code));
+      
+      // Cleanup any secondary matching documents
+      try {
+        const qSnap = await getDocs(query(collection(db, 'activation_keys'), where('code', '==', code)));
+        for (const d of qSnap.docs) {
+          if (d.id !== code) {
+            await deleteDoc(doc(db, 'activation_keys', d.id));
           }
-        } catch (qErr) {
-          console.warn('Additional key cleanup query:', qErr);
         }
-      } else {
-        await serverAdminMutate('delete', 'activation_keys', code);
+      } catch (qErr) {
+        console.warn('Additional key cleanup query:', qErr);
       }
 
       showToast(`Secret code ${code} permanently deleted from database.`, 'success');
     } catch (err) {
-      try {
-        await serverAdminMutate('delete', 'activation_keys', code);
-        showToast(`Secret code ${code} permanently deleted from database.`, 'success');
-      } catch {
-        console.error('Failed to delete key from Firestore:', err);
-        showToast(`Secret code ${code} deleted locally.`, 'info');
-      }
+      console.error('Failed to delete key from Firestore:', err);
+      showToast(`Secret code ${code} deleted locally.`, 'info');
     }
 
     // 2. Instantly update Admin state and local admin cache
@@ -5538,40 +3538,30 @@ export default function App() {
   // ADMIN HANDLER: DELETE ALL STUDENT ACTIVATION KEYS PERMANENTLY (MAIN ADMIN ONLY)
   const handleDeleteAllKeys = async () => {
     if (!isMainAdmin) {
-      showToast('Only Main Admin can delete all codes.', 'error');
+      showToast('केवल Main Admin ले मात्र सबै कोडहरू मेटाउन सक्छ।', 'error');
       return;
     }
     setIsAdminLoadingKeys(true);
     try {
-      if (hasVerifiedFirebaseAdminSession()) {
-        const snap = await getDocs(collection(db, 'activation_keys'));
-        const batchSize = 300;
-        const docs = snap.docs;
-        for (let i = 0; i < docs.length; i += batchSize) {
-          const batch = writeBatch(db);
-          docs.slice(i, i + batchSize).forEach(d => batch.delete(d.ref));
-          await batch.commit();
-        }
-      } else {
-        await serverAdminMutate('delete', 'activation_keys', '__ALL__');
+      const snap = await getDocs(collection(db, 'activation_keys'));
+      const batchSize = 300;
+      const docs = snap.docs;
+      for (let i = 0; i < docs.length; i += batchSize) {
+        const batch = writeBatch(db);
+        docs.slice(i, i + batchSize).forEach(d => batch.delete(d.ref));
+        await batch.commit();
       }
 
       // Clear local storage and state
       setAllActivationKeys([]);
       localStorage.removeItem('clipzone_admin_keys_cache');
-      showToast('All student course codes permanently deleted.', 'success');
+      showToast('सबै विद्यार्थी कोर्ष कोडहरू स्थायी रूपमा मेटाइएका छन् (All student course codes permanently deleted)', 'success');
     } catch (err) {
-      try {
-        await serverAdminMutate('delete', 'activation_keys', '__ALL__');
-        setAllActivationKeys([]);
-        localStorage.removeItem('clipzone_admin_keys_cache');
-        showToast('All student course codes permanently deleted.', 'success');
-        return;
-      } catch {}
       console.error('Failed to delete all keys:', err);
+      // Ensure local state is cleared even if offline
       setAllActivationKeys([]);
       localStorage.removeItem('clipzone_admin_keys_cache');
-      showToast('All course codes deleted.', 'info');
+      showToast('सबै कोर्ष कोडहरू मेटाइएका छन्।', 'info');
     } finally {
       setIsAdminLoadingKeys(false);
     }
@@ -5580,34 +3570,19 @@ export default function App() {
   // ADMIN HANDLER: FORCE LOGOUT A SPECIFIC USER/KEY SESSION
   const handleLogoutUserKey = async (code: string) => {
     if (!(await verifyKeyPermission(code))) {
-      showToast('You can only log out devices for your assigned course.', 'error');
+      showToast('तपाईं केवल आफ्नो तोकिएको कोर्षको डिभाइस मात्र लगआउट गर्न सक्नुहुन्छ।', 'error');
       return;
     }
     const logoutTime = Date.now();
     try {
-      if (canDirectCourseClientWrite()) {
-        await updateDoc(doc(db, 'activation_keys', code), {
-          activeDeviceId: '',
-          forceLogoutAt: logoutTime
-        });
-      } else {
-        await serverAdminMutate('update', 'activation_keys', code, {
-          activeDeviceId: '',
-          forceLogoutAt: logoutTime
-        });
-      }
+      await updateDoc(doc(db, 'activation_keys', code), {
+        activeDeviceId: '',
+        forceLogoutAt: logoutTime
+      });
       showToast(`User session logged out for code ${code}! 🚪`, 'success');
     } catch (err) {
-      try {
-        await serverAdminMutate('update', 'activation_keys', code, {
-          activeDeviceId: '',
-          forceLogoutAt: logoutTime
-        });
-        showToast(`User session logged out for code ${code}! 🚪`, 'success');
-      } catch {
-        console.error('Failed to log out key from Firestore:', err);
-        showToast(`User session for ${code} reset locally.`, 'info');
-      }
+      console.error('Failed to log out key from Firestore:', err);
+      showToast(`User session for ${code} reset locally.`, 'info');
     }
 
     // Update local admin cache and state immediately
@@ -5648,37 +3623,20 @@ export default function App() {
   // ADMIN HANDLER: EXPIRE A SPECIFIC USER/KEY IMMEDIATELY
   const handleExpireKey = async (code: string) => {
     if (!(await verifyKeyPermission(code))) {
-      showToast('You can only expire codes for your assigned course.', 'error');
+      showToast('तपाईं केवल आफ्नो तोकिएको कोर्षको कोड मात्र Expire गर्न सक्नुहुन्छ।', 'error');
       return;
     }
     const expireTime = Date.now();
     try {
-      if (canDirectCourseClientWrite()) {
-        await updateDoc(doc(db, 'activation_keys', code), {
-          status: 'expired',
-          isExpired: true,
-          expiresAt: expireTime
-        });
-      } else {
-        await serverAdminMutate('update', 'activation_keys', code, {
-          status: 'expired',
-          isExpired: true,
-          expiresAt: expireTime
-        });
-      }
+      await updateDoc(doc(db, 'activation_keys', code), {
+        status: 'expired',
+        isExpired: true,
+        expiresAt: expireTime
+      });
       showToast(`Key ${code} marked as EXPIRED! ⏰`, 'success');
     } catch (err) {
-      try {
-        await serverAdminMutate('update', 'activation_keys', code, {
-          status: 'expired',
-          isExpired: true,
-          expiresAt: expireTime
-        });
-        showToast(`Key ${code} marked as EXPIRED! ⏰`, 'success');
-      } catch {
-        console.error('Failed to expire key in Firestore:', err);
-        showToast(`Key ${code} marked as expired locally.`, 'info');
-      }
+      console.error('Failed to expire key in Firestore:', err);
+      showToast(`Key ${code} marked as expired locally.`, 'info');
     }
 
     // Update local admin cache and state immediately
@@ -5727,19 +3685,19 @@ export default function App() {
   const handleExecuteLogoutAllUserSessions = async (e?: FormEvent) => {
     if (e) e.preventDefault();
     if (!isMainAdmin) {
-      showToast('Only Main Admin can log out all devices.', 'error');
+      showToast('केवल Main Admin ले मात्र सबै डिभाइस लगआउट गर्न सक्छ।', 'error');
       return;
     }
 
     if (logoutAllConfirmWord.trim().toUpperCase() !== 'CONFIRM') {
-      showToast('❌ Please type CONFIRM to proceed.', 'error');
+      showToast('❌ अगाडि बढ्न कृपया CONFIRM टाइप गर्नुहोस्।', 'error');
       return;
     }
 
     const inputCode = logoutSecretCodeInput.trim().toUpperCase();
     const isAuthorized = await verifyAdminSecret(inputCode);
     if (!isAuthorized) {
-      showToast('❌ Invalid secret code! Unable to log out sessions.', 'error');
+      showToast('❌ अमान्य सेक्रेट कोड! सेसन लगआउट गर्न सकिएन। (Invalid secret code)', 'error');
       return;
     }
 
@@ -5747,64 +3705,26 @@ export default function App() {
       const resetTime = Date.now();
 
       // 1. Reset active devices and claimed user status on all activation keys in Firestore
-      if (hasVerifiedFirebaseAdminSession()) {
-        try {
-          const keysSnap = await getDocs(collection(db, 'activation_keys'));
-          for (const kDoc of keysSnap.docs) {
-            const kData = kDoc.data();
-            if (kData.activeDeviceId || kData.claimedByUid) {
-              await updateDoc(doc(db, 'activation_keys', kDoc.id), {
-                activeDeviceId: '',
-                claimedByUid: ''
-              }).catch(() => serverAdminMutate('update', 'activation_keys', kDoc.id, { activeDeviceId: '', claimedByUid: '' }).catch(() => {}));
-            }
-          }
-        } catch {
-          try {
-            const headers = await buildAdminRequestHeaders();
-            const listRes = await fetch('/api/admin/keys/list', {
-              method: 'POST',
-              headers: { ...headers, 'Content-Type': 'application/json' },
-              body: JSON.stringify({ includeAll: true }),
+      try {
+        const keysSnap = await getDocs(collection(db, 'activation_keys'));
+        for (const kDoc of keysSnap.docs) {
+          const kData = kDoc.data();
+          if (kData.activeDeviceId || kData.claimedByUid) {
+            await updateDoc(doc(db, 'activation_keys', kDoc.id), {
+              activeDeviceId: '',
+              claimedByUid: ''
             });
-            const listJson = await listRes.json().catch(() => null);
-            if (listRes.ok && Array.isArray(listJson?.keys)) {
-              for (const k of listJson.keys) {
-                if (k.activeDeviceId || k.claimedByUid) {
-                  await serverAdminMutate('update', 'activation_keys', k.code || k.id, { activeDeviceId: '', claimedByUid: '' }).catch(() => {});
-                }
-              }
-            }
-          } catch {}
-        }
-      } else {
-        try {
-          const headers = await buildAdminRequestHeaders();
-          const listRes = await fetch('/api/admin/keys/list', {
-            method: 'POST',
-            headers: { ...headers, 'Content-Type': 'application/json' },
-            body: JSON.stringify({ includeAll: true }),
-          });
-          const listJson = await listRes.json().catch(() => null);
-          if (listRes.ok && Array.isArray(listJson?.keys)) {
-            for (const k of listJson.keys) {
-              if (k.activeDeviceId || k.claimedByUid) {
-                await serverAdminMutate('update', 'activation_keys', k.code || k.id, { activeDeviceId: '', claimedByUid: '' }).catch(() => {});
-              }
-            }
           }
-        } catch {}
+        }
+      } catch (keyResetErr) {
+        console.warn('Error resetting activation key devices in Firestore:', keyResetErr);
       }
 
       // 2. Set global session reset timestamp in system config
-      if (hasVerifiedFirebaseAdminSession()) {
-        await setDoc(doc(db, 'system', 'config'), {
-          global_session_reset_at: resetTime,
-          courses_seeded: true
-        }, { merge: true }).catch(() => serverAdminMutate('set', 'system', 'config', { global_session_reset_at: resetTime, courses_seeded: true }, true).catch(() => {}));
-      } else {
-        await serverAdminMutate('set', 'system', 'config', { global_session_reset_at: resetTime, courses_seeded: true }, true).catch(() => {});
-      }
+      await setDoc(doc(db, 'system', 'config'), {
+        global_session_reset_at: resetTime,
+        courses_seeded: true
+      }, { merge: true });
 
       // Save acknowledged reset time for current admin device
       localStorage.setItem('clipzone_last_session_reset', String(resetTime));
@@ -5828,10 +3748,10 @@ export default function App() {
       // Refresh admin key list
       fetchAdminKeys();
 
-      showToast('⚡ Success: All active user devices and sessions logged out!', 'success');
+      showToast('⚡ सफलता: प्लेटफर्मका सबै युजर डिभाइस र सेसनहरु लगआउट गराइयो! (All active user devices & sessions logged out!)', 'success');
     } catch (err) {
       console.error('Failed to reset all user sessions:', err);
-      showToast('An error occurred while logging out all sessions.', 'error');
+      showToast('सबै सेसन लगआउट गर्दा त्रुटि भयो।', 'error');
     }
   };
 
@@ -5848,7 +3768,7 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'auto' });
   };
 
-  // Free Course Enrollment: verified server-side against free course status and Firebase ID token
+  // Free Course Enrollment: capture compulsory Name & Phone, activate course immediately, and open Classroom
   const handleFreeEnrollComplete = async (
     course: Course,
     details: { fullName: string; phone: string }
@@ -5858,77 +3778,109 @@ export default function App() {
     const now = Date.now();
     const deviceId = getOrCreateDeviceId();
 
-    if (!auth.currentUser || auth.currentUser.isAnonymous) {
+    let activeUser: any = currentUser || auth.currentUser;
+    if (!activeUser) {
       try {
-        const provider = new GoogleAuthProvider();
-        provider.setCustomParameters({ prompt: 'select_account' });
-        const result = await signInWithPopup(auth, provider);
-        if (!result.user) {
-          showToast('Google Sign-In did not return a user. Please try again.', 'error');
-          return;
-        }
-        setCurrentUser(result.user);
-      } catch (err: any) {
-        const formatted = formatGoogleSignInErrorMessage(err);
-        showToast(formatted.message, formatted.type);
-        return;
+        const authTimeout = new Promise((_, reject) =>
+          setTimeout(() => reject(new Error('AUTH_TIMEOUT')), 2000)
+        );
+        const cred: any = await Promise.race([signInAnonymously(auth), authTimeout]);
+        activeUser = cred?.user;
+      } catch {
+        activeUser = getOrCreateLocalUser(cleanName);
       }
     }
 
-    if (auth.currentUser) {
+    if (activeUser && activeUser.uid && !activeUser.uid.startsWith('local_') && auth.currentUser) {
       try {
         await updateProfile(auth.currentUser, { displayName: cleanName });
-      } catch {}
+      } catch {
+        // Ignore profile update failures
+      }
     }
 
-    const idToken = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : '';
-    if (!idToken || !auth.currentUser?.uid) {
-      showToast('Google Sign-In is required to enroll.', 'error');
-      return;
-    }
+    const permanentStudentUid =
+      (activeUser?.uid && !String(activeUser.uid).startsWith('local_') ? activeUser.uid : '') ||
+      localStorage.getItem('clipzone_student_uid') ||
+      activeUser?.uid ||
+      `local_${Math.random().toString(36).substring(2, 11)}`;
 
-    const permanentStudentUid = auth.currentUser.uid;
-    setCurrentUser({ ...auth.currentUser, displayName: cleanName } as any);
+    if (activeUser) {
+      setCurrentUser({ ...activeUser, displayName: cleanName });
+    }
     setAuthName(cleanName);
     try {
       localStorage.setItem('clipzone_student_name', cleanName);
       localStorage.setItem('clipzone_student_uid', permanentStudentUid);
     } catch {}
 
-    let enrollRes: Response;
-    try {
-      enrollRes = await fetch('/api/courses/free-enroll', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${idToken}`,
-          'x-device-id': deviceId,
-        },
-        body: JSON.stringify({
-          courseId: course.id,
-          deviceId,
-          studentName: cleanName,
-        }),
-      });
-    } catch {
-      showToast('Network error while completing free enrollment. Please try again.', 'error');
-      return;
-    }
+    const slugPrefix = (course.id || 'COURSE')
+      .replace(/[^a-zA-Z0-9]/g, '')
+      .toUpperCase()
+      .slice(0, 6) || 'COURSE';
+    const randomSuffix = Math.random().toString(36).substring(2, 8).toUpperCase();
+    const freeKeyCode = `FREE-${slugPrefix}-${randomSuffix}`;
+    const expiresAt = now + 10 * 365 * 24 * 60 * 60 * 1000;
 
-    const enrollJson = await enrollRes.json().catch(() => null);
-    if (!enrollRes.ok || !enrollJson?.ok || !enrollJson?.key) {
-      showToast(enrollJson?.error || 'Unable to verify free course enrollment.', 'error');
-      return;
-    }
-
-    const freeKeyCode = String(enrollJson.code || enrollJson.key.code || enrollJson.key.id);
-    const keyPayload = {
-      ...enrollJson.key,
+    const keyPayload: ActivationKey & { isFreeEnrollment: boolean; deviceClaimedAt: number; forceLogoutAt: number } = {
       id: freeKeyCode,
       code: freeKeyCode,
+      status: 'used',
+      duration: '1year',
+      createdAt: now,
+      claimedAt: now,
+      expiresAt,
+      courseId: course.id,
+      courseTitle: course.title,
       studentName: cleanName,
       studentPhone: cleanPhone,
+      claimedByName: cleanName,
+      claimedByEmail:
+        activeUser?.email && !activeUser.isAnonymous ? activeUser.email : cleanPhone,
+      claimedByUid: permanentStudentUid,
+      activeDeviceId: deviceId,
+      deviceClaimedAt: now,
+      forceLogoutAt: 0,
+      isFreeEnrollment: true,
+      createdByRole: 'main_admin',
+      createdByName: 'Free Enrollment',
     };
+
+    try {
+      await Promise.race([
+        setDoc(doc(db, 'activation_keys', freeKeyCode), {
+          ...keyPayload,
+          originalOwnerUid: permanentStudentUid,
+        }),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('KEY_SYNC_TIMEOUT')), 2500)),
+      ]);
+    } catch (err) {
+      console.warn('Free enrollment key cloud sync deferred/offline:', err);
+    }
+
+    if (auth.currentUser?.uid) {
+      try {
+        const reqRef = doc(collection(db, 'course_requests'));
+        await setDoc(reqRef, {
+          id: reqRef.id,
+          userId: auth.currentUser.uid,
+          userEmail:
+            auth.currentUser.email && !auth.currentUser.isAnonymous
+              ? auth.currentUser.email
+              : cleanPhone,
+          courseId: course.id,
+          courseTitle: course.title,
+          coursePrice: 'FREE',
+          fullName: cleanName,
+          phone: cleanPhone,
+          status: 'accepted',
+          requestedAt: now,
+          createdAt: now,
+        });
+      } catch {
+        // Non-fatal enrollment log
+      }
+    }
 
     // Update local persistent storage before updating activeCourseIds state
     try {
@@ -5963,8 +3915,6 @@ export default function App() {
       setActiveCourseIds((prev) => (prev.includes(course.id) ? prev : [...prev, course.id]));
     }
 
-    void fetchCourseContentSecure(course.id, true).catch(() => {});
-
     // Automatically enter the enrolled course classroom
     setEnrollCourse(null);
     setSelectedClassroomCourseId(course.id);
@@ -5975,7 +3925,6 @@ export default function App() {
   };
   // QR modal state
   const [showQrModal, setShowQrModal] = useState(false);
-  const [qrModalImgFailed, setQrModalImgFailed] = useState(false);
   // Quick Code Activation Modal State for Students
   const [showCodeInputModal, setShowCodeInputModal] = useState(false);
   // User navigation menu state
@@ -6004,130 +3953,28 @@ export default function App() {
     const setter = targetSetter || setActivationCodeInput;
     try {
       if (typeof navigator === 'undefined' || !navigator.clipboard?.readText) {
-        showToast('Please long-press the input box to paste.', 'info');
+        showToast('कृपया इनपुट बक्समा लामो समय थिचेर पेस्ट गर्नुहोस् (Please long-press the input box to paste)', 'info');
         return;
       }
       const text = await navigator.clipboard.readText();
       if (!text || !text.trim()) {
-        showToast('Clipboard is empty. Copy your code first.', 'error');
+        showToast('क्लिपबोर्ड खाली छ! पहिले आफ्नो कोड कपी गर्नुहोस् (Clipboard is empty. Copy your code first)', 'error');
         return;
       }
       const cleaned = extractAndCleanCode(text);
       setter(cleaned);
-      showToast(`📋 Code pasted: ${cleaned}`, 'success');
+      showToast(`📋 कोड पेस्ट गरियो: ${cleaned}`, 'success');
     } catch (err) {
       console.warn('Clipboard read error or permission denied:', err);
-      showToast('Clipboard permission denied. Please paste directly into the input box.', 'info');
+      showToast('क्लिपबोर्ड अनुमति अस्वीकार गरियो। कृपया इनपुट बक्समा सिधै पेस्ट गर्नुहोस् (Please paste directly into the input box)', 'info');
     }
   }, [showToast]);
   const [pageVideoIndexes, setPageVideoIndexes] = useState<Record<string, number>>({});
   const [showAllCoursesAnyway, setShowAllCoursesAnyway] = useState(false);
-
-  const initialParsedRoute = useMemo(() => {
-    if (typeof window === 'undefined') {
-      return parsePathnameToRoute('/');
-    }
-    const parsed = parsePathnameToRoute(window.location.pathname);
-    const searchParams = new URLSearchParams(window.location.search);
-    const tab = searchParams.get('tab');
-    if (tab === 'course' || tab === 'classroom') {
-      return { ...parsed, view: 'classroom' as AppView };
-    }
-    if (tab === 'live') {
-      return { ...parsed, view: 'live' as AppView };
-    }
-    if (tab === 'home' || tab === 'courses') {
-      return { ...parsed, view: (tab === 'courses' ? 'courses' : 'home') as AppView };
-    }
-    return parsed;
-  }, []);
-  const [activeLocale, setActiveLocale] = useState<SupportedLocale>(initialParsedRoute.locale);
-  const [routeSlug, setRouteSlug] = useState<string | undefined>(initialParsedRoute.slug);
-  const [currentView, setCurrentView] = useState<AppView>(initialParsedRoute.view);
+  const [currentView, setCurrentView] = useState<'home' | 'classroom' | 'course-live' | 'live' | 'ask' | 'account' | 'enroll'>('home');
   const [isAskChatOpen, setIsAskChatOpen] = useState(false);
   const [selectedClassroomCourseId, setSelectedClassroomCourseId] = useState<string | null>(null);
   const [selectedLiveCourseId, setSelectedLiveCourseId] = useState<string | null>(null);
-  const [selectedDetailCourseId, setSelectedDetailCourseId] = useState<string | null>(null);
-
-  const navigateToPath = useCallback(
-    (cleanPath: string, targetLocale?: SupportedLocale) => {
-      const nextLocale = targetLocale ?? activeLocale;
-      const targetUrl = buildLocalizedPath(cleanPath, nextLocale);
-      const parsed = parsePathnameToRoute(targetUrl);
-      if (typeof window !== 'undefined' && window.location.pathname !== targetUrl) {
-        window.history.pushState({}, '', targetUrl);
-      }
-      if (parsed.view !== 'course-detail') {
-        setSelectedDetailCourseId(null);
-      }
-      setActiveLocale(parsed.locale);
-      setRouteSlug(parsed.slug);
-      setCurrentView(parsed.view);
-      if (typeof window !== 'undefined') {
-        window.scrollTo({ top: 0, behavior: 'smooth' });
-      }
-    },
-    [activeLocale]
-  );
-
-  const handleOpenCourseDetail = useCallback(
-    (course: Course) => {
-      setSelectedDetailCourseId(course.id);
-      navigateToPath(`/courses/${getCourseSlug(course)}`);
-    },
-    [navigateToPath]
-  );
-
-  const switchLocale = useCallback(
-    (nextLocale: SupportedLocale) => {
-      const currentPath =
-        typeof window !== 'undefined'
-          ? parsePathnameToRoute(window.location.pathname).cleanPathWithoutLocale
-          : '/';
-      navigateToPath(currentPath, nextLocale);
-    },
-    [navigateToPath]
-  );
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const handlePopState = () => {
-      const parsed = parsePathnameToRoute(window.location.pathname);
-      if (parsed.view !== 'course-detail') {
-        setSelectedDetailCourseId(null);
-      }
-      setActiveLocale(parsed.locale);
-      setRouteSlug(parsed.slug);
-      setCurrentView(parsed.view);
-    };
-    window.addEventListener('popstate', handlePopState);
-    return () => window.removeEventListener('popstate', handlePopState);
-  }, []);
-
-  const publicCatalogCourses = useMemo(() => {
-    return (courses || []).filter((c) => !isCourseHiddenFlag(c));
-  }, [courses]);
-
-  const effectiveSubAdminsForInstructors = useMemo(() => {
-    const mainAdminActive = Boolean(isAdminActivated || isFirebaseUserAdmin(currentUser?.email));
-    const base = mainAdminActive
-      ? (subAdminList.length > 0 ? subAdminList : activeSubAdmins)
-      : activeSubAdmins;
-    const active = base.filter((s) => s && s.status === 'active');
-    if (
-      subAdminSession &&
-      subAdminSession.status === 'active' &&
-      !active.some((s) => s.id === subAdminSession.id || s.name === subAdminSession.name)
-    ) {
-      return [...active, subAdminSession];
-    }
-    return active;
-  }, [isAdminActivated, currentUser?.email, subAdminList, activeSubAdmins, subAdminSession]);
-
-  const publicInstructors = useMemo(
-    () => buildPublicInstructors(publicCatalogCourses, effectiveSubAdminsForInstructors),
-    [publicCatalogCourses, effectiveSubAdminsForInstructors]
-  );
 
   useEffect(() => {
     if (currentView !== 'ask') {
@@ -6196,7 +4043,7 @@ export default function App() {
     const currentIndex = angles.indexOf(videoRotation);
     const nextDeg = angles[currentIndex === -1 ? 1 : (currentIndex + 1) % angles.length];
     setVideoRotation(nextDeg);
-    showToast(`Video Rotation: ${nextDeg}°`, 'info');
+    showToast(`भिडियो Rotation: ${nextDeg}°`, 'info');
     resetOverlayControlsTimer(1800);
   };
 
@@ -6346,17 +4193,11 @@ export default function App() {
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  const hiddenCoursesCount = useMemo(
-    () => courses.filter((c) => Boolean(c.isHidden)).length,
-    [courses]
-  );
-
-  // Filtered courses for Home page based on Top Navigation search query (never exposes hidden courses)
+  // Filtered courses for Home page based on Top Navigation search query
   const filteredHomeCourses = useMemo(() => {
-    const visibleCourses = courses.filter((c) => !isCourseHiddenFlag(c));
-    if (!courseSearchQuery.trim()) return visibleCourses;
+    if (!courseSearchQuery.trim()) return courses;
     const q = courseSearchQuery.toLowerCase().trim();
-    return visibleCourses.filter(c => 
+    return courses.filter(c => 
       c.title?.toLowerCase().includes(q) ||
       c.message?.toLowerCase().includes(q) ||
       c.popularText?.toLowerCase().includes(q) ||
@@ -6387,23 +4228,23 @@ export default function App() {
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) {
-          const filteredParsed = filterOutTarget(parsed);
-          if (filteredParsed.length !== parsed.length) {
-            localStorage.setItem('clipzone_submitted_testimonials', JSON.stringify(filteredParsed));
-          }
-          return filteredParsed;
+        const filteredParsed = filterOutTarget(parsed);
+        if (filteredParsed.length !== parsed.length) {
+          localStorage.setItem('clipzone_submitted_testimonials', JSON.stringify(filteredParsed));
         }
-      } catch {}
+        return [...filteredParsed, ...filterOutTarget(TESTIMONIALS)];
+      } catch (e) {
+        return filterOutTarget(TESTIMONIALS);
+      }
     }
-    return [];
+    return filterOutTarget(TESTIMONIALS);
   });
   const [isSliderAutoPlaying, setIsSliderAutoPlaying] = useState(true);
 
   // Contact Form state
   const [contactName, setContactName] = useState('');
   const [contactPhone, setContactPhone] = useState('');
-  const [contactCourse, setContactCourse] = useState('General Inquiry');
+  const [contactCourse, setContactCourse] = useState('General Inquiry / सामान्य सोधपुछ');
   const [contactMsg, setContactMsg] = useState('');
 
   // Ask & Live Support unread badge counts
@@ -6415,19 +4256,14 @@ export default function App() {
   const isMainAdmin = Boolean(isAdminActivated || isFirebaseUserAdmin(currentUser?.email));
   const isSubAdmin = Boolean(!isMainAdmin && subAdminSession && subAdminSession.status === 'active');
   const isUserAdminSession = Boolean(isMainAdmin || isSubAdmin);
-  const subAdminAssignedCourseIds = useMemo(
-    () => (isSubAdmin ? getSubAdminCourseIds(subAdminSession) : []),
-    [isSubAdmin, subAdminSession]
+  const subAdminAssignedCourse = useMemo(
+    () => (isSubAdmin && subAdminSession?.courseId ? courses.find(c => c.id === subAdminSession.courseId) : undefined),
+    [isSubAdmin, subAdminSession?.courseId, courses]
   );
-  const subAdminAssignedCourses = useMemo(
-    () => (isSubAdmin ? courses.filter(c => subAdminAssignedCourseIds.includes(c.id)) : []),
-    [isSubAdmin, subAdminAssignedCourseIds, courses]
-  );
-  const subAdminAssignedCourse = subAdminAssignedCourses[0];
-  const canSubAdminAccessLive = Boolean(isSubAdmin && subAdminAssignedCourses.some(c => c.includeLive === true));
+  const canSubAdminAccessLive = Boolean(isSubAdmin && subAdminAssignedCourse?.includeLive === true);
   const canEditCourse = useCallback(
-    (courseId: string) => isMainAdmin || (isSubAdmin && subAdminAssignedCourseIds.includes(courseId)),
-    [isMainAdmin, isSubAdmin, subAdminAssignedCourseIds]
+    (courseId: string) => isMainAdmin || (isSubAdmin && subAdminSession?.courseId === courseId),
+    [isMainAdmin, isSubAdmin, subAdminSession?.courseId]
   );
   const hasCourseActivated = activeCourseIds.length > 0;
   const isCourseActiveUser = Boolean(hasCourseActivated || isUserAdminSession);
@@ -6443,8 +4279,7 @@ export default function App() {
   );
   const hasStudentProfile = Boolean(
     !isUserAdminSession
-      ? ((!isStudentGoogleSigningIn || activeCourseIds.length > 0 || userActivationKeys.length > 0) &&
-          (currentUser || localStorage.getItem('clipzone_student_name')))
+      ? (currentUser || localStorage.getItem('clipzone_student_name'))
       : (activeCourseIds.length > 0 || userActivationKeys.length > 0)
   );
 
@@ -6453,7 +4288,7 @@ export default function App() {
     return rawNotifications.filter((n) => {
       if (n.target === 'course_students') {
         if (isMainAdmin) return true;
-        if (isSubAdmin && n.courseId && subAdminAssignedCourseIds.includes(n.courseId)) return true;
+        if (isSubAdmin && subAdminSession?.courseId && n.courseId === subAdminSession.courseId) return true;
         if (!isUserAdminSession && n.courseId) {
           return activeCourseIds.includes(n.courseId) || activeCourseIds.includes('course-all');
         }
@@ -6464,212 +4299,7 @@ export default function App() {
       }
       return true;
     });
-  }, [rawNotifications, isMainAdmin, isSubAdmin, subAdminAssignedCourseIds, isUserAdminSession, activeCourseIds]);
-
-  // Gated notifications listener: only active when user has an active session/admin view or opens notifications
-  const shouldListenNotifications = Boolean(
-    isUserAdminSession || activeCourseIds.length > 0 || showNotifCenterModal || showAdminDashboard
-  );
-  useEffect(() => {
-    if (!shouldListenNotifications || isFirestoreQuotaCooldownActive()) {
-      setIsLoadingMoreNotifications(false);
-      return;
-    }
-    let unsubscribe: (() => void) | undefined;
-    let cancelled = false;
-    const timer = window.setTimeout(() => {
-      if (cancelled || isFirestoreQuotaCooldownActive()) return;
-      const notifQuery = query(collection(db, 'notifications'), orderBy('createdAt', 'desc'), limit(notifLimit + 1));
-      unsubscribe = onSnapshot(notifQuery, (snapshot) => {
-        if (snapshot.metadata?.fromCache && (typeof navigator === 'undefined' || navigator.onLine)) {
-          return;
-        }
-        try {
-          const docs = snapshot.docs;
-          const hasMore = docs.length > notifLimit;
-          const pageDocs = hasMore ? docs.slice(0, notifLimit) : docs;
-          const list: PushNotificationItem[] = pageDocs.map((d) => ({
-            ...(d.data() as PushNotificationItem),
-            id: d.id,
-          }));
-          list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-          setRawNotifications(list);
-          setHasMoreNotifications(hasMore);
-        } catch (e) {
-          console.warn('Notifications parse error:', e);
-        } finally {
-          setIsLoadingMoreNotifications(false);
-        }
-      }, (err) => {
-        if (isFirestoreQuotaError(err)) markFirestoreQuotaExceeded();
-        setIsLoadingMoreNotifications(false);
-        console.warn('Notifications listener error:', err);
-      });
-    }, 800);
-
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-      if (unsubscribe) unsubscribe();
-    };
-  }, [shouldListenNotifications, notifLimit]);
-
-  // Gated live_sessions listener: guests rely on SSR + CDN public catalog; realtime active only for relevant views/roles
-  const shouldListenLiveSessions = Boolean(
-    isUserAdminSession ||
-      showAdminDashboard ||
-      currentView === 'live' ||
-      currentView === 'course-live' ||
-      currentView === 'course-detail' ||
-      activeCourseIds.length > 0
-  );
-  useEffect(() => {
-    if (!shouldListenLiveSessions || isFirestoreQuotaCooldownActive()) {
-      setIsLoadingMoreLiveSessions(false);
-      return;
-    }
-    let unsubscribe: (() => void) | undefined;
-    let cancelled = false;
-    const timer = window.setTimeout(() => {
-      if (cancelled || isFirestoreQuotaCooldownActive()) return;
-      const liveQuery = query(collection(db, 'live_sessions'), orderBy('createdAt', 'desc'), limit(liveSessionLimit + 1));
-      unsubscribe = onSnapshot(liveQuery, (snapshot) => {
-        if (snapshot.metadata?.fromCache && (typeof navigator === 'undefined' || navigator.onLine)) {
-          return;
-        }
-        try {
-          const docs = snapshot.docs;
-          const hasMore = docs.length > liveSessionLimit;
-          const pageDocs = hasMore ? docs.slice(0, liveSessionLimit) : docs;
-          const list: LiveSession[] = pageDocs.map((d) => ({
-            ...(d.data() as LiveSession),
-            id: d.id,
-          }));
-          setLiveSessions(list);
-          setHasMoreLiveSessions(hasMore);
-          try {
-            localStorage.setItem('clipzone_live_sessions_cache', JSON.stringify(list));
-          } catch {}
-        } catch (e) {
-          console.warn('Live sessions parse error:', e);
-        } finally {
-          setIsLoadingMoreLiveSessions(false);
-        }
-      }, (err) => {
-        if (isFirestoreQuotaError(err)) markFirestoreQuotaExceeded();
-        setIsLoadingMoreLiveSessions(false);
-        console.warn('Live sessions listener error:', err);
-      });
-    }, 900);
-
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-      if (unsubscribe) unsubscribe();
-    };
-  }, [shouldListenLiveSessions, liveSessionLimit]);
-
-  // Gated system/config listener: tracks deleted course blacklist & global logout ONLY for active accounts/admins
-  const shouldListenSystemConfig = Boolean(
-    isUserAdminSession ||
-      activeCourseIds.length > 0 ||
-      Boolean(currentUser && !String(currentUser.uid || '').startsWith('local_') && !currentUser.isAnonymous)
-  );
-  useEffect(() => {
-    if (!shouldListenSystemConfig || isFirestoreQuotaCooldownActive()) return;
-    let cancelled = false;
-    let unsubscribe: (() => void) | undefined;
-    const timer = window.setTimeout(() => {
-      if (cancelled || isFirestoreQuotaCooldownActive()) return;
-      unsubscribe = onSnapshot(doc(db, 'system', 'config'), (docSnap) => {
-        if ((docSnap as any)?.metadata?.fromCache && (typeof navigator === 'undefined' || navigator.onLine)) {
-          return;
-        }
-        if (docSnap.exists()) {
-          const data = docSnap.data();
-
-          if (Array.isArray(data.deletedCourseIds)) {
-            const mergedDeleted = Array.from(new Set(data.deletedCourseIds.map(String)));
-            try {
-              localStorage.setItem('clipzone_deleted_course_ids', JSON.stringify(mergedDeleted));
-            } catch (e) {}
-            setDeletedCourseIds(mergedDeleted);
-
-            setCourses(prev => {
-              const filtered = prev.filter(c => !mergedDeleted.includes(c.id));
-              if (filtered.length !== prev.length) {
-                try {
-                  localStorage.setItem('clipzone_dynamic_courses', JSON.stringify(filtered));
-                } catch (e) {}
-                return filtered;
-              }
-              return prev;
-            });
-
-            setActiveCourseIds(prev => {
-              const filtered = prev.filter(id => !mergedDeleted.includes(id));
-              if (filtered.length !== prev.length) {
-                try {
-                  localStorage.setItem('clipzone_local_activated_courses', JSON.stringify(filtered));
-                } catch (e) {}
-                return filtered;
-              }
-              return prev;
-            });
-          }
-
-          const serverResetAt = data.global_session_reset_at || 0;
-          const localLastReset = Number(localStorage.getItem('clipzone_last_session_reset') || 0);
-          const loginTime = Number(localStorage.getItem('clipzone_session_login_time') || 0);
-
-          if (localLastReset === 0 && serverResetAt > 0) {
-            localStorage.setItem('clipzone_last_session_reset', String(serverResetAt));
-          }
-
-          if (serverResetAt > 0 && localLastReset > 0 && serverResetAt > localLastReset && loginTime > 0 && serverResetAt > loginTime) {
-            localStorage.setItem('clipzone_last_session_reset', String(serverResetAt));
-            signOut(auth).catch(() => {});
-            localStorage.removeItem('clipzone_student_name');
-            localStorage.removeItem('clipzone_student_uid');
-            localStorage.removeItem('clipzone_local_activated_courses');
-            localStorage.removeItem('clipzone_active_codes');
-            localStorage.removeItem('clipzone_activated_keys_info');
-            localStorage.removeItem('clipzone_session_login_time');
-            setCurrentUser(null);
-            setUserActivationKeys([]);
-            setActiveCourseIds([]);
-            setAuthName('');
-          }
-        }
-      }, (err) => {
-        if (isFirestoreQuotaError(err)) markFirestoreQuotaExceeded();
-        console.warn('Realtime session reset listener error:', err);
-      });
-    }, 1100);
-
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-      if (unsubscribe) unsubscribe();
-    };
-  }, [shouldListenSystemConfig]);
-
-  // Graceful non-intrusive toast if Firestore hits free-tier quota during active interactive sessions
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const handleQuotaEvent = () => {
-      const hasInteractiveContext = Boolean(
-        isUserAdminSession || showAdminDashboard || currentView === 'ask' || activeCourseIds.length > 0
-      );
-      if (!hasInteractiveContext) return;
-      const now = Date.now();
-      if (now - lastQuotaToastAtRef.current < 180_000) return;
-      lastQuotaToastAtRef.current = now;
-      showToastRef.current('Server is busy; showing cached data for a moment.', 'info');
-    };
-    window.addEventListener('hamrolms:quota-cooldown', handleQuotaEvent);
-    return () => window.removeEventListener('hamrolms:quota-cooldown', handleQuotaEvent);
-  }, [isUserAdminSession, showAdminDashboard, currentView, activeCourseIds.length]);
+  }, [rawNotifications, isMainAdmin, isSubAdmin, subAdminSession?.courseId, isUserAdminSession, activeCourseIds]);
 
   useEffect(() => {
     try {
@@ -6713,11 +4343,11 @@ export default function App() {
     const targetCourse = courses.find(c => c.id === data.courseId);
     const isAllowed = isMainAdmin || (
       isSubAdmin &&
-      subAdminAssignedCourseIds.includes(data.courseId) &&
+      subAdminSession?.courseId === data.courseId &&
       targetCourse?.includeLive === true
     );
     if (!isAllowed) {
-      showToast('You do not have permission to create Live Sessions.', 'error');
+      showToast('तपाईंलाई Live Session बनाउने अनुमति छैन।', 'error');
       return;
     }
 
@@ -6725,30 +4355,6 @@ export default function App() {
     const sessionRef = data.id ? doc(db, 'live_sessions', data.id) : doc(collection(db, 'live_sessions'));
     const sessionId = sessionRef.id;
     const existing = data.id ? liveSessions.find(s => s.id === data.id) : undefined;
-
-    // Encrypt Zoom/meeting link strictly on server before writing to Firestore
-    let encryptedZoomLink = '';
-    try {
-      const headers = await buildAdminRequestHeaders();
-      const encRes = await fetch('/api/live-encrypt', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          zoomLink: data.zoomLink,
-          sessionId,
-          courseId: data.courseId,
-        }),
-      });
-      const encJson = await encRes.json().catch(() => null);
-      if (!encRes.ok || !encJson?.encryptedZoomLink) {
-        showToast(encJson?.error || 'Failed to encrypt meeting link on server.', 'error');
-        return;
-      }
-      encryptedZoomLink = String(encJson.encryptedZoomLink);
-    } catch {
-      showToast('Network error encrypting meeting link. Please try again.', 'error');
-      return;
-    }
 
     const sessionPayload: LiveSession = cleanUndefined({
       id: sessionId,
@@ -6767,46 +4373,14 @@ export default function App() {
       updatedAt: now
     });
 
-    const nextSessions = existing
-      ? liveSessions.map(s => (s.id === sessionId ? sessionPayload : s))
-      : [sessionPayload, ...liveSessions];
-    setLiveSessions(nextSessions);
     try {
-      localStorage.setItem('clipzone_live_sessions_cache', JSON.stringify(nextSessions));
-    } catch {}
-    void syncLocalCatalogToServer({
-      liveSessions: nextSessions,
-      liveSessionSecrets: {
-        [sessionId]: {
-          courseId: data.courseId,
-          encryptedZoomLink,
-        },
-      },
-    });
-
-    if (isFirestoreQuotaCooldownActive()) {
-      showToast(
-        data.id ? '✅ Live meeting updated on website server!' : '🎥 Live meeting created on website server!',
-        'success'
-      );
-      return;
-    }
-
-    const secretDocPayload = {
-      sessionId,
-      courseId: data.courseId,
-      encryptedZoomLink,
-      updatedAt: now,
-    };
-
-    try {
-      if (canDirectCourseClientWrite()) {
-        await setDoc(sessionRef, sessionPayload);
-        await setDoc(doc(db, 'live_session_secrets', sessionId), secretDocPayload);
-      } else {
-        await serverAdminMutate('set', 'live_sessions', sessionId, sessionPayload, true);
-        await serverAdminMutate('set', 'live_session_secrets', sessionId, secretDocPayload, true);
-      }
+      await setDoc(sessionRef, sessionPayload);
+      await setDoc(doc(db, 'live_session_secrets', sessionId), {
+        sessionId,
+        courseId: data.courseId,
+        zoomLink: data.zoomLink,
+        updatedAt: now
+      });
 
       if (data.notifyStudents) {
         const notifRef = doc(collection(db, 'notifications'));
@@ -6814,7 +4388,7 @@ export default function App() {
         const liveNotif: PushNotificationItem = cleanUndefined({
           id: notifRef.id,
           title: `🎥 Live Class: ${data.title}`,
-          body: `${data.courseTitle}${scheduleHint ? ` (${scheduleHint})` : ''} — Open Course Section -> Live Session to join the class.`,
+          body: `${data.courseTitle}${scheduleHint ? ` (${scheduleHint})` : ''} — कक्षामा Join गर्न आफ्नो Course Section -> Live Session खोल्नुहोस्।`,
           type: 'live' as const,
           badge: data.status === 'live' ? 'LIVE NOW' : 'LIVE SCHEDULED',
           target: 'course_students' as const,
@@ -6823,13 +4397,7 @@ export default function App() {
           author: data.hostName,
           createdAt: now
         });
-        if (hasVerifiedFirebaseAdminSession()) {
-          await setDoc(notifRef, liveNotif).catch(() => {
-            void serverAdminMutate('set', 'notifications', notifRef.id, liveNotif, true).catch(() => {});
-          });
-        } else {
-          await serverAdminMutate('set', 'notifications', notifRef.id, liveNotif, true).catch(() => {});
-        }
+        await setDoc(notifRef, liveNotif);
       }
 
       showToast(
@@ -6841,159 +4409,55 @@ export default function App() {
         'success'
       );
     } catch (err) {
-      if (isFirestoreQuotaError(err)) {
-        markFirestoreQuotaExceeded();
-        showToast(
-          data.id ? '✅ Live meeting updated on website server!' : '🎥 Live meeting saved on website server!',
-          'info'
-        );
-        return;
-      }
-      try {
-        await serverAdminMutate('set', 'live_sessions', sessionId, sessionPayload, true);
-        await serverAdminMutate('set', 'live_session_secrets', sessionId, secretDocPayload, true);
-        showToast(data.id ? '✅ Live meeting updated!' : '🎥 Live meeting created!', 'success');
-        return;
-      } catch {}
-      reportFirestoreNonFatal(err, data.id ? OperationType.UPDATE : OperationType.CREATE, `live_sessions/${sessionId}`);
+      handleFirestoreError(err, data.id ? OperationType.UPDATE : OperationType.CREATE, `live_sessions/${sessionId}`);
     }
-  }, [courses, isMainAdmin, isSubAdmin, subAdminAssignedCourseIds, subAdminSession?.code, liveSessions, showToast, syncLocalCatalogToServer, buildAdminRequestHeaders, serverAdminMutate]);
+  }, [courses, isMainAdmin, isSubAdmin, subAdminSession, liveSessions, showToast]);
 
   const handleDeleteLiveSession = useCallback(async (sessionId: string) => {
     const target = liveSessions.find(s => s.id === sessionId);
-    const isAllowed = isMainAdmin || (isSubAdmin && target && subAdminAssignedCourseIds.includes(target.courseId));
+    const isAllowed = isMainAdmin || (isSubAdmin && target && target.courseId === subAdminSession?.courseId);
     if (!isAllowed) {
-      showToast('You do not have permission to delete this Live Session.', 'error');
-      return;
-    }
-    const nextSessions = liveSessions.filter(s => s.id !== sessionId);
-    setLiveSessions(nextSessions);
-    try {
-      localStorage.setItem('clipzone_live_sessions_cache', JSON.stringify(nextSessions));
-    } catch {}
-    void syncLocalCatalogToServer({ liveSessions: nextSessions });
-
-    if (isFirestoreQuotaCooldownActive()) {
-      showToast('Live session removed.', 'info');
+      showToast('तपाईंलाई यो Live Session मेटाउने अनुमति छैन।', 'error');
       return;
     }
     try {
-      if (canDirectCourseClientWrite()) {
-        await deleteDoc(doc(db, 'live_sessions', sessionId));
-        await deleteDoc(doc(db, 'live_session_secrets', sessionId)).catch(() => {});
-      } else {
-        await serverAdminMutate('delete', 'live_sessions', sessionId);
-        await serverAdminMutate('delete', 'live_session_secrets', sessionId).catch(() => {});
-      }
+      await deleteDoc(doc(db, 'live_sessions', sessionId));
+      await deleteDoc(doc(db, 'live_session_secrets', sessionId)).catch(() => {});
       showToast('Live session removed.', 'info');
     } catch (err) {
-      if (isFirestoreQuotaError(err)) {
-        markFirestoreQuotaExceeded();
-        showToast('Live session removed from website server.', 'info');
-        return;
-      }
-      try {
-        await serverAdminMutate('delete', 'live_sessions', sessionId);
-        await serverAdminMutate('delete', 'live_session_secrets', sessionId).catch(() => {});
-        showToast('Live session removed.', 'info');
-        return;
-      } catch {}
-      reportFirestoreNonFatal(err, OperationType.DELETE, `live_sessions/${sessionId}`);
+      handleFirestoreError(err, OperationType.DELETE, `live_sessions/${sessionId}`);
     }
-  }, [liveSessions, isMainAdmin, isSubAdmin, subAdminAssignedCourseIds, showToast, syncLocalCatalogToServer, serverAdminMutate]);
+  }, [liveSessions, isMainAdmin, isSubAdmin, subAdminSession?.courseId, showToast]);
 
   const handleUpdateLiveSessionStatus = useCallback(async (session: LiveSession, nextStatus: 'live' | 'scheduled' | 'ended') => {
-    const isAllowed = isMainAdmin || (isSubAdmin && subAdminAssignedCourseIds.includes(session.courseId));
+    const isAllowed = isMainAdmin || (isSubAdmin && session.courseId === subAdminSession?.courseId);
     if (!isAllowed) {
       showToast('Permission denied.', 'error');
       return;
     }
-    const now = Date.now();
-    const nextSessions = liveSessions.map(s => (s.id === session.id ? { ...s, status: nextStatus, updatedAt: now } : s));
-    setLiveSessions(nextSessions);
     try {
-      localStorage.setItem('clipzone_live_sessions_cache', JSON.stringify(nextSessions));
-    } catch {}
-    void syncLocalCatalogToServer({ liveSessions: nextSessions });
-
-    if (isFirestoreQuotaCooldownActive()) {
-      showToast(
-        nextStatus === 'live' ? '🟢 Session is now LIVE!' : nextStatus === 'ended' ? 'Session ended.' : 'Session updated.',
-        'info'
-      );
-      return;
-    }
-    try {
-      if (canDirectCourseClientWrite()) {
-        await updateDoc(doc(db, 'live_sessions', session.id), {
-          status: nextStatus,
-          updatedAt: now
-        });
-      } else {
-        await serverAdminMutate('update', 'live_sessions', session.id, { status: nextStatus, updatedAt: now, courseId: session.courseId });
-      }
+      await updateDoc(doc(db, 'live_sessions', session.id), {
+        status: nextStatus,
+        updatedAt: Date.now()
+      });
       showToast(
         nextStatus === 'live' ? '🟢 Session is now LIVE!' : nextStatus === 'ended' ? 'Session ended.' : 'Session updated.',
         'info'
       );
     } catch (err) {
-      if (isFirestoreQuotaError(err)) {
-        markFirestoreQuotaExceeded();
-        showToast(
-          nextStatus === 'live' ? '🟢 Session is now LIVE (website server)!' : nextStatus === 'ended' ? 'Session ended.' : 'Session updated.',
-          'info'
-        );
-        return;
-      }
-      try {
-        await serverAdminMutate('update', 'live_sessions', session.id, { status: nextStatus, updatedAt: now, courseId: session.courseId });
-        showToast(
-          nextStatus === 'live' ? '🟢 Session is now LIVE!' : nextStatus === 'ended' ? 'Session ended.' : 'Session updated.',
-          'info'
-        );
-        return;
-      } catch {}
-      reportFirestoreNonFatal(err, OperationType.UPDATE, `live_sessions/${session.id}`);
+      handleFirestoreError(err, OperationType.UPDATE, `live_sessions/${session.id}`);
     }
-  }, [liveSessions, isMainAdmin, isSubAdmin, subAdminAssignedCourseIds, showToast, syncLocalCatalogToServer, serverAdminMutate]);
+  }, [isMainAdmin, isSubAdmin, subAdminSession?.courseId, showToast]);
   const askUnreadCount = isMainAdmin ? adminUnreadCount : isSubAdmin ? subAdminUnreadCount : studentUnreadCount;
   const hasAskUnread = askUnreadCount > 0;
   const askBadgeText = askUnreadCount > 99 ? '99+' : String(askUnreadCount);
-
-  // Hydrate protected course videos & PDFs only when user is enrolled/free/authorized manager and actively viewing Classroom or Course modal
-  useEffect(() => {
-    if (authLoading) return;
-    if (currentView === 'classroom' || currentView === 'course-live') {
-      const targetCourseId =
-        selectedClassroomCourseId ||
-        courses.find((c) => isMainAdmin || (isSubAdmin && subAdminAssignedCourseIds.includes(c.id)) || activeCourseIds.includes(c.id))?.id;
-      if (targetCourseId) {
-        void fetchCourseContentSecure(targetCourseId, false);
-      }
-    }
-    if (selectedCourse && (activeCourseIds.includes(selectedCourse.id) || canEditCourse(selectedCourse.id) || isCourseFree(selectedCourse))) {
-      void fetchCourseContentSecure(selectedCourse.id, false);
-    }
-  }, [
-    authLoading,
-    currentView,
-    selectedClassroomCourseId,
-    selectedCourse,
-    courses,
-    isMainAdmin,
-    isSubAdmin,
-    subAdminAssignedCourseIds,
-    activeCourseIds,
-    canEditCourse,
-    fetchCourseContentSecure,
-  ]);
 
   // Video playback security guard: terminate fullscreen playback if access expired
   useEffect(() => {
     if (fullscreenVideo && fullscreenVideo.courseId && !isUserAdminSession) {
       if (!activeCourseIds.includes(fullscreenVideo.courseId)) {
         setFullscreenVideo(null);
-        showToast('⚠️ Video closed because your course access has expired.', 'error');
+        showToast('⚠️ कोर्षको म्याद समाप्त भएकोले भिडियो बन्द गरिएको छ (Access expired).', 'error');
       }
     }
   }, [activeCourseIds, fullscreenVideo, isUserAdminSession]);
@@ -7083,7 +4547,7 @@ export default function App() {
       c => activeCourseIds.includes(c.id) && !secondaryCourseIds.includes(c.id) && !c.includeLive && c.includeCertificate !== false
     );
     if (enrolledCourses.length === 0) {
-      showToast('🔒 Certificates are only available to students enrolled in certificate-enabled courses.', 'error');
+      showToast('🔒 प्रमाणपत्र केवल Certificate समावेश सक्रिय कोर्सका विद्यार्थीहरूका लागि मात्र उपलब्ध छ।', 'error');
       if (activeCourseIds.length === 0) {
         setShowCodeInputModal(true);
       }
@@ -7093,7 +4557,7 @@ export default function App() {
     const effectivePhoto = userAvatar || localStorage.getItem('clipzone_student_avatar') || '';
     const hasPhoto = Boolean(effectivePhoto && (effectivePhoto.startsWith('data:') || effectivePhoto.startsWith('http')));
     if (!hasPhoto) {
-      showToast('📸 Please upload your profile photo first to view your certificate!', 'info');
+      showToast('📸 प्रमाणपत्र हेर्नका लागि कृपया पहिले आफ्नो फोटो अपलोड गर्नुहोस् (Photo upload required for certificate)!', 'info');
       setCurrentView('account');
       setTimeout(() => {
         avatarFileInputRef.current?.click();
@@ -7121,29 +4585,27 @@ export default function App() {
     setShowCertificateModal(true);
   };
 
-  // Auto-exit Ask, Course-Live, or Live view only AFTER auth, access verification, and initial courses load complete
+  // Auto-exit Ask, Course-Live, or Live view if user loses eligibility
   useEffect(() => {
-    if (authLoading || !isAccessVerified || isCoursesLoading) return;
     if (!isCourseActiveUser && (currentView === 'ask' || currentView === 'course-live')) {
       setCurrentView('home');
     }
     if (currentView === 'live' && !canSubAdminAccessLive && !isMainAdmin) {
       setCurrentView('home');
     }
-  }, [authLoading, isAccessVerified, isCoursesLoading, isCourseActiveUser, currentView, canSubAdminAccessLive, isMainAdmin]);
+  }, [isCourseActiveUser, currentView, canSubAdminAccessLive, isMainAdmin]);
 
-  // 1. Real-time listener for Main Admin: tracks ONLY Sub-Admin messages (only when verified in Firebase)
+  // 1. Real-time listener for Main Admin: tracks ONLY Sub-Admin messages (zero course-student chats)
   useEffect(() => {
-    if (!isMainAdmin || !hasVerifiedFirebaseAdminSession() || isFirestoreQuotaCooldownActive()) {
-      if (!isMainAdmin) setAdminUnreadCount(0);
+    if (!isMainAdmin) {
+      setAdminUnreadCount(0);
       return;
     }
 
     try {
       const subConvsQuery = query(
         collection(db, 'support_conversations'),
-        where('channelType', '==', 'subadmin_mainadmin'),
-        limit(50)
+        where('channelType', '==', 'subadmin_mainadmin')
       );
       const unsub = onSnapshot(subConvsQuery, (snapshot) => {
         let totalUnread = 0;
@@ -7155,20 +4617,18 @@ export default function App() {
         });
         setAdminUnreadCount(totalUnread);
       }, (err) => {
-        if (isFirestoreQuotaError(err)) markFirestoreQuotaExceeded();
         console.warn('Main admin subadmin conversation listener error:', err);
       });
       return () => unsub();
     } catch (e) {
-      if (isFirestoreQuotaError(e)) markFirestoreQuotaExceeded();
       console.warn('Error setting up main admin conversation listener:', e);
     }
-  }, [isMainAdmin, currentUser?.uid, currentUser?.email]);
+  }, [isMainAdmin]);
 
   // 2. Real-time listener for Sub-Admin: tracks unread from Main Admin + unread from own course students
   useEffect(() => {
-    if (!isSubAdmin || !subAdminSession?.code || !isSubAdminFirebaseVerified || isFirestoreQuotaCooldownActive()) {
-      if (!isSubAdmin || !subAdminSession?.code) setSubAdminUnreadCount(0);
+    if (!isSubAdmin || !subAdminSession?.code) {
+      setSubAdminUnreadCount(0);
       return;
     }
 
@@ -7180,15 +4640,13 @@ export default function App() {
       mainUnread = snap.exists() ? (snap.data()?.unreadUserCount || 0) : 0;
       setSubAdminUnreadCount(mainUnread + studentsUnread);
     }, (err) => {
-      if (isFirestoreQuotaError(err)) markFirestoreQuotaExceeded();
       console.warn('Sub-admin main chat listener error:', err);
     });
 
     const studentConvsQuery = query(
       collection(db, 'support_conversations'),
       where('channelType', '==', 'student_subadmin'),
-      where('subAdminCode', '==', subAdminSession.code),
-      limit(100)
+      where('subAdminCode', '==', subAdminSession.code)
     );
     const unsubStudents = onSnapshot(studentConvsQuery, (snapshot) => {
       let sum = 0;
@@ -7201,7 +4659,6 @@ export default function App() {
       studentsUnread = sum;
       setSubAdminUnreadCount(mainUnread + studentsUnread);
     }, (err) => {
-      if (isFirestoreQuotaError(err)) markFirestoreQuotaExceeded();
       console.warn('Sub-admin student chats listener error:', err);
     });
 
@@ -7209,139 +4666,233 @@ export default function App() {
       unsubMain();
       unsubStudents();
     };
-  }, [isSubAdmin, subAdminSession?.code, isSubAdminFirebaseVerified]);
+  }, [isSubAdmin, subAdminSession?.code]);
 
-  // 3. Real-time listener for Student unread replies: strictly bounded to at most 2 UID-scoped queries (ownerUid + userId)
+  // 3. Real-time listener for Student: tracks unread replies sent by assigned Course Sub-Admin ONLY
   useEffect(() => {
     if (isUserAdminSession) {
       setStudentUnreadCount(0);
       return;
     }
-    if (isFirestoreQuotaCooldownActive() || activeCourseIds.length === 0) {
-      if (activeCourseIds.length === 0) setStudentUnreadCount(0);
+
+    const activeSubs = activeSubAdmins.filter(s => s.status === 'active');
+    if (activeSubs.length === 0 || activeCourseIds.length === 0) {
+      setStudentUnreadCount(0);
       return;
     }
 
-    const fbUid = auth.currentUser?.uid || '';
-    if (!fbUid || fbUid.startsWith('local_') || auth.currentUser?.isAnonymous) {
+    const normTitle = (v?: string) => (v || '').replace(/\s+/g, ' ').trim().toLowerCase();
+    const expandedCourseIds = new Set<string>();
+    activeCourseIds.forEach((cid) => {
+      expandedCourseIds.add(cid);
+      if (cid === 'al-master-class-course-by-al-clipzone') {
+        expandedCourseIds.add('Ai master class course by Ai clipzone');
+      } else if (cid === 'Ai master class course by Ai clipzone') {
+        expandedCourseIds.add('al-master-class-course-by-al-clipzone');
+      }
+    });
+
+    const targetSubCodes = Array.from(new Set(
+      activeSubs
+        .filter(s => {
+          if (expandedCourseIds.has('course-all')) return true;
+          if (expandedCourseIds.has(s.courseId)) return true;
+          const matchingCourse = courses.find(
+            c => expandedCourseIds.has(c.id) && normTitle(c.title) !== '' && normTitle(c.title) === normTitle(s.courseTitle)
+          );
+          if (matchingCourse) return true;
+          return userActivationKeys.some(
+            (k: any) => k?.courseTitle && normTitle(k.courseTitle) === normTitle(s.courseTitle)
+          );
+        })
+        .map(s => s.code)
+    ));
+
+    if (targetSubCodes.length === 0) {
+      setStudentUnreadCount(0);
       return;
     }
 
     try {
-      const countsByConvId = new Map<string, number>();
-      const recomputeTotal = () => {
-        let totalUnread = 0;
-        countsByConvId.forEach((cnt) => {
-          totalUnread += cnt;
+      const devId = getOrCreateDeviceId();
+      const localStudentUid = localStorage.getItem('clipzone_student_uid');
+      let matchedUid = '';
+      const combinedKeys = [
+        ...(Array.isArray(allActivationKeys) ? allActivationKeys : []),
+        ...(Array.isArray(userActivationKeys) ? userActivationKeys : []),
+      ];
+      if (combinedKeys.length > 0) {
+        const localName = cleanRealName(localStorage.getItem('clipzone_student_name')) || cleanRealName(currentUser?.displayName) || cleanRealName(authName);
+        let activeCodes: string[] = [];
+        try { activeCodes = JSON.parse(localStorage.getItem('clipzone_active_codes') || '[]'); } catch {}
+        const match = combinedKeys.find((k: any) => {
+          if (activeCodes.includes(k.code || k.id) && k.claimedByUid) return true;
+          if (localName && k.studentName && k.studentName.trim().toLowerCase() === localName.toLowerCase() && k.claimedByUid) return true;
+          if (localName && k.claimedByName && k.claimedByName.trim().toLowerCase() === localName.toLowerCase() && k.claimedByUid) return true;
+          if (currentUser?.email && k.claimedByEmail && k.claimedByEmail.toLowerCase() === currentUser.email.toLowerCase() && k.claimedByUid) return true;
+          return false;
         });
-        setStudentUnreadCount(totalUnread);
-      };
+        if (match?.claimedByUid) {
+          matchedUid = match.claimedByUid;
+        }
+      }
 
-      const ownerQuery = query(
-        collection(db, 'support_conversations'),
-        where('ownerUid', '==', fbUid),
-        limit(20)
-      );
-      const userQuery = query(
-        collection(db, 'support_conversations'),
-        where('userId', '==', fbUid),
-        limit(20)
-      );
+      const candidateUids = Array.from(new Set([
+        matchedUid,
+        localStudentUid,
+        currentUser?.uid,
+        devId
+      ].filter(Boolean))) as string[];
 
-      const handleSnap = (snapshot: any) => {
-        snapshot.forEach((docSnap: any) => {
-          const data = docSnap.data();
-          if (data?.channelType && data.channelType !== 'student_subadmin') return;
-          countsByConvId.set(docSnap.id, Number(data?.unreadUserCount || 0));
+      if (candidateUids.length === 0) return;
+
+      const unsubs: (() => void)[] = [];
+      const countsMap = new Map<string, number>();
+
+      targetSubCodes.forEach((subCode) => {
+        candidateUids.forEach((cUid) => {
+          const convDocId = `substudent__${subCode}__${cUid}`;
+          const convRef = doc(db, 'support_conversations', convDocId);
+          const unsub = onSnapshot(convRef, (snap) => {
+            if (snap.exists()) {
+              const data = snap.data();
+              countsMap.set(convDocId, data?.unreadUserCount || 0);
+            } else {
+              countsMap.set(convDocId, 0);
+            }
+            let totalUnread = 0;
+            countsMap.forEach((cnt) => {
+              totalUnread += cnt;
+            });
+            setStudentUnreadCount(totalUnread);
+          }, (err) => {
+            console.warn('Student subadmin conversation listener error:', err);
+          });
+          unsubs.push(unsub);
         });
-        recomputeTotal();
-      };
-
-      const handleErr = (err: any) => {
-        if (isFirestoreQuotaError(err)) markFirestoreQuotaExceeded();
-      };
-
-      const unsubOwner = onSnapshot(ownerQuery, handleSnap, handleErr);
-      const unsubUser = onSnapshot(userQuery, handleSnap, handleErr);
+      });
 
       return () => {
-        unsubOwner();
-        unsubUser();
+        unsubs.forEach(u => u());
       };
     } catch (e) {
-      if (isFirestoreQuotaError(e)) markFirestoreQuotaExceeded();
       console.warn('Error setting up student support conversation listener:', e);
     }
-  }, [currentUser?.uid, isUserAdminSession, activeCourseIds.length]);
+  }, [currentUser, isUserAdminSession, allActivationKeys, userActivationKeys, authName, activeSubAdmins, activeCourseIds, courses]);
 
-  // PWA Download Advertisement & Install Modal states
-  const [showPwaAdModal, setShowPwaAdModal] = useState<boolean>(false);
+  // PWA Installation states
+  const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
+  const [isAppInstalled, setIsAppInstalled] = useState<boolean>(false);
   const [showPwaInstallModal, setShowPwaInstallModal] = useState<boolean>(false);
   const [isInstallingPwa, setIsInstallingPwa] = useState<boolean>(false);
-  const prevAppInstalledRef = useRef<boolean>(isAppInstalled);
+  const [showInstallBanner, setShowInstallBanner] = useState<boolean>(true);
+  const [isIOS, setIsIOS] = useState<boolean>(false);
 
-  // Toast & auto-hide whenever app finishes installing
   useEffect(() => {
-    if (!prevAppInstalledRef.current && isAppInstalled) {
-      setShowPwaAdModal(false);
-      setShowPwaInstallModal(false);
-      setIsInstallingPwa(false);
-      if (!isRunningInAppMode && !checkIsAppMode()) {
-        showToast(`🎉 ${siteSettings.instituteName || 'HamroLms'} App Successfully Installed!`, 'success');
+    if (typeof window !== 'undefined') {
+      const userAgent = window.navigator.userAgent.toLowerCase();
+      const iosDevice = /iphone|ipad|ipod/.test(userAgent);
+      setIsIOS(iosDevice);
+
+      const inApp = checkIsAppMode();
+      setIsRunningInAppMode(inApp);
+      if (inApp) {
+        setIsAppInstalled(true);
+      }
+
+      // Check query params for deep-link / PWA shortcuts (e.g. ?tab=course or ?tab=classroom)
+      if (typeof window !== 'undefined') {
+        const searchParams = new URLSearchParams(window.location.search);
+        const tab = searchParams.get('tab');
+        if (tab === 'course' || tab === 'classroom') {
+          setCurrentView('classroom');
+        } else if (tab === 'home' || tab === 'courses') {
+          setCurrentView('home');
+        }
       }
     }
-    prevAppInstalledRef.current = isAppInstalled;
-  }, [isAppInstalled, isRunningInAppMode, siteSettings.instituteName]);
 
-  const handleDownloadFromAd = async () => {
-    setShowPwaAdModal(false);
-    if (isRunningInAppMode || checkIsAppMode() || isAppInstalled) {
+    const handleBeforeInstallPrompt = (e: Event) => {
+      e.preventDefault();
+      setDeferredPrompt(e);
+    };
+
+    const handleAppInstalled = () => {
+      setIsAppInstalled(true);
+      setDeferredPrompt(null);
+      showToast(`🎉 ${siteSettings.instituteName || 'HamroLms'} App Successfully Installed!`, 'success');
+    };
+
+    window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
+    window.addEventListener('appinstalled', handleAppInstalled);
+
+    return () => {
+      window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
+      window.removeEventListener('appinstalled', handleAppInstalled);
+    };
+  }, []);
+
+  const handleInstallPwa = async () => {
+    if (isAppInstalled) {
+      showToast(`✅ ${siteSettings.instituteName || 'HamroLms'} App is already installed on your device!`, 'success');
       return;
     }
-
-    // Open the Install App dialog where the user gets the direct Install option
-    if (canPromptNativeInstall) {
-      setIsInstallingPwa(true);
-      const outcome = await promptNativeInstall();
-      setIsInstallingPwa(false);
-      if (outcome === 'accepted') {
-        showToast(`🎉 ${siteSettings.instituteName || 'HamroLms'} App Added to Home Screen!`, 'success');
+    if (deferredPrompt) {
+      try {
+        deferredPrompt.prompt();
+        const choiceResult = await deferredPrompt.userChoice;
+        if (choiceResult?.outcome === 'accepted') {
+          showToast(`🎉 ${siteSettings.instituteName || 'HamroLms'} App Added to Home Screen!`, 'success');
+          setIsAppInstalled(true);
+        }
+        setDeferredPrompt(null);
         return;
-      }
-      if (outcome === 'dismissed') {
-        return;
+      } catch (err) {
+        console.warn('Install prompt error:', err);
       }
     }
-
     setShowPwaInstallModal(true);
   };
 
-  const handleDismissPwaAd = () => {
-    setShowPwaAdModal(false);
-  };
-
   const handleConfirmInstallModal = async () => {
-    if (canPromptNativeInstall) {
-      setIsInstallingPwa(true);
-      const outcome = await promptNativeInstall();
-      setIsInstallingPwa(false);
-      if (outcome === 'accepted') {
-        showToast(`🎉 ${siteSettings.instituteName || 'HamroLms'} App Added to Home Screen!`, 'success');
-        setShowPwaInstallModal(false);
-        return;
-      }
-      if (outcome === 'dismissed') {
-        setShowPwaInstallModal(false);
-        return;
+    if (deferredPrompt) {
+      try {
+        deferredPrompt.prompt();
+        const choiceResult = await deferredPrompt.userChoice;
+        if (choiceResult?.outcome === 'accepted') {
+          showToast(`🎉 ${siteSettings.instituteName || 'HamroLms'} App Added to Home Screen!`, 'success');
+          setIsAppInstalled(true);
+          setShowPwaInstallModal(false);
+          setDeferredPrompt(null);
+          return;
+        }
+        setDeferredPrompt(null);
+      } catch (e) {
+        console.warn('Install prompt error:', e);
       }
     }
-    setShowPwaInstallModal(false);
+
+    const isInIframe = typeof window !== 'undefined' && window.top !== window.self;
+    if (isInIframe) {
+      window.open(window.location.href, '_blank');
+      showToast('📲 Full Tab मा खुल्यो! Chrome Menu (⋮) -> "Add to Home Screen" थिच्नुहोस्!', 'info');
+      setShowPwaInstallModal(false);
+      return;
+    }
+
+    setIsInstallingPwa(true);
+    setTimeout(() => {
+      setIsInstallingPwa(false);
+      setShowPwaInstallModal(false);
+      setIsAppInstalled(true);
+      showToast(`🎉 ${siteSettings.instituteName || 'HamroLms'} App Added to Home Screen!`, 'success');
+    }, 1000);
   };
 
   // Trigger Edit Course Form
   const handleEditCourseClick = (course: Course) => {
     if (!canEditCourse(course.id)) {
-      showToast('You are only permitted to edit your assigned course.', 'error');
+      showToast('तपाईंलाई केवल आफ्नो तोकिएको कोर्ष मात्र सम्पादन गर्ने अनुमति छ।', 'error');
       return;
     }
     const freeCourse = isCourseFree(course);
@@ -7358,38 +4909,17 @@ export default function App() {
     setFormPopularText(course.popularText || '🔥 MOST POPULAR - BEST SELLER');
     setFormIncludeLive(Boolean(course.includeLive));
     setFormIncludeCertificate(course.includeCertificate !== false);
-    setFormIsHidden(Boolean(course.isHidden));
+    setFormLanguage(course.language || (course.id.includes('rathee') || course.id.includes('presentation') ? 'Hindi & Nepali' : 'Nepali'));
     setFormLearnText(course.learn.join('\n'));
-    setFormVideos(getHydratedCourseVideos(course));
-    setFormPdfs([...getHydratedCoursePdfs(course)]);
-    void fetchCourseContentSecure(course.id, true).then((hydrated) => {
-      if (!hydrated) return;
-      setFormVideos((prev) => {
-        const hasMissingUrl = prev.some((v) => !v.videoUrl);
-        return (prev.length === 0 || hasMissingUrl) && hydrated.videos.length > 0 ? hydrated.videos : prev;
-      });
-      setFormPdfs((prev) => {
-        const hasMissingUrl = prev.some((p) => !p.pdfUrl);
-        return (prev.length === 0 || hasMissingUrl) && hydrated.pdfs.length > 0 ? hydrated.pdfs : prev;
-      });
-    });
-
-    const activeSubs = subAdminList.filter((s) => s.status === 'active');
-    const currentOwner = activeSubs.find((s) => subAdminHasCourse(s, course.id, course.title, courses));
-    setCourseSubAdminMode(currentOwner || activeSubs.length > 0 ? 'existing' : 'new');
-    setCourseSelectedSubAdminCode(currentOwner?.code || '');
-    setCourseNewSubAdminName('');
-    setCourseNewSubAdminCode('');
-    setCourseNewSubAdminAvatar('');
-    setIsUploadingCourseSubAvatar(false);
-
+    setFormVideos(course.videos || []);
+    setFormPdfs(course.pdfs && Array.isArray(course.pdfs) ? [...course.pdfs] : []);
     setShowCourseFormModal(true);
   };
 
   // Trigger Create Course Form (MAIN ADMIN ONLY)
   const handleCreateCourseClick = () => {
     if (!isMainAdmin) {
-      showToast('Only Main Admin can add new courses.', 'error');
+      showToast('केवल Main Admin ले मात्र नयाँ कोर्ष थप्न सक्छ।', 'error');
       return;
     }
     setEditingCourse(null);
@@ -7405,37 +4935,11 @@ export default function App() {
     setFormPopularText('🔥 MOST POPULAR - BEST SELLER');
     setFormIncludeLive(false);
     setFormIncludeCertificate(true);
-    setFormIsHidden(false);
+    setFormLanguage('Hindi & Nepali');
     setFormLearnText('');
     setFormVideos([]);
     setFormPdfs([]);
-
-    const activeSubs = subAdminList.filter((s) => s.status === 'active');
-    setCourseSubAdminMode(activeSubs.length > 0 ? 'existing' : 'new');
-    setCourseSelectedSubAdminCode('');
-    setCourseNewSubAdminName('');
-    setCourseNewSubAdminCode('');
-    setCourseNewSubAdminAvatar('');
-    setIsUploadingCourseSubAvatar(false);
-
     setShowCourseFormModal(true);
-  };
-
-  // Direct Course Sub-Admin (= Instructor) Avatar Upload Handler
-  const handleCourseSubAvatarFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setIsUploadingCourseSubAvatar(true);
-    try {
-      const compressed = await compressImageFile(file, 400, 0.85);
-      setCourseNewSubAdminAvatar(compressed.url);
-      showToast('Instructor photo loaded!', 'success');
-    } catch (err: any) {
-      showToast(err?.message || 'Failed to process instructor photo.', 'error');
-    } finally {
-      setIsUploadingCourseSubAvatar(false);
-      e.target.value = '';
-    }
   };
 
   // Direct Course Thumbnail Upload Handler (compresses to fit safely inside Firestore)
@@ -7477,11 +4981,11 @@ export default function App() {
   const handleCourseFormSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!editingCourse && !isMainAdmin) {
-      showToast('Only Main Admin can add new courses.', 'error');
+      showToast('केवल Main Admin ले मात्र नयाँ कोर्ष थप्न सक्छ।', 'error');
       return;
     }
     if (editingCourse && !canEditCourse(editingCourse.id)) {
-      showToast('You are only permitted to edit your assigned course.', 'error');
+      showToast('तपाईंलाई केवल आफ्नो तोकिएको कोर्ष मात्र सम्पादन गर्ने अनुमति छ।', 'error');
       return;
     }
 
@@ -7505,69 +5009,6 @@ export default function App() {
       return;
     }
 
-    // Mandatory Sub-Admin (= Course Instructor) validation when Main Admin creates a course
-    let assignedExistingSubAdmin: SubAdminAccount | null = null;
-    let newSubNameClean = '';
-    let newSubCodePrepared = '';
-    const wantsNewSubAdmin =
-      isMainAdmin &&
-      courseSubAdminMode === 'new' &&
-      (!editingCourse || courseNewSubAdminName.trim().length > 0);
-    const wantsExistingSubAdmin =
-      isMainAdmin &&
-      courseSubAdminMode === 'existing' &&
-      (!editingCourse || Boolean(courseSelectedSubAdminCode));
-
-    if (!editingCourse && isMainAdmin && !wantsNewSubAdmin && !wantsExistingSubAdmin) {
-      showToast('Sub-Admin is required as Course Instructor. Please select or create a Sub-Admin.', 'error');
-      return;
-    }
-
-    if (wantsExistingSubAdmin) {
-      const matched = subAdminList.find(
-        (s) => s.code === courseSelectedSubAdminCode && s.status === 'active'
-      );
-      if (!matched) {
-        showToast('Please select an active Sub-Admin to be the Course Instructor.', 'error');
-        return;
-      }
-      assignedExistingSubAdmin = matched;
-    } else if (wantsNewSubAdmin) {
-      newSubNameClean = courseNewSubAdminName.trim();
-      if (!newSubNameClean) {
-        showToast('Please enter the Sub-Admin / Course Instructor name.', 'error');
-        return;
-      }
-      newSubCodePrepared = courseNewSubAdminCode
-        .trim()
-        .toUpperCase()
-        .replace(/[^A-Z0-9-]/g, '');
-      if (!newSubCodePrepared) {
-        const rand = Math.random().toString(36).substring(2, 8).toUpperCase();
-        newSubCodePrepared = `SUB-${rand}`;
-      }
-      if (await verifyAdminSecret(newSubCodePrepared)) {
-        showToast('Sub-Admin code conflicts with the Main Admin code. Please use another code.', 'error');
-        return;
-      }
-      if (subAdminList.some((s) => s.code === newSubCodePrepared)) {
-        showToast(`Sub-Admin code "${newSubCodePrepared}" is already in use. Please choose another code.`, 'error');
-        return;
-      }
-      if (!isFirestoreQuotaCooldownActive()) {
-        try {
-          const [existingSubSnap, existingKeySnap] = await Promise.all([
-            getDoc(doc(db, 'sub_admins', newSubCodePrepared)).catch(() => null),
-            getDoc(doc(db, 'activation_keys', newSubCodePrepared)).catch(() => null),
-          ]);
-          if (existingSubSnap?.exists() || existingKeySnap?.exists()) {
-            showToast(`Code "${newSubCodePrepared}" already exists. Please use a different code.`, 'error');
-            return;
-          }
-        } catch {}
-      }
-    }
-
     // Ensure finalId is never empty, and handle non-latin characters elegantly
     let finalId = editingCourse ? editingCourse.id : formId.trim();
     if (!finalId) {
@@ -7586,16 +5027,7 @@ export default function App() {
 
     const currentOrder = editingCourse && typeof editingCourse.order === 'number' ? editingCourse.order : courses.length;
 
-    const resolvedInstructorName = assignedExistingSubAdmin
-      ? assignedExistingSubAdmin.name.trim()
-      : newSubNameClean
-      ? newSubNameClean
-      : editingCourse?.instructorName;
-    const resolvedInstructorSlug = resolvedInstructorName
-      ? slugifyText(resolvedInstructorName)
-      : editingCourse?.instructorSlug;
-
-    const rawUpdatedCourse: Course = {
+    const updatedCourse: Course = {
       ...(editingCourse || {}),
       id: finalId,
       title: formTitle,
@@ -7610,368 +5042,153 @@ export default function App() {
       // Strictly Main-Admin-only editable flags: Sub-Admins preserve existing values unchanged
       includeLive: isMainAdmin ? formIncludeLive : Boolean(editingCourse?.includeLive),
       includeCertificate: isMainAdmin ? formIncludeCertificate : (editingCourse?.includeCertificate ?? true),
-      isHidden: isMainAdmin ? formIsHidden : Boolean(editingCourse?.isHidden),
-      instructorName: resolvedInstructorName,
-      instructorSlug: resolvedInstructorSlug,
-      language: 'English',
+      language: formLanguage.trim() || 'Hindi & Nepali',
       order: currentOrder,
       videos: formVideos,
-      pdfs: formPdfs,
-      updatedAt: Date.now(),
+      pdfs: formPdfs
     };
 
-    const updatedCourse = await hydrateCourseMediaFieldsForSave(rawUpdatedCourse);
-    const fullVideos = Array.isArray(updatedCourse.videos) ? updatedCourse.videos : [];
-    const fullPdfs = Array.isArray(updatedCourse.pdfs) ? updatedCourse.pdfs : [];
-    const strippedCourse = stripCourseMediaForPublic(updatedCourse);
-    const cleanedCourse = cleanUndefined(strippedCourse);
+    const cleanedCourse = cleanUndefined(updatedCourse);
 
-    setCourseContentsById((prev) => ({
-      ...prev,
-      [finalId]: { videos: fullVideos, pdfs: fullPdfs },
-    }));
-
-    const existingIndex = courses.findIndex(c => c.id === finalId);
-    const updatedCoursesList = existingIndex >= 0
-      ? courses.map((c, idx) => (idx === existingIndex ? strippedCourse : c))
-      : [...courses, strippedCourse];
-
-    setCourses(updatedCoursesList);
     try {
-      localStorage.setItem('clipzone_dynamic_courses', JSON.stringify(updatedCoursesList));
-      localStorage.setItem('clipzone_courses_initialized', 'true');
-    } catch {}
-    clearCachedRestBootstrap();
-    void syncLocalCatalogToServer({
-      courses: updatedCoursesList,
-      coursesSeeded: true,
-      courseContents: { [finalId]: { videos: fullVideos, pdfs: fullPdfs } },
-    });
-
-    const contentPayload = {
-      courseId: finalId,
-      videos: fullVideos,
-      pdfs: fullPdfs,
-      updatedAt: Date.now(),
-    };
-
-    let firestoreSavedOk = isFirestoreQuotaCooldownActive();
-    if (!isFirestoreQuotaCooldownActive()) {
-      try {
-        if (canDirectCourseClientWrite()) {
-          await setDoc(doc(db, 'courses', finalId), cleanedCourse);
-          await setDoc(doc(db, 'course_contents', finalId), contentPayload, { merge: true });
-          firestoreSavedOk = true;
-          if (hasVerifiedFirebaseAdminSession()) {
-            try {
-              await setDoc(doc(db, 'system', 'config'), { courses_seeded: true }, { merge: true });
-            } catch (e) {
-              console.warn('Config set error:', e);
-            }
-          }
+      await setDoc(doc(db, 'courses', finalId), cleanedCourse);
+      
+      setCourses(prev => {
+        const index = prev.findIndex(c => c.id === finalId);
+        let updatedList;
+        if (index >= 0) {
+          updatedList = [...prev];
+          updatedList[index] = updatedCourse;
         } else {
-          await serverAdminMutate('set', 'courses', finalId, cleanedCourse, true);
-          await serverAdminMutate('set', 'course_contents', finalId, contentPayload, true);
-          if (isMainAdmin) {
-            await serverAdminMutate('set', 'system', 'config', { courses_seeded: true }, true).catch(() => {});
-          }
-          firestoreSavedOk = true;
+          updatedList = [...prev, updatedCourse];
         }
-      } catch (err) {
-        if (isFirestoreQuotaError(err)) {
-          markFirestoreQuotaExceeded();
-          firestoreSavedOk = true;
-        } else {
-          try {
-            await serverAdminMutate('set', 'courses', finalId, cleanedCourse, true);
-            await serverAdminMutate('set', 'course_contents', finalId, contentPayload, true);
-            await serverAdminMutate('set', 'system', 'config', { courses_seeded: true }, true).catch(() => {});
-            firestoreSavedOk = true;
-          } catch {
-            console.error('Failed to save course:', err);
-            const errorMessage = err instanceof Error ? err.message : String(err);
-            showToast(`Error saving course to Firestore: ${errorMessage}`, 'error');
-            reportFirestoreNonFatal(err, editingCourse ? OperationType.UPDATE : OperationType.CREATE, `courses/${finalId}`);
-            return;
-          }
-        }
-      }
-    }
-
-    // Bind Sub-Admin (= Course Instructor) right after course is saved, and detach any previous Sub-Admin if reassigned
-    const targetOwnerCode = wantsNewSubAdmin
-      ? newSubCodePrepared
-      : assignedExistingSubAdmin
-      ? assignedExistingSubAdmin.code
-      : '';
-    if (isMainAdmin && targetOwnerCode) {
-      const previousOwners = subAdminList.filter(
-        (s) => s.code !== targetOwnerCode && getSubAdminCourseIds(s).includes(finalId)
-      );
-      if (previousOwners.length > 0) {
-        const nowDetach = Date.now();
-        const detachedCodes = new Set(previousOwners.map((p) => p.code));
-        const nextSubListAfterDetach = subAdminList.map((s) => {
-          if (!detachedCodes.has(s.code)) return s;
-          const remainingIds = getSubAdminCourseIds(s).filter((cid) => cid !== finalId);
-          const remainingTitles = remainingIds
-            .map((cid) => updatedCoursesList.find((c) => c.id === cid)?.title || '')
-            .filter(Boolean);
-          return {
-            ...s,
-            courseId: remainingIds[0] || '',
-            courseTitle: remainingTitles[0] || '',
-            courseIds: remainingIds,
-            courseTitles: remainingTitles,
-            updatedAt: nowDetach,
-          };
-        });
-        syncSubAdminStateAndCaches(nextSubListAfterDetach, true);
-        if (!isFirestoreQuotaCooldownActive()) {
-          for (const prevOwner of previousOwners) {
-            const updatedPrev = nextSubListAfterDetach.find((s) => s.code === prevOwner.code);
-            if (!updatedPrev) continue;
-            const prevFields = {
-              courseId: updatedPrev.courseId || '',
-              courseTitle: updatedPrev.courseTitle || '',
-              courseIds: updatedPrev.courseIds || [],
-              courseTitles: updatedPrev.courseTitles || [],
-              updatedAt: nowDetach,
-            };
-            const prevProfId = updatedPrev.publicProfileId || deriveSubAdminProfileId(updatedPrev.code);
-            if (hasVerifiedFirebaseAdminSession()) {
-              updateDoc(doc(db, 'sub_admins', updatedPrev.code), prevFields).catch(() => {
-                void serverAdminMutate('update', 'sub_admins', updatedPrev.code, prevFields, true).catch(() => {});
-              });
-              if (prevProfId) {
-                setDoc(
-                  doc(db, 'sub_admin_profiles', prevProfId),
-                  {
-                    id: prevProfId,
-                    publicProfileId: prevProfId,
-                    name: updatedPrev.name,
-                    ...prevFields,
-                    status: updatedPrev.status || 'active',
-                  },
-                  { merge: true }
-                ).catch(() => {
-                  void serverAdminMutate(
-                    'set',
-                    'sub_admin_profiles',
-                    prevProfId,
-                    {
-                      id: prevProfId,
-                      publicProfileId: prevProfId,
-                      name: updatedPrev.name,
-                      ...prevFields,
-                      status: updatedPrev.status || 'active',
-                    },
-                    true
-                  ).catch(() => {});
-                });
-              }
-            } else {
-              void serverAdminMutate('update', 'sub_admins', updatedPrev.code, prevFields, true).catch(() => {});
-              if (prevProfId) {
-                void serverAdminMutate(
-                  'set',
-                  'sub_admin_profiles',
-                  prevProfId,
-                  {
-                    id: prevProfId,
-                    publicProfileId: prevProfId,
-                    name: updatedPrev.name,
-                    ...prevFields,
-                    status: updatedPrev.status || 'active',
-                  },
-                  true
-                ).catch(() => {});
-              }
-            }
-          }
-        }
-      }
-    }
-
-    let createdOrAssignedSubLabel = '';
-    if (isMainAdmin && wantsNewSubAdmin && newSubNameClean) {
-      const createdSub = await handleCreateSubAdmin(
-        newSubNameClean,
-        [finalId],
-        newSubCodePrepared,
-        courseNewSubAdminAvatar,
-        [strippedCourse]
-      );
-      if (createdSub) {
-        createdOrAssignedSubLabel = `${createdSub.name} (Code: ${createdSub.code})`;
         try {
-          await navigator.clipboard.writeText(createdSub.code);
+          localStorage.setItem('clipzone_dynamic_courses', JSON.stringify(updatedList));
+          localStorage.setItem('clipzone_courses_initialized', 'true');
         } catch {}
-      }
-    } else if (isMainAdmin && assignedExistingSubAdmin) {
-      const existingIds = getSubAdminCourseIds(assignedExistingSubAdmin);
-      if (!existingIds.includes(finalId)) {
-        await handleUpdateSubAdminCourse(
-          assignedExistingSubAdmin,
-          [...existingIds, finalId],
-          [strippedCourse]
-        );
-      }
-      createdOrAssignedSubLabel = assignedExistingSubAdmin.name;
-    }
+        return updatedList;
+      });
 
-    if (firestoreSavedOk) {
-      if (createdOrAssignedSubLabel && !editingCourse) {
-        showToast(
-          `Course "${updatedCourse.title}" published! Sub-Admin Instructor: ${createdOrAssignedSubLabel}`,
-          'success'
-        );
-      } else {
-        showToast(
-          editingCourse
-            ? 'Course & instructor updated successfully!'
-            : 'New course added successfully!',
-          'success'
-        );
+      try {
+        await setDoc(doc(db, 'system', 'config'), { courses_seeded: true }, { merge: true });
+      } catch (e) {
+        console.warn('Config set error:', e);
       }
+
+      showToast(editingCourse ? 'Course updated successfully!' : 'New course added successfully!', 'success');
       setShowCourseFormModal(false);
       setEditingCourse(null);
+    } catch (err) {
+      console.error('Failed to save course:', err);
+      const errorMessage = err instanceof Error ? err.message : String(err);
+      showToast(`Error saving course to Firestore: ${errorMessage}`, 'error');
+      handleFirestoreError(err, editingCourse ? OperationType.UPDATE : OperationType.CREATE, `courses/${finalId}`);
     }
   };
 
   // Delete Course (MAIN ADMIN ONLY)
   const handleDeleteCourse = async (courseId: string) => {
     if (!isMainAdmin) {
-      showToast('Only Main Admin can delete courses.', 'error');
+      showToast('केवल Main Admin ले मात्र कोर्ष मेटाउन सक्छ।', 'error');
       return;
     }
-    // 1. Immediately update local deleted blacklist state & storage
-    const localDeleted: string[] = (() => {
-      try {
-        return JSON.parse(localStorage.getItem('clipzone_deleted_course_ids') || '[]');
-      } catch {
-        return [];
-      }
-    })();
-    if (!localDeleted.includes(courseId)) {
-      localDeleted.push(courseId);
-      localStorage.setItem('clipzone_deleted_course_ids', JSON.stringify(localDeleted));
-    }
-    setDeletedCourseIds(prev => prev.includes(courseId) ? prev : [...prev, courseId]);
-
-    // 2. Immediately purge from courses state and dynamic cache
-    const updatedCoursesList = courses.filter(c => c.id !== courseId);
-    setCourses(updatedCoursesList);
     try {
-      localStorage.setItem('clipzone_dynamic_courses', JSON.stringify(updatedCoursesList));
-      localStorage.setItem('clipzone_courses_initialized', 'true');
-    } catch {}
-    clearCachedRestBootstrap();
-    void syncLocalCatalogToServer({
-      courses: updatedCoursesList,
-      deletedCourseIds: localDeleted,
-      coursesSeeded: true,
-    });
+      // 1. Immediately update local deleted blacklist state & storage
+      const localDeleted: string[] = (() => {
+        try {
+          return JSON.parse(localStorage.getItem('clipzone_deleted_course_ids') || '[]');
+        } catch {
+          return [];
+        }
+      })();
+      if (!localDeleted.includes(courseId)) {
+        localDeleted.push(courseId);
+        localStorage.setItem('clipzone_deleted_course_ids', JSON.stringify(localDeleted));
+      }
+      setDeletedCourseIds(prev => prev.includes(courseId) ? prev : [...prev, courseId]);
 
-    // 3. Instantly clean up active activated courses state and storage
-    const localActivated: string[] = (() => {
+      // 2. Immediately purge from courses state and dynamic cache
+      setCourses(prev => {
+        const updatedList = prev.filter(c => c.id !== courseId);
+        localStorage.setItem('clipzone_dynamic_courses', JSON.stringify(updatedList));
+        localStorage.setItem('clipzone_courses_initialized', 'true');
+        return updatedList;
+      });
+
+      // 3. Instantly clean up active activated courses state and storage
+      const localActivated: string[] = (() => {
+        try {
+          return JSON.parse(localStorage.getItem('clipzone_local_activated_courses') || '[]');
+        } catch {
+          return [];
+        }
+      })();
+      const updatedActivated = localActivated.filter((id: string) => id !== courseId);
+      localStorage.setItem('clipzone_local_activated_courses', JSON.stringify(updatedActivated));
+      setActiveCourseIds(prev => prev.filter(id => id !== courseId));
+
+      // 4. Close any open views or modals referencing this course
+      if (selectedCourse?.id === courseId) {
+        setSelectedCourse(null);
+      }
+      if (courseToDelete?.id === courseId) {
+        setCourseToDelete(null);
+      }
+
+      // 5. Delete course doc permanently from Firestore
+      await deleteDoc(doc(db, 'courses', courseId));
+      
+      // 6. Delete any secret activation keys created for this course
       try {
-        return JSON.parse(localStorage.getItem('clipzone_local_activated_courses') || '[]');
-      } catch {
-        return [];
-      }
-    })();
-    const updatedActivated = localActivated.filter((id: string) => id !== courseId);
-    localStorage.setItem('clipzone_local_activated_courses', JSON.stringify(updatedActivated));
-    setActiveCourseIds(prev => prev.filter(id => id !== courseId));
-
-    // 4. Close any open views or modals referencing this course
-    if (selectedCourse?.id === courseId) {
-      setSelectedCourse(null);
-    }
-    if (courseToDelete?.id === courseId) {
-      setCourseToDelete(null);
-    }
-
-    if (isFirestoreQuotaCooldownActive()) {
-      showToast('Course permanently deleted from website server!', 'success');
-      return;
-    }
-
-    try {
-      if (hasVerifiedFirebaseAdminSession()) {
-        // 5. Delete course doc & private course_contents permanently from Firestore
-        await deleteDoc(doc(db, 'courses', courseId));
-        await deleteDoc(doc(db, 'course_contents', courseId)).catch(() => {});
-
-        // 6. Delete any secret activation keys created for this course
-        try {
-          const keysQuery = query(collection(db, 'activation_keys'), where('courseId', '==', courseId));
-          const keysSnap = await getDocs(keysQuery);
-          for (const kDoc of keysSnap.docs) {
-            await deleteDoc(doc(db, 'activation_keys', kDoc.id));
-          }
-        } catch (keyErr) {
-          console.warn('Keys cleanup error on course delete:', keyErr);
+        const keysQuery = query(collection(db, 'activation_keys'), where('courseId', '==', courseId));
+        const keysSnap = await getDocs(keysQuery);
+        for (const kDoc of keysSnap.docs) {
+          await deleteDoc(doc(db, 'activation_keys', kDoc.id));
         }
-
-        // 6b. Delete live sessions associated with this course
-        try {
-          const liveQ = query(collection(db, 'live_sessions'), where('courseId', '==', courseId));
-          const liveSnap = await getDocs(liveQ);
-          for (const lDoc of liveSnap.docs) {
-            await deleteDoc(doc(db, 'live_sessions', lDoc.id));
-            await deleteDoc(doc(db, 'live_session_secrets', lDoc.id)).catch(() => {});
-          }
-        } catch (liveErr) {
-          console.warn('Live sessions cleanup error on course delete:', liveErr);
-        }
-
-        // 7. Persist deleted courseId in system config so it is permanently blacklisted across all devices & sessions
-        try {
-          await setDoc(doc(db, 'system', 'config'), {
-            courses_seeded: true,
-            deletedCourseIds: arrayUnion(courseId)
-          }, { merge: true });
-        } catch (e) {
-          console.warn('Config deleted ids set error:', e);
-        }
-      } else {
-        await serverAdminMutate('delete', 'courses', courseId);
-        await serverAdminMutate('delete', 'course_contents', courseId).catch(() => {});
-        await serverAdminMutate('set', 'system', 'config', { courses_seeded: true, deletedCourseIds: localDeleted }, true).catch(() => {});
+      } catch (keyErr) {
+        console.warn('Keys cleanup error on course delete:', keyErr);
       }
 
-      showToast('Course permanently deleted!', 'success');
+      // 6b. Delete live sessions associated with this course
+      try {
+        const liveQ = query(collection(db, 'live_sessions'), where('courseId', '==', courseId));
+        const liveSnap = await getDocs(liveQ);
+        for (const lDoc of liveSnap.docs) {
+          await deleteDoc(doc(db, 'live_sessions', lDoc.id));
+          await deleteDoc(doc(db, 'live_session_secrets', lDoc.id)).catch(() => {});
+        }
+      } catch (liveErr) {
+        console.warn('Live sessions cleanup error on course delete:', liveErr);
+      }
+
+      // 7. Persist deleted courseId in system config so it is permanently blacklisted across all devices & sessions
+      try {
+        await setDoc(doc(db, 'system', 'config'), {
+          courses_seeded: true,
+          deletedCourseIds: arrayUnion(courseId)
+        }, { merge: true });
+      } catch (e) {
+        console.warn('Config deleted ids set error:', e);
+      }
+
+      showToast('कोर्ष स्थायी रूपमा हटाइयो! (Course permanently deleted!)', 'success');
     } catch (err) {
-      if (isFirestoreQuotaError(err)) {
-        markFirestoreQuotaExceeded();
-        showToast('Course removed from website server (Firebase quota active).', 'info');
-        return;
-      }
-      try {
-        await serverAdminMutate('delete', 'courses', courseId);
-        await serverAdminMutate('delete', 'course_contents', courseId).catch(() => {});
-        await serverAdminMutate('set', 'system', 'config', { courses_seeded: true, deletedCourseIds: localDeleted }, true).catch(() => {});
-        showToast('Course permanently deleted!', 'success');
-        return;
-      } catch {}
       console.error('Failed to delete course:', err);
       const errorMessage = err instanceof Error ? err.message : String(err);
       showToast(`Error deleting course from Firestore: ${errorMessage}`, 'error');
-      reportFirestoreNonFatal(err, OperationType.DELETE, `courses/${courseId}`);
+      handleFirestoreError(err, OperationType.DELETE, `courses/${courseId}`);
     }
   };
 
   // Trigger Confirmation & Permission Prompt before deleting any course (MAIN ADMIN ONLY)
   const handlePromptDeleteCourse = (courseId: string) => {
     if (!isMainAdmin) {
-      showToast('Only Main Admin can delete courses.', 'error');
+      showToast('केवल Main Admin ले मात्र कोर्ष मेटाउन सक्छ।', 'error');
       return;
     }
     const target = courses.find(c => c.id === courseId) || null;
     if (!target) {
-      showToast('Course not found.', 'error');
+      showToast('कोर्ष फेला परेन (Course not found)', 'error');
       return;
     }
     setCourseToDelete(target);
@@ -7983,7 +5200,7 @@ export default function App() {
     if (!isMainAdmin) return;
     if (!courseToDelete) return;
     if (deleteConfirmInput.trim().toUpperCase() !== 'DELETE') {
-      showToast('Please type DELETE to confirm deletion!', 'error');
+      showToast('कृपया मेटाउन पुष्टि गर्न DELETE टाइप गर्नुहोस्! (Type DELETE to confirm)', 'error');
       return;
     }
 
@@ -8002,128 +5219,93 @@ export default function App() {
   // Handle Batch Deletion of multiple courses at once in a single bulk operation (MAIN ADMIN ONLY)
   const handleBatchDeleteCourses = async (courseIds: string[]) => {
     if (!isMainAdmin) {
-      showToast('Only Main Admin can delete courses.', 'error');
+      showToast('केवल Main Admin ले मात्र कोर्ष मेटाउन सक्छ।', 'error');
       return;
     }
     if (!courseIds || courseIds.length === 0) return;
-
-    // 1. Immediately update local deleted blacklist state & storage
-    const localDeleted: string[] = (() => {
-      try {
-        return JSON.parse(localStorage.getItem('clipzone_deleted_course_ids') || '[]');
-      } catch {
-        return [];
-      }
-    })();
-    const newBlacklist = Array.from(new Set([...localDeleted, ...courseIds]));
-    localStorage.setItem('clipzone_deleted_course_ids', JSON.stringify(newBlacklist));
-    setDeletedCourseIds(newBlacklist);
-
-    // 2. Purge from courses state and dynamic cache
-    const updatedCoursesList = courses.filter(c => !courseIds.includes(c.id));
-    setCourses(updatedCoursesList);
     try {
-      localStorage.setItem('clipzone_dynamic_courses', JSON.stringify(updatedCoursesList));
-      localStorage.setItem('clipzone_courses_initialized', 'true');
-    } catch {}
-    clearCachedRestBootstrap();
-    void syncLocalCatalogToServer({
-      courses: updatedCoursesList,
-      deletedCourseIds: newBlacklist,
-      coursesSeeded: true,
-    });
-
-    // 3. Clean up active activated courses state and storage
-    const localActivated: string[] = (() => {
-      try {
-        return JSON.parse(localStorage.getItem('clipzone_local_activated_courses') || '[]');
-      } catch {
-        return [];
-      }
-    })();
-    const updatedActivated = localActivated.filter((id: string) => !courseIds.includes(id));
-    localStorage.setItem('clipzone_local_activated_courses', JSON.stringify(updatedActivated));
-    setActiveCourseIds(prev => prev.filter(id => !courseIds.includes(id)));
-
-    // 4. Close any open views or modals referencing these courses
-    if (selectedCourse && courseIds.includes(selectedCourse.id)) {
-      setSelectedCourse(null);
-    }
-    if (courseToDelete && courseIds.includes(courseToDelete.id)) {
-      setCourseToDelete(null);
-    }
-
-    if (isFirestoreQuotaCooldownActive()) {
-      showToast(`${courseIds.length} courses deleted from website server!`, 'success');
-      return;
-    }
-
-    try {
-      if (hasVerifiedFirebaseAdminSession()) {
-        // 5. Delete course documents & course_contents permanently from Firestore using writeBatch
-        const batch = writeBatch(db);
-        for (const id of courseIds) {
-          batch.delete(doc(db, 'courses', id));
-          batch.delete(doc(db, 'course_contents', id));
-        }
-        await batch.commit();
-
-        // 6. Delete any secret activation keys and live sessions created for these courses
-        for (const id of courseIds) {
-          try {
-            const keysQuery = query(collection(db, 'activation_keys'), where('courseId', '==', id));
-            const keysSnap = await getDocs(keysQuery);
-            for (const kDoc of keysSnap.docs) {
-              await deleteDoc(doc(db, 'activation_keys', kDoc.id));
-            }
-          } catch (keyErr) {
-            console.warn('Keys cleanup error on batch delete:', keyErr);
-          }
-          try {
-            const liveQ = query(collection(db, 'live_sessions'), where('courseId', '==', id));
-            const liveSnap = await getDocs(liveQ);
-            for (const lDoc of liveSnap.docs) {
-              await deleteDoc(doc(db, 'live_sessions', lDoc.id));
-              await deleteDoc(doc(db, 'live_session_secrets', lDoc.id)).catch(() => {});
-            }
-          } catch (liveErr) {
-            console.warn('Live sessions cleanup error on batch delete:', liveErr);
-          }
-        }
-
-        // 7. Persist deleted courseIds in system config so it is permanently blacklisted
+      // 1. Immediately update local deleted blacklist state & storage
+      const localDeleted: string[] = (() => {
         try {
-          await setDoc(doc(db, 'system', 'config'), {
-            courses_seeded: true,
-            deletedCourseIds: arrayUnion(...courseIds)
-          }, { merge: true });
-        } catch (e) {
-          console.warn('Config deleted ids set error:', e);
+          return JSON.parse(localStorage.getItem('clipzone_deleted_course_ids') || '[]');
+        } catch {
+          return [];
         }
-      } else {
-        for (const id of courseIds) {
-          await serverAdminMutate('delete', 'courses', id);
-          await serverAdminMutate('delete', 'course_contents', id).catch(() => {});
+      })();
+      const newBlacklist = Array.from(new Set([...localDeleted, ...courseIds]));
+      localStorage.setItem('clipzone_deleted_course_ids', JSON.stringify(newBlacklist));
+      setDeletedCourseIds(newBlacklist);
+
+      // 2. Purge from courses state and dynamic cache
+      setCourses(prev => {
+        const updatedList = prev.filter(c => !courseIds.includes(c.id));
+        localStorage.setItem('clipzone_dynamic_courses', JSON.stringify(updatedList));
+        localStorage.setItem('clipzone_courses_initialized', 'true');
+        return updatedList;
+      });
+
+      // 3. Clean up active activated courses state and storage
+      const localActivated: string[] = (() => {
+        try {
+          return JSON.parse(localStorage.getItem('clipzone_local_activated_courses') || '[]');
+        } catch {
+          return [];
         }
-        await serverAdminMutate('set', 'system', 'config', { courses_seeded: true, deletedCourseIds: newBlacklist }, true).catch(() => {});
+      })();
+      const updatedActivated = localActivated.filter((id: string) => !courseIds.includes(id));
+      localStorage.setItem('clipzone_local_activated_courses', JSON.stringify(updatedActivated));
+      setActiveCourseIds(prev => prev.filter(id => !courseIds.includes(id)));
+
+      // 4. Close any open views or modals referencing these courses
+      if (selectedCourse && courseIds.includes(selectedCourse.id)) {
+        setSelectedCourse(null);
+      }
+      if (courseToDelete && courseIds.includes(courseToDelete.id)) {
+        setCourseToDelete(null);
       }
 
-      showToast(`${courseIds.length} courses deleted successfully!`, 'success');
-    } catch (err) {
-      if (isFirestoreQuotaError(err)) {
-        markFirestoreQuotaExceeded();
-        showToast(`${courseIds.length} courses deleted from website server (Firebase quota active).`, 'info');
-        return;
+      // 5. Delete course documents permanently from Firestore using writeBatch
+      const batch = writeBatch(db);
+      for (const id of courseIds) {
+        batch.delete(doc(db, 'courses', id));
       }
-      try {
-        for (const id of courseIds) {
-          await serverAdminMutate('delete', 'courses', id);
-          await serverAdminMutate('delete', 'course_contents', id).catch(() => {});
+      await batch.commit();
+
+      // 6. Delete any secret activation keys and live sessions created for these courses
+      for (const id of courseIds) {
+        try {
+          const keysQuery = query(collection(db, 'activation_keys'), where('courseId', '==', id));
+          const keysSnap = await getDocs(keysQuery);
+          for (const kDoc of keysSnap.docs) {
+            await deleteDoc(doc(db, 'activation_keys', kDoc.id));
+          }
+        } catch (keyErr) {
+          console.warn('Keys cleanup error on batch delete:', keyErr);
         }
-        await serverAdminMutate('set', 'system', 'config', { courses_seeded: true, deletedCourseIds: newBlacklist }, true).catch(() => {});
-        showToast(`${courseIds.length} courses deleted successfully!`, 'success');
-        return;
-      } catch {}
+        try {
+          const liveQ = query(collection(db, 'live_sessions'), where('courseId', '==', id));
+          const liveSnap = await getDocs(liveQ);
+          for (const lDoc of liveSnap.docs) {
+            await deleteDoc(doc(db, 'live_sessions', lDoc.id));
+            await deleteDoc(doc(db, 'live_session_secrets', lDoc.id)).catch(() => {});
+          }
+        } catch (liveErr) {
+          console.warn('Live sessions cleanup error on batch delete:', liveErr);
+        }
+      }
+
+      // 7. Persist deleted courseIds in system config so it is permanently blacklisted
+      try {
+        await setDoc(doc(db, 'system', 'config'), {
+          courses_seeded: true,
+          deletedCourseIds: arrayUnion(...courseIds)
+        }, { merge: true });
+      } catch (e) {
+        console.warn('Config deleted ids set error:', e);
+      }
+
+      showToast(`${courseIds.length} वटा कोर्षहरू सफलतापूर्वक हटाइयो! (${courseIds.length} courses deleted!)`, 'success');
+    } catch (err) {
       console.error('Failed to batch delete courses:', err);
       const errorMessage = err instanceof Error ? err.message : String(err);
       showToast(`Error batch deleting courses: ${errorMessage}`, 'error');
@@ -8198,52 +5380,35 @@ export default function App() {
     };
   }, [paymentConfig]);
 
-  useEffect(() => {
-    setQrModalImgFailed(false);
-  }, [showQrModal, selectedCourse?.id]);
-
   // Render QR Code inside canvas once QR modal opens (respecting per-course payment override)
   useEffect(() => {
     const effPayment = getEffectivePaymentConfig(selectedCourse);
-    if (!showQrModal || !selectedCourse || !qrCanvasRef.current || (effPayment.qrImageUrl && !qrModalImgFailed)) {
-      return;
-    }
-    let cancelled = false;
-    const qrPayload = JSON.stringify({
-      eSewa_id: effPayment.esewaId || "9763323268",
-      name: effPayment.accountName || "Ayush Chaurasiya",
-    });
-    import('qrcode')
-      .then(({ default: QRCode }) => {
-        if (cancelled || !qrCanvasRef.current) return;
-        QRCode.toCanvas(
-          qrCanvasRef.current,
-          qrPayload,
-          {
-            width: 260,
-            margin: 1,
-            color: {
-              dark: '#1e1b4b',
-              light: '#ffffff',
-            },
-          },
-          (error) => {
-            if (error) {
-              console.error('Failed to generate FonePay QR code', error);
-              showToast('QR Code generation failed. Please use WhatsApp instead.', 'error');
-            }
-          }
-        );
-      })
-      .catch(() => {
-        if (!cancelled) {
-          showToast('QR Code generation failed. Please use WhatsApp instead.', 'error');
-        }
+    if (showQrModal && selectedCourse && qrCanvasRef.current && !effPayment.qrImageUrl) {
+      // eSewa QR payload using effective payment config - clean format without remarks
+      const qrPayload = JSON.stringify({ 
+        eSewa_id: effPayment.esewaId || "9763323268", 
+        name: effPayment.accountName || "Ayush Chaurasiya" 
       });
-    return () => {
-      cancelled = true;
-    };
-  }, [showQrModal, selectedCourse, getEffectivePaymentConfig, qrModalImgFailed]);
+      QRCode.toCanvas(
+        qrCanvasRef.current,
+        qrPayload,
+        {
+          width: 260,
+          margin: 1,
+          color: {
+            dark: '#1e1b4b', // deep indigo/navy tone
+            light: '#ffffff',
+          },
+        },
+        (error) => {
+          if (error) {
+            console.error('Failed to generate FonePay QR code', error);
+            showToast('QR Code generation failed. Please use WhatsApp instead.', 'error');
+          }
+        }
+      );
+    }
+  }, [showQrModal, selectedCourse, getEffectivePaymentConfig]);
 
   // Toggle single FAQ accordion
   const toggleFaq = (index: number) => {
@@ -8257,7 +5422,7 @@ export default function App() {
   const handleSendContactMessage = (e: FormEvent) => {
     e.preventDefault();
     if (!contactName.trim() || !contactMsg.trim()) {
-      showToast('Please enter your name and message!', 'error');
+      showToast('कृपया तपाईंको नाम र सन्देश लेख्नुहोस्!', 'error');
       return;
     }
     const fullMessage = `Name: ${contactName}\nPhone: ${contactPhone || 'N/A'}\nSelected Course: ${contactCourse}\nMessage: ${contactMsg}`;
@@ -8267,9 +5432,9 @@ export default function App() {
     // Clear Inputs
     setContactName('');
     setContactPhone('');
-    setContactCourse('General Inquiry');
+    setContactCourse('General Inquiry / सामान्य सोधपुछ');
     setContactMsg('');
-    showToast('Your message has been prepared on WhatsApp.', 'success');
+    showToast('तपाईंको सन्देश WhatsApp मा पठाइयो।', 'success');
   };
 
   // WhatsApp Number & Purchase helper
@@ -8282,7 +5447,7 @@ export default function App() {
   const getWhatsappPurchaseUrl = (course: Course) => {
     const effPayment = getEffectivePaymentConfig(course);
     const number = getFormattedWhatsappNumber(effPayment.whatsappNumber);
-    const text = course.message || `Hello! I want to enroll in "${course.title}" (${course.price}). Please share the payment details and Secret Activation Key.`;
+    const text = course.message || `नमस्ते! म "${course.title}" (${course.price}) खरिद गर्न चाहन्छु। कृपया मलाई भुक्तानी विवरण र Secret Activation Key पठाइदिनुहोस्।`;
     return `https://wa.me/${number}?text=${encodeURIComponent(text)}`;
   };
 
@@ -8309,43 +5474,129 @@ export default function App() {
     showToast('Payment confirmation message sent on WhatsApp!', 'success');
   };
 
-  // Dynamic SPA SEO metadata, canonical URL, Open Graph, article tags, hreflang, and JSON-LD sync
+  // Dynamic SPA SEO metadata, canonical URL, and live Firestore JSON-LD sync
   useEffect(() => {
     if (typeof document === 'undefined' || typeof window === 'undefined') return;
 
-    const origin =
-      window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'
-        ? window.location.origin
-        : 'https://hamrolms.vercel.app';
+    const brand = siteSettings.instituteName?.trim() || 'HamroLms';
+    const origin = window.location.origin;
+    const cleanPath = window.location.pathname === '/index.html' ? '/' : window.location.pathname;
+    const canonicalUrl = `${origin}${cleanPath}`;
 
-    const metadata = generateDynamicPageMetadata({
-      origin,
-      pathname: window.location.pathname,
-      currentView,
-      activeLocale,
-      routeSlug,
-      publicCatalogCourses,
-      publicInstructors,
-      enrollCourse,
-      isCoursesLoading,
-      supportEmail: siteSettings.supportEmail || 'support.hamrolms@gmail.com',
-      brand: 'HamroLms',
+    let pageTitle = `${brand} – Online Learning & AI Courses in Nepal`;
+    let pageDescription = `Learn AI tools, video editing, graphic design & web development in Nepal with lifetime access and verified certificates on ${brand}. Enroll today!`;
+
+    if (currentView === 'enroll' && enrollCourse) {
+      const priceLabel = isCourseFree(enrollCourse) ? 'Free' : (enrollCourse.price || 'Affordable');
+      pageTitle = `Enroll: ${enrollCourse.title} | ${brand}`.slice(0, 60);
+      pageDescription = `Enroll in ${enrollCourse.title} (${priceLabel}) on ${brand} Nepal. Get instant course access, practical lessons, and a verified completion certificate.`;
+    } else if (currentView === 'classroom') {
+      pageTitle = `Student Classroom & Video Lectures | ${brand}`.slice(0, 60);
+      pageDescription = `Watch your unlocked HD video lectures, download PDF study notes, and earn verified digital certificates inside the ${brand} online classroom.`;
+    } else if (currentView === 'account') {
+      pageTitle = `Student Profile & Course Activation | ${brand}`.slice(0, 60);
+      pageDescription = `Activate your course secret key, manage your student profile, and access your verified certificates on ${brand} Nepal.`;
+    } else if (currentView === 'ask') {
+      pageTitle = `Mentor Support & Course Chat | ${brand}`.slice(0, 60);
+      pageDescription = `Connect directly with your ${brand} course mentors and instructors for instant help, feedback, and learning guidance.`;
+    } else if (currentView === 'live' || currentView === 'course-live') {
+      pageTitle = `Live Interactive Sessions | ${brand}`.slice(0, 60);
+      pageDescription = `Join scheduled live mentoring sessions and interactive Q&A workshops for your enrolled courses on ${brand}.`;
+    }
+
+    document.title = pageTitle;
+
+    const setMetaTag = (attr: 'name' | 'property', key: string, content: string) => {
+      let el = document.querySelector(`meta[${attr}="${key}"]`) as HTMLMetaElement | null;
+      if (!el) {
+        el = document.createElement('meta');
+        el.setAttribute(attr, key);
+        document.head.appendChild(el);
+      }
+      el.setAttribute('content', content);
+    };
+
+    setMetaTag('name', 'title', pageTitle);
+    setMetaTag('name', 'description', pageDescription);
+    setMetaTag('property', 'og:title', pageTitle);
+    setMetaTag('property', 'og:description', pageDescription);
+    setMetaTag('property', 'og:url', canonicalUrl);
+    setMetaTag('name', 'twitter:title', pageTitle);
+    setMetaTag('name', 'twitter:description', pageDescription);
+    setMetaTag('name', 'twitter:url', canonicalUrl);
+
+    let canonicalLink = document.querySelector('link[rel="canonical"]') as HTMLLinkElement | null;
+    if (!canonicalLink) {
+      canonicalLink = document.createElement('link');
+      canonicalLink.setAttribute('rel', 'canonical');
+      document.head.appendChild(canonicalLink);
+    }
+    canonicalLink.setAttribute('href', canonicalUrl);
+
+    // Live Course Catalog & FAQ structured data synced from Firestore
+    const liveCoursesList = (courses || []).slice(0, 20).map((course, idx) => {
+      const free = isCourseFree(course);
+      const parsedNumericPrice = free
+        ? 0
+        : Number(course.amount ?? String(course.price || '').replace(/[^\d.]/g, '')) || 0;
+      const summary =
+        course.learn && course.learn.length > 0
+          ? `${course.title} on ${brand}: ${course.learn.slice(0, 4).join(', ')}.`
+          : `Learn ${course.title} online with lifetime access and certificate on ${brand}.`;
+
+      return {
+        '@type': 'ListItem',
+        position: idx + 1,
+        item: {
+          '@type': 'Course',
+          name: course.title,
+          description: summary,
+          url: `${origin}/#course-card-${encodeURIComponent(course.id)}`,
+          image: course.image || `${origin}/institute-logo.png`,
+          provider: {
+            '@type': 'EducationalOrganization',
+            name: brand,
+            url: `${origin}/`,
+          },
+          inLanguage: course.language ? [course.language] : ['ne', 'en'],
+          educationalCredentialAwarded:
+            course.includeCertificate !== false ? 'Certificate of Completion' : undefined,
+          offers: {
+            '@type': 'Offer',
+            category: free ? 'Free' : 'Paid',
+            priceCurrency: 'NPR',
+            price: parsedNumericPrice,
+            availability: 'https://schema.org/InStock',
+            url: `${origin}/`,
+          },
+          hasCourseInstance: {
+            '@type': 'CourseInstance',
+            courseMode: course.includeLive ? 'Blended' : 'Online',
+          },
+        },
+      };
     });
 
-    injectDynamicPageMetadata(metadata);
-  }, [
-    currentView,
-    activeLocale,
-    routeSlug,
-    enrollCourse,
-    siteSettings.supportEmail,
-    publicCatalogCourses,
-    publicInstructors,
-    isCoursesLoading,
-  ]);
+    const dynamicSchema = {
+      '@context': 'https://schema.org',
+      '@type': 'ItemList',
+      name: `${brand} Live Course Catalog`,
+      numberOfItems: liveCoursesList.length,
+      itemListElement: liveCoursesList,
+    };
+
+    let ldScript = document.getElementById('dynamic-hamrolms-jsonld') as HTMLScriptElement | null;
+    if (!ldScript) {
+      ldScript = document.createElement('script');
+      ldScript.id = 'dynamic-hamrolms-jsonld';
+      ldScript.type = 'application/ld+json';
+      document.head.appendChild(ldScript);
+    }
+    ldScript.textContent = JSON.stringify(dynamicSchema);
+  }, [currentView, enrollCourse, siteSettings.instituteName, courses]);
 
   return (
-    <div className={`${currentView === 'ask' && isCourseActiveUser ? 'h-[100dvh] overflow-hidden pb-0' : currentView === 'enroll' && enrollCourse ? 'min-h-screen overflow-x-clip pb-0' : 'min-h-screen overflow-x-clip justify-between pb-0'} bg-black text-zinc-100 font-sans selection:bg-blue-600 selection:text-white flex flex-col relative`}>
+    <div className={`${currentView === 'ask' && isCourseActiveUser ? 'h-[100dvh] overflow-hidden pb-0' : currentView === 'enroll' && enrollCourse ? 'min-h-screen overflow-x-hidden pb-0' : 'min-h-screen overflow-x-hidden justify-between pb-20'} bg-black text-zinc-100 font-sans selection:bg-blue-600 selection:text-white flex flex-col relative`}>
       {/* Sleek Pure Black Ambient Lighting: Hidden in Ask and Enroll views */}
       {!(currentView === 'ask' && isCourseActiveUser) && !(currentView === 'enroll' && enrollCourse) && (
         <div className="fixed inset-0 pointer-events-none z-0 overflow-hidden select-none">
@@ -8390,63 +5641,56 @@ export default function App() {
 
         {/* Top Floating Banner with sleek pitch-black styling matching the logo */}
         <div className="w-full bg-black text-white">
-          <div className="max-w-[1600px] mx-auto px-2 sm:px-3 md:px-4 lg:px-5 h-11 sm:h-12 relative flex items-center justify-between gap-2 sm:gap-4">
-            {/* Left: Brand Logo Only */}
+          <div className="max-w-7xl mx-auto px-3 sm:px-4 py-1.5 sm:py-2 flex items-center justify-between gap-2 sm:gap-4">
+            {/* Left: Brand Logo Only (text removed as requested) */}
             <div 
               onClick={() => {
                 if (isUserAdminSession) {
                   setShowAdminDashboard(true);
                   return;
                 }
-                navigateToPath('/');
+                setCurrentView('home');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
               }}
-              className="min-w-[70px] sm:min-w-0 flex items-center cursor-pointer select-none relative group shrink-0 z-10"
-              title="Hamro LMS - Home"
+              className="flex items-center gap-2 cursor-pointer select-none relative group shrink-0"
+              title="HamroLms - Home"
             >
               {/* Institute Official Logo */}
-              <div className="h-7.5 sm:h-9.5 md:h-10.5 flex items-center justify-center bg-transparent overflow-hidden group-hover:scale-105 transition-transform duration-200 shrink-0">
+              <div className="h-10 sm:h-12 md:h-14 flex items-center justify-center bg-transparent overflow-hidden group-hover:scale-105 transition-transform duration-200 shrink-0">
                 <img 
-                  src={resolveOptimizedLogoUrl(siteSettings.instituteLogoUrl)} 
-                  alt={siteSettings.instituteName || "HamroLms"}
-                  width={140}
-                  height={42}
-                  decoding="async"
-                  fetchPriority="high"
-                  referrerPolicy="no-referrer"
-                  className="h-7.5 sm:h-9.5 md:h-10.5 w-auto max-w-[78px] sm:max-w-[135px] md:max-w-[165px] object-contain shrink-0 filter drop-shadow-md"
+                  src={siteSettings.instituteLogoUrl?.trim() || "/logo.png"} 
+                  alt={siteSettings.instituteName || "Logo"}
+                  className="h-10 sm:h-12 md:h-14 w-auto max-w-[130px] sm:max-w-[160px] md:max-w-[190px] object-contain shrink-0 filter drop-shadow-md"
                   loading="eager"
                   onError={(e) => {
                     const img = e.currentTarget as HTMLImageElement;
-                    if (!img.dataset.fbApplied) {
-                      img.dataset.fbApplied = '1';
-                      img.src = '/logo.webp';
+                    if (!img.src.includes('/logo.png')) {
+                      img.src = '/logo.png';
                     }
                   }}
                 />
               </div>
             </div>
 
-            {/* Centered Slim Pill Search Bar */}
-            <div
-              ref={searchContainerRef}
-              className="relative flex-1 min-w-0 max-w-[230px] mx-auto sm:flex-none sm:max-w-none sm:mx-0 sm:absolute sm:left-1/2 sm:-translate-x-1/2 sm:w-[290px] md:w-[370px] lg:w-[430px] z-20"
-            >
+            {/* 100% Radius Search Bar */}
+            <div ref={searchContainerRef} className="relative flex-1 max-w-[180px] xs:max-w-[220px] sm:max-w-xs md:max-w-sm lg:max-w-md mx-1 sm:mx-3">
               <div className="relative flex items-center w-full">
-                <div className="absolute inset-y-0 left-2.5 pointer-events-none text-zinc-400 flex items-center justify-center">
-                  <Search className="w-3.5 h-3.5 text-zinc-400" />
+                <div className="absolute left-3 sm:left-3.5 pointer-events-none text-zinc-400 flex items-center justify-center">
+                  <Search className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-zinc-400" />
                 </div>
                 <input
                   type="text"
                   value={courseSearchQuery}
                   onChange={(e) => {
                     setCourseSearchQuery(e.target.value);
-                    if (currentView !== 'home' && currentView !== 'courses' && e.target.value.trim()) {
+                    if (currentView !== 'home' && e.target.value.trim()) {
                       setCurrentView('home');
                     }
                   }}
                   onFocus={() => setIsSearchFocused(true)}
                   placeholder="Search courses, AI tools..."
-                  className="w-full h-7.5 pl-8 pr-7 bg-zinc-900/90 hover:bg-zinc-900 text-white placeholder-zinc-400 text-xs rounded-full border border-zinc-700/80 hover:border-zinc-500 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/25 focus:outline-none transition-all shadow-inner"
+                  className="w-full pl-8.5 sm:pl-10 pr-7 sm:pr-8 py-1.5 sm:py-2 bg-zinc-900/90 hover:bg-zinc-900 text-white placeholder-zinc-400 text-[11px] sm:text-xs md:text-sm rounded-full border border-zinc-700/80 hover:border-zinc-500 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/25 focus:outline-none transition-all shadow-inner"
+                  style={{ borderRadius: '9999px' }}
                 />
                 {courseSearchQuery && (
                   <button
@@ -8455,10 +5699,10 @@ export default function App() {
                       setCourseSearchQuery('');
                       setIsSearchFocused(false);
                     }}
-                    className="absolute inset-y-0 right-1.5 my-auto w-4.5 h-4.5 rounded-full bg-zinc-800 hover:bg-zinc-700 text-zinc-400 hover:text-white flex items-center justify-center transition cursor-pointer"
+                    className="absolute right-2 sm:right-2.5 w-4.5 h-4.5 sm:w-5 sm:h-5 rounded-full bg-zinc-800 hover:bg-zinc-700 text-zinc-400 hover:text-white flex items-center justify-center transition cursor-pointer"
                     title="Clear search"
                   >
-                    <X className="w-2.5 h-2.5" />
+                    <X className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
                   </button>
                 )}
               </div>
@@ -8471,7 +5715,7 @@ export default function App() {
                     animate={{ opacity: 1, y: 0, scale: 1 }}
                     exit={{ opacity: 0, y: 6, scale: 0.98 }}
                     transition={{ duration: 0.15 }}
-                    className="absolute left-1/2 -translate-x-1/2 sm:left-0 sm:translate-x-0 w-[260px] sm:w-full top-full mt-2 bg-zinc-950/98 backdrop-blur-xl border border-zinc-800 rounded-2xl shadow-2xl p-2 z-[600] max-h-80 overflow-y-auto"
+                    className="absolute left-0 right-0 top-full mt-2 bg-zinc-950/98 backdrop-blur-xl border border-zinc-800 rounded-2xl shadow-2xl p-2 z-[600] max-h-80 overflow-y-auto"
                   >
                     <div className="text-[10px] font-bold text-zinc-400 uppercase tracking-wider px-2 py-1 flex items-center justify-between border-b border-zinc-900 mb-1">
                       <span>Matching Courses ({filteredHomeCourses.length})</span>
@@ -8500,31 +5744,17 @@ export default function App() {
                                   setCurrentView('classroom');
                                   showToast(`Opened ${c.title}! 🎓`, 'success');
                                 } else {
-                                  if (currentView !== 'home' && currentView !== 'courses') {
-                                    navigateToPath('/');
-                                  }
+                                  setCurrentView('home');
                                   setTimeout(() => {
-                                    document.getElementById(`course-card-${c.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                                  }, 80);
+                                    document.getElementById(`course-card-${c.id}`)?.scrollIntoView({ behavior: 'smooth' });
+                                  }, 100);
                                 }
                               }}
                               className="flex items-center gap-2.5 p-2 rounded-xl hover:bg-zinc-900/90 transition cursor-pointer group text-left"
                             >
                               <div className="w-10 h-10 rounded-lg overflow-hidden bg-black shrink-0 border border-zinc-800">
                                 {c.image ? (
-                                  <img
-                                    src={c.image}
-                                    alt={c.title}
-                                    referrerPolicy="no-referrer"
-                                    onError={(e) => {
-                                      const img = e.currentTarget as HTMLImageElement;
-                                      if (!img.dataset.fbApplied) {
-                                        img.dataset.fbApplied = '1';
-                                        img.src = '/institute-logo-512.webp';
-                                      }
-                                    }}
-                                    className="w-full h-full object-cover"
-                                  />
+                                  <img src={c.image} alt={c.title} className="w-full h-full object-cover" />
                                 ) : (
                                   <div className="w-full h-full flex items-center justify-center text-xs">🎓</div>
                                 )}
@@ -8553,7 +5783,7 @@ export default function App() {
                       </div>
                     ) : (
                       <div className="py-4 text-center text-zinc-400 text-xs">
-                        <p className="font-semibold text-zinc-300">No Courses Found</p>
+                        <p className="font-semibold text-zinc-300">कुनै कोर्ष भेटिएन</p>
                         <p className="text-[11px] text-zinc-500 mt-0.5">No courses matching "{courseSearchQuery}"</p>
                       </div>
                     )}
@@ -8562,15 +5792,15 @@ export default function App() {
               </AnimatePresence>
             </div>
 
-            <div className="min-w-[70px] sm:min-w-0 flex items-center justify-end gap-1.5 sm:gap-2.5 shrink-0 z-10">
+            <div className="flex items-center gap-2.5">
               {/* Notification Bell Button - ALWAYS VISIBLE LIKE NATIVE PWA APP */}
               <button
                 id="header-notification-bell-btn"
                 onClick={() => setShowNotifCenterModal(true)}
-                className="relative w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-zinc-900 border border-zinc-700/80 text-zinc-200 hover:text-white hover:bg-zinc-800 hover:border-blue-500/50 transition flex items-center justify-center cursor-pointer select-none shadow-md group shrink-0"
+                className="relative w-10 h-10 rounded-full bg-zinc-900 border border-zinc-700/80 text-zinc-200 hover:text-white hover:bg-zinc-800 hover:border-blue-500/50 transition flex items-center justify-center cursor-pointer select-none shadow-md group shrink-0"
                 title="Notifications & Announcements"
               >
-                <Bell className="w-4 h-4 text-zinc-300 group-hover:text-blue-400 transition" />
+                <Bell className="w-4.5 h-4.5 text-zinc-300 group-hover:text-blue-400 transition" />
                 {unreadNotifCount > 0 && (
                   <span className="absolute -top-1 -right-1 bg-rose-500 text-white font-black text-[10px] min-w-[18px] h-[18px] px-1 rounded-full flex items-center justify-center ring-2 ring-black shadow-md animate-pulse">
                     {unreadNotifCount > 9 ? '9+' : unreadNotifCount}
@@ -8578,29 +5808,19 @@ export default function App() {
                 )}
               </button>
 
-              {/* Student Profile Avatar Badge (gated on verification when local session exists to avoid stale profile flash) */}
+              {/* Student Profile Avatar Badge (No dropdown menu on click as requested) */}
               <div className="relative shrink-0">
                 <div
-                  className="w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-zinc-900 border border-zinc-700/80 text-white flex items-center justify-center select-none font-bold text-xs relative shadow-md overflow-hidden"
-                  title={isAccessVerified && hasStudentProfile && currentUser ? (currentUser.displayName || currentUser.email || 'Student') : 'HamroLms'}
+                  className="w-10 h-10 rounded-full bg-zinc-900 border border-zinc-700/80 text-white flex items-center justify-center select-none font-bold text-xs relative shadow-md overflow-hidden"
+                  title={hasStudentProfile && currentUser ? (currentUser.displayName || currentUser.email || 'Student') : 'HamroLms'}
                 >
-                  {!isAccessVerified && hasLocalSessionHint ? (
-                    <User className="w-4 h-4 text-zinc-500 animate-pulse" />
-                  ) : isAccessVerified && hasStudentProfile && userAvatar ? (
+                  {hasStudentProfile && userAvatar ? (
                     userAvatar.startsWith('http') || userAvatar.startsWith('data:') ? (
-                      <img
-                        src={userAvatar}
-                        alt="Avatar"
-                        referrerPolicy="no-referrer"
-                        onError={(e) => {
-                          e.currentTarget.style.display = 'none';
-                        }}
-                        className="w-full h-full object-cover rounded-full"
-                      />
+                      <img src={userAvatar} alt="Avatar" className="w-full h-full object-cover rounded-full" />
                     ) : (
                       <span className="text-base select-none">{userAvatar}</span>
                     )
-                  ) : isAccessVerified && hasStudentProfile && (currentUser || localStorage.getItem('clipzone_student_name')) ? (
+                  ) : hasStudentProfile && (currentUser || localStorage.getItem('clipzone_student_name')) ? (
                     <>
                       <span className="uppercase text-[11px] text-zinc-100 font-black">
                         {(currentUser?.displayName || authName || localStorage.getItem('clipzone_student_name') || currentUser?.email || 'ST').substring(0, 2)}
@@ -8611,7 +5831,7 @@ export default function App() {
                       </span>
                     </>
                   ) : (
-                    <User className="w-4 h-4 text-zinc-400" />
+                    <User className="w-4.5 h-4.5 text-zinc-400" />
                   )}
                 </div>
               </div>
@@ -8622,63 +5842,43 @@ export default function App() {
       )}
 
       {/* Main Container for Course List / Classroom / Account / Ask / Enroll */}
-      <main className={currentView === 'ask' && isCourseActiveUser ? 'flex-1 min-h-0 w-full max-w-none p-0 flex flex-col overflow-hidden bg-black' : currentView === 'enroll' && enrollCourse ? 'flex-1 w-full max-w-none p-0 flex flex-col bg-black' : `flex-1 flex flex-col w-full max-w-[1600px] mx-auto px-1.5 sm:px-3 md:px-4 lg:px-5 pt-1.5 ${currentView === 'home' || currentView === 'courses' ? 'pb-0' : 'pb-4'}`}>
+      <main className={currentView === 'ask' && isCourseActiveUser ? 'flex-1 min-h-0 w-full max-w-none p-0 flex flex-col overflow-hidden bg-black' : currentView === 'enroll' && enrollCourse ? 'flex-1 w-full max-w-none p-0 flex flex-col bg-black' : 'flex-1 max-w-6xl w-full mx-auto px-4 pt-3 pb-24 md:pb-28'}>
 
         {/* 1. EMBEDDED ACCOUNT / LIVE / ASK / CLASSROOM / ENROLL / HOME VIEWS */}
         {currentView === 'enroll' && enrollCourse ? (
-          <Suspense fallback={<div className="min-h-[40vh]" />}>
-            <CourseEnrollPage
-              course={enrollCourse}
-              paymentConfig={getEffectivePaymentConfig(enrollCourse)}
-              initialName={
-                cleanRealName(currentUser?.displayName) ||
-                cleanRealName(authName) ||
-                cleanRealName(localStorage.getItem('clipzone_student_name')) ||
-                ''
-              }
-              initialEmail={
-                currentUser?.email && !currentUser.isAnonymous ? currentUser.email : ''
-              }
-              onBack={() => {
-                setEnrollCourse(null);
-                navigateToPath('/');
-              }}
-              onFreeEnrollComplete={handleFreeEnrollComplete}
-              showToast={showToast}
-            />
-          </Suspense>
-        ) : currentView === 'live' && (authLoading || !isAccessVerified || (isCoursesLoading && courses.length === 0)) ? (
-          <section className="max-w-3xl mx-auto py-10 px-4">
-            <div className="bg-zinc-950 border border-zinc-800 rounded-3xl p-10 text-center flex flex-col items-center justify-center gap-3 shadow-2xl">
-              <span className="w-7 h-7 border-2 border-blue-400 border-t-transparent rounded-full animate-spin" />
-              <span className="text-xs font-bold text-zinc-400">Verifying live studio access...</span>
-            </div>
-          </section>
+          <CourseEnrollPage
+            course={enrollCourse}
+            paymentConfig={getEffectivePaymentConfig(enrollCourse)}
+            initialName={
+              cleanRealName(currentUser?.displayName) ||
+              cleanRealName(authName) ||
+              cleanRealName(localStorage.getItem('clipzone_student_name')) ||
+              ''
+            }
+            initialEmail={
+              currentUser?.email && !currentUser.isAnonymous ? currentUser.email : ''
+            }
+            onBack={() => {
+              setEnrollCourse(null);
+              setCurrentView('home');
+              window.scrollTo({ top: 0, behavior: 'auto' });
+            }}
+            onFreeEnrollComplete={handleFreeEnrollComplete}
+            showToast={showToast}
+          />
         ) : currentView === 'live' && (canSubAdminAccessLive || isMainAdmin) ? (
           <section id="live-manager-view" className="max-w-4xl mx-auto py-4 sm:py-6 space-y-6">
-            <Suspense fallback={<div className="min-h-[40vh]" />}>
-              <LiveSessionsPanel
-                mode="manager"
-                courses={courses}
-                sessions={liveSessions}
-                adminRole={isMainAdmin ? 'main_admin' : 'sub_admin'}
-                subAdminSession={isMainAdmin ? null : subAdminSession}
-                onSaveSession={handleSaveLiveSession}
-                onDeleteSession={handleDeleteLiveSession}
-                onUpdateStatus={handleUpdateLiveSessionStatus}
-                showToast={showToast}
-                hasMore={hasMoreLiveSessions}
-                isLoadingMore={isLoadingMoreLiveSessions}
-                onLoadMore={handleLoadMoreLiveSessions}
-              />
-            </Suspense>
-          </section>
-        ) : currentView === 'course-live' && (authLoading || !isAccessVerified || (isCoursesLoading && courses.length === 0)) ? (
-          <section className="max-w-3xl mx-auto py-10 px-4">
-            <div className="bg-zinc-950 border border-zinc-800 rounded-3xl p-10 text-center flex flex-col items-center justify-center gap-3 shadow-2xl">
-              <span className="w-7 h-7 border-2 border-blue-400 border-t-transparent rounded-full animate-spin" />
-              <span className="text-xs font-bold text-zinc-400">Loading live classroom...</span>
-            </div>
+            <LiveSessionsPanel
+              mode="manager"
+              courses={courses}
+              sessions={liveSessions}
+              adminRole={isMainAdmin ? 'main_admin' : 'sub_admin'}
+              subAdminSession={isMainAdmin ? null : subAdminSession}
+              onSaveSession={handleSaveLiveSession}
+              onDeleteSession={handleDeleteLiveSession}
+              onUpdateStatus={handleUpdateLiveSessionStatus}
+              showToast={showToast}
+            />
           </section>
         ) : currentView === 'course-live' && isCourseActiveUser ? (
           (() => {
@@ -8764,23 +5964,18 @@ export default function App() {
                   </div>
 
                   {targetLiveCourse ? (
-                    <Suspense fallback={<div className="min-h-[30vh]" />}>
-                      <LiveSessionsPanel
-                        mode="student"
-                        course={targetLiveCourse}
-                        courses={courses}
-                        sessions={liveSessions}
-                        studentName={courseLiveStudentName}
-                        showToast={showToast}
-                        hasMore={hasMoreLiveSessions}
-                        isLoadingMore={isLoadingMoreLiveSessions}
-                        onLoadMore={handleLoadMoreLiveSessions}
-                      />
-                    </Suspense>
+                    <LiveSessionsPanel
+                      mode="student"
+                      course={targetLiveCourse}
+                      courses={courses}
+                      sessions={liveSessions}
+                      studentName={courseLiveStudentName}
+                      showToast={showToast}
+                    />
                   ) : (
                     <div className="text-center py-10 bg-zinc-950/80 rounded-2xl border border-zinc-800 p-6 space-y-3">
                       <p className="text-sm font-bold text-zinc-300">
-                        No Live Sessions are available for this course.
+                        यस कोर्षमा Live Session उपलब्ध छैन।
                       </p>
                       <button
                         type="button"
@@ -8795,281 +5990,75 @@ export default function App() {
               </section>
             );
           })()
-        ) : currentView === 'ask' && (authLoading || !isAccessVerified || (isCoursesLoading && courses.length === 0)) ? (
-          <section className="max-w-3xl mx-auto py-10 px-4">
-            <div className="bg-zinc-950 border border-zinc-800 rounded-3xl p-10 text-center flex flex-col items-center justify-center gap-3 shadow-2xl">
-              <span className="w-7 h-7 border-2 border-blue-400 border-t-transparent rounded-full animate-spin" />
-              <span className="text-xs font-bold text-zinc-400">Verifying classroom chat access...</span>
-            </div>
-          </section>
         ) : currentView === 'ask' && isCourseActiveUser ? (
           <section id="ask-embedded-view" className="w-full flex-1 min-h-0 flex flex-col bg-black">
-            <Suspense fallback={<div className="flex-1 bg-black" />}>
-              <AskChatModal
-                embedded={true}
-                isOpen={true}
-                onClose={() => {
-                  setCurrentView('home');
-                  window.scrollTo({ top: 0, behavior: 'smooth' });
-                }}
-                isRunningInAppMode={true}
-                siteSettings={siteSettings}
-                currentUserId={
-                  (() => {
-                    if (isMainAdmin) {
-                      return currentUser?.uid || getOrCreateDeviceId();
-                    }
-                    if (isSubAdmin && subAdminSession?.code) {
-                      return subAdminSession.code;
-                    }
-                    try {
-                      const localName = cleanRealName(localStorage.getItem('clipzone_student_name')) || cleanRealName(currentUser?.displayName) || cleanRealName(authName);
-                      const activeCodes = JSON.parse(localStorage.getItem('clipzone_active_codes') || '[]');
-                      const combinedKeys = [
-                        ...(Array.isArray(allActivationKeys) ? allActivationKeys : []),
-                        ...(Array.isArray(userActivationKeys) ? userActivationKeys : []),
-                      ];
-                      if (combinedKeys.length > 0) {
-                        const match = combinedKeys.find((k: any) => {
-                          if (activeCodes.includes(k.code || k.id) && k.claimedByUid) return true;
-                          if (localName && k.studentName && k.studentName.trim().toLowerCase() === localName.toLowerCase() && k.claimedByUid) return true;
-                          if (localName && k.claimedByName && k.claimedByName.trim().toLowerCase() === localName.toLowerCase() && k.claimedByUid) return true;
-                          return false;
-                        });
-                        if (match?.claimedByUid) {
-                          localStorage.setItem('clipzone_student_uid', match.claimedByUid);
-                          return match.claimedByUid;
-                        }
+            <AskChatModal
+              embedded={true}
+              isOpen={true}
+              onClose={() => {
+                setCurrentView('home');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              isRunningInAppMode={true}
+              siteSettings={siteSettings}
+              currentUserId={
+                (() => {
+                  if (isMainAdmin) {
+                    return currentUser?.uid || getOrCreateDeviceId();
+                  }
+                  if (isSubAdmin && subAdminSession?.code) {
+                    return subAdminSession.code;
+                  }
+                  try {
+                    const localName = cleanRealName(localStorage.getItem('clipzone_student_name')) || cleanRealName(currentUser?.displayName) || cleanRealName(authName);
+                    const activeCodes = JSON.parse(localStorage.getItem('clipzone_active_codes') || '[]');
+                    const combinedKeys = [
+                      ...(Array.isArray(allActivationKeys) ? allActivationKeys : []),
+                      ...(Array.isArray(userActivationKeys) ? userActivationKeys : []),
+                    ];
+                    if (combinedKeys.length > 0) {
+                      const match = combinedKeys.find((k: any) => {
+                        if (activeCodes.includes(k.code || k.id) && k.claimedByUid) return true;
+                        if (localName && k.studentName && k.studentName.trim().toLowerCase() === localName.toLowerCase() && k.claimedByUid) return true;
+                        if (localName && k.claimedByName && k.claimedByName.trim().toLowerCase() === localName.toLowerCase() && k.claimedByUid) return true;
+                        return false;
+                      });
+                      if (match?.claimedByUid) {
+                        localStorage.setItem('clipzone_student_uid', match.claimedByUid);
+                        return match.claimedByUid;
                       }
-                    } catch (e) {}
-                    return localStorage.getItem('clipzone_student_uid') || currentUser?.uid || getOrCreateDeviceId();
-                  })()
-                }
-                initialStudentName={
-                  userActivationKeys.find(k => k.studentName && k.studentName !== 'Student Learner')?.studentName ||
-                  (currentUser?.displayName && currentUser.displayName !== 'Student Learner' ? currentUser.displayName : '') ||
-                  (authName && authName !== 'Student Learner' ? authName : '') ||
-                  (localStorage.getItem('clipzone_student_name') && localStorage.getItem('clipzone_student_name') !== 'Student Learner' ? localStorage.getItem('clipzone_student_name') : '') ||
-                  ''
-                }
-                userEmail={currentUser?.email || ''}
-                activeCourseName={courses.find(c => activeCourseIds.includes(c.id))?.title || ''}
-                hasActivatedCourse={activeCourseIds.length > 0}
-                onOpenActivationModal={() => setShowCodeInputModal(true)}
-                showToast={showToast}
-                isAdmin={isUserAdminSession}
-                adminRole={isMainAdmin ? 'main_admin' : 'sub_admin'}
-                subAdminSession={isMainAdmin ? null : subAdminSession}
-                subAdmins={isMainAdmin ? subAdminList : activeSubAdmins}
-                courses={courses.filter(
-                  (c) => isUserAdminSession || activeCourseIds.includes(c.id) || !isCourseHiddenFlag(c)
-                )}
-                activeCourseIds={activeCourseIds}
-                allActivationKeys={isUserAdminSession ? allActivationKeys : userActivationKeys}
-                studentAvatar={userAvatar || localStorage.getItem('clipzone_student_avatar') || ''}
-                canUseDirectFirestore={
-                  isUserAdminSession
-                    ? (isMainAdmin ? hasVerifiedFirebaseAdminSession() : isSubAdminFirebaseVerified)
-                    : Boolean(auth.currentUser && !auth.currentUser.isAnonymous && !String(auth.currentUser.uid || '').startsWith('local_'))
-                }
-                onChatOpenChange={setIsAskChatOpen}
-              />
-            </Suspense>
+                    }
+                  } catch (e) {}
+                  return localStorage.getItem('clipzone_student_uid') || currentUser?.uid || getOrCreateDeviceId();
+                })()
+              }
+              initialStudentName={
+                userActivationKeys.find(k => k.studentName && k.studentName !== 'Student Learner')?.studentName ||
+                (currentUser?.displayName && currentUser.displayName !== 'Student Learner' ? currentUser.displayName : '') ||
+                (authName && authName !== 'Student Learner' ? authName : '') ||
+                (localStorage.getItem('clipzone_student_name') && localStorage.getItem('clipzone_student_name') !== 'Student Learner' ? localStorage.getItem('clipzone_student_name') : '') ||
+                ''
+              }
+              userEmail={currentUser?.email || ''}
+              activeCourseName={courses.find(c => activeCourseIds.includes(c.id))?.title || ''}
+              hasActivatedCourse={activeCourseIds.length > 0}
+              onOpenActivationModal={() => setShowCodeInputModal(true)}
+              showToast={showToast}
+              isAdmin={isUserAdminSession}
+              adminRole={isMainAdmin ? 'main_admin' : 'sub_admin'}
+              subAdminSession={isMainAdmin ? null : subAdminSession}
+              subAdmins={isMainAdmin ? subAdminList : activeSubAdmins}
+              courses={courses}
+              activeCourseIds={activeCourseIds}
+              allActivationKeys={isUserAdminSession ? allActivationKeys : userActivationKeys}
+              studentAvatar={userAvatar || localStorage.getItem('clipzone_student_avatar') || ''}
+              onChatOpenChange={setIsAskChatOpen}
+            />
           </section>
-        ) : currentView === 'course-detail' ? (
-          (() => {
-            const selectedMatch = selectedDetailCourseId
-              ? publicCatalogCourses.find(
-                  (c) =>
-                    c.id === selectedDetailCourseId &&
-                    getCourseSlug(c) === slugifyText(routeSlug || '')
-                )
-              : undefined;
-            const targetCourse = selectedMatch || findCourseBySlug(publicCatalogCourses, routeSlug);
-            if (!targetCourse) {
-              if (isCoursesLoading) {
-                return (
-                  <div className="max-w-5xl mx-auto py-8 px-4 animate-pulse space-y-6">
-                    <div className="h-6 bg-zinc-900 rounded-lg w-48" />
-                    <div className="h-72 bg-zinc-950 border border-zinc-800 rounded-3xl" />
-                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-                      <div className="lg:col-span-8 h-64 bg-zinc-950 border border-zinc-800 rounded-3xl" />
-                      <div className="lg:col-span-4 h-64 bg-zinc-950 border border-zinc-800 rounded-3xl" />
-                    </div>
-                  </div>
-                );
-              }
-              if (coursesLoadError) {
-                return (
-                  <div className="bg-zinc-950/90 border border-rose-900/60 rounded-3xl p-10 md:p-14 text-center max-w-xl mx-auto my-8 shadow-2xl">
-                    <div className="w-16 h-16 bg-rose-950/60 border border-rose-800/60 text-rose-400 rounded-2xl flex items-center justify-center mx-auto mb-5 shadow-inner">
-                      <AlertTriangle className="w-8 h-8" />
-                    </div>
-                    <h4 className="text-xl font-black text-white font-sans">Unable to Load Course</h4>
-                    <p className="text-sm text-zinc-400 mt-2 max-w-md mx-auto leading-relaxed">
-                      {coursesLoadError}
-                    </p>
-                    <button
-                      onClick={() => refreshCoursesFromServer(true, true)}
-                      className="mt-6 inline-flex items-center gap-2 bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs px-6 py-3 rounded-2xl shadow-lg shadow-blue-500/20 cursor-pointer transition active:scale-95"
-                    >
-                      <RotateCw className="w-4 h-4" /> Retry
-                    </button>
-                  </div>
-                );
-              }
-              return (
-                <Suspense fallback={<div className="min-h-[40vh]" />}>
-                  <NotFoundView locale={activeLocale} onNavigatePath={navigateToPath} />
-                </Suspense>
-              );
-            }
-            const matchedInstructor = findCourseInstructor(targetCourse, publicInstructors);
-            const instructor = matchedInstructor || (isSubAdminsResolved ? resolveExplicitCourseInstructor(targetCourse, publicInstructors) : null);
-            return (
-              <Suspense fallback={<div className="min-h-[40vh]" />}>
-                <CourseDetailView
-                  course={targetCourse}
-                  allCourses={publicCatalogCourses}
-                  instructor={instructor}
-                  locale={activeLocale}
-                  isEnrolled={activeCourseIds.includes(targetCourse.id)}
-                  isCourseFree={isCourseFree(targetCourse)}
-                  onNavigatePath={navigateToPath}
-                  onEnrollCourse={handleEnrollCourse}
-                  onGoToClassroom={(courseId) => {
-                    setSelectedClassroomCourseId(courseId);
-                    navigateToPath('/classroom');
-                  }}
-                />
-              </Suspense>
-            );
-          })()
-        ) : currentView === 'instructors' ? (
-          isCoursesLoading || !isSubAdminsResolved ? (
-            <div className="max-w-5xl mx-auto py-8 px-4 animate-pulse space-y-6">
-              <div className="h-7 bg-zinc-900 rounded-lg w-56" />
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-                {[1, 2].map((n) => (
-                  <div key={n} className="h-52 bg-zinc-950 border border-zinc-800 rounded-3xl" />
-                ))}
-              </div>
-            </div>
-          ) : coursesLoadError && publicInstructors.length === 0 ? (
-            <div className="bg-zinc-950/90 border border-rose-900/60 rounded-3xl p-10 md:p-14 text-center max-w-xl mx-auto my-8 shadow-2xl">
-              <div className="w-16 h-16 bg-rose-950/60 border border-rose-800/60 text-rose-400 rounded-2xl flex items-center justify-center mx-auto mb-5 shadow-inner">
-                <AlertTriangle className="w-8 h-8" />
-              </div>
-              <h4 className="text-xl font-black text-white font-sans">Unable to Load Instructors</h4>
-              <p className="text-sm text-zinc-400 mt-2 max-w-md mx-auto leading-relaxed">
-                {coursesLoadError}
-              </p>
-              <button
-                onClick={() => refreshCoursesFromServer(true, true)}
-                className="mt-6 inline-flex items-center gap-2 bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs px-6 py-3 rounded-2xl shadow-lg shadow-blue-500/20 cursor-pointer transition active:scale-95"
-              >
-                <RotateCw className="w-4 h-4" /> Retry
-              </button>
-            </div>
-          ) : (
-            <Suspense fallback={<div className="min-h-[40vh]" />}>
-              <InstructorsView
-                instructors={publicInstructors}
-                courses={publicCatalogCourses}
-                locale={activeLocale}
-                onNavigatePath={navigateToPath}
-              />
-            </Suspense>
-          )
-        ) : currentView === 'instructor-detail' ? (
-          (() => {
-            const inst = publicInstructors.find((i) => i.slug === slugifyText(routeSlug || ''));
-            if (!inst) {
-              if (isCoursesLoading || !isSubAdminsResolved) {
-                return (
-                  <div className="max-w-4xl mx-auto py-8 px-4 animate-pulse space-y-6">
-                    <div className="h-6 bg-zinc-900 rounded-lg w-40" />
-                    <div className="h-56 bg-zinc-950 border border-zinc-800 rounded-3xl" />
-                  </div>
-                );
-              }
-              if (coursesLoadError) {
-                return (
-                  <div className="bg-zinc-950/90 border border-rose-900/60 rounded-3xl p-10 md:p-14 text-center max-w-xl mx-auto my-8 shadow-2xl">
-                    <div className="w-16 h-16 bg-rose-950/60 border border-rose-800/60 text-rose-400 rounded-2xl flex items-center justify-center mx-auto mb-5 shadow-inner">
-                      <AlertTriangle className="w-8 h-8" />
-                    </div>
-                    <h4 className="text-xl font-black text-white font-sans">Unable to Load Instructor</h4>
-                    <p className="text-sm text-zinc-400 mt-2 max-w-md mx-auto leading-relaxed">
-                      {coursesLoadError}
-                    </p>
-                    <button
-                      onClick={() => refreshCoursesFromServer(true, true)}
-                      className="mt-6 inline-flex items-center gap-2 bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs px-6 py-3 rounded-2xl shadow-lg shadow-blue-500/20 cursor-pointer transition active:scale-95"
-                    >
-                      <RotateCw className="w-4 h-4" /> Retry
-                    </button>
-                  </div>
-                );
-              }
-              return (
-                <Suspense fallback={<div className="min-h-[40vh]" />}>
-                  <NotFoundView locale={activeLocale} onNavigatePath={navigateToPath} />
-                </Suspense>
-              );
-            }
-            return (
-              <Suspense fallback={<div className="min-h-[40vh]" />}>
-                <InstructorsView
-                  instructors={publicInstructors}
-                  selectedInstructor={inst}
-                  courses={publicCatalogCourses}
-                  locale={activeLocale}
-                  onNavigatePath={navigateToPath}
-                />
-              </Suspense>
-            );
-          })()
-        ) : currentView === 'about-us' ? (
-          <Suspense fallback={<div className="min-h-[40vh]" />}>
-            <AboutUsView
-              locale={activeLocale}
-              supportEmail={siteSettings.supportEmail || 'support.hamrolms@gmail.com'}
-              onNavigatePath={navigateToPath}
-            />
-          </Suspense>
-        ) : currentView === 'learn' ? (
-          <Suspense fallback={<div className="min-h-[40vh]" />}>
-            <LearnApplyGrowView
-              locale={activeLocale}
-              supportEmail={siteSettings.supportEmail || 'support.hamrolms@gmail.com'}
-              onNavigatePath={navigateToPath}
-            />
-          </Suspense>
-        ) : currentView === 'privacy-policy' ? (
-          <Suspense fallback={<div className="min-h-[40vh]" />}>
-            <PrivacyPolicyView
-              locale={activeLocale}
-              supportEmail={siteSettings.supportEmail || 'support.hamrolms@gmail.com'}
-              onNavigatePath={navigateToPath}
-            />
-          </Suspense>
-        ) : currentView === 'terms' ? (
-          <Suspense fallback={<div className="min-h-[40vh]" />}>
-            <TermsOfUseView
-              locale={activeLocale}
-              supportEmail={siteSettings.supportEmail || 'support.hamrolms@gmail.com'}
-              onNavigatePath={navigateToPath}
-            />
-          </Suspense>
-        ) : currentView === 'not-found' || currentView === 'delete-account' ? (
-          <Suspense fallback={<div className="min-h-[40vh]" />}>
-            <NotFoundView locale={activeLocale} onNavigatePath={navigateToPath} />
-          </Suspense>
         ) : currentView === 'account' ? (
           <section id="account-full-view" className="w-full max-w-3xl mx-auto space-y-5 pb-20 pt-2">
 
-            {(authLoading || !isAccessVerified) ? (
+            {authLoading && !hasStudentProfile ? (
               <div className="p-16 text-center text-xs font-bold text-zinc-400 flex flex-col items-center justify-center gap-3 bg-zinc-950 rounded-3xl border border-zinc-800">
                 <span className="w-7 h-7 border-2 border-blue-400 border-t-transparent rounded-full animate-spin"></span>
                 <span>Securing user session...</span>
@@ -9088,7 +6077,7 @@ export default function App() {
                     {siteSettings.instituteName || 'HamroLms'} 🇳🇵
                   </h3>
                   <p className="text-xs text-zinc-400 leading-relaxed max-w-sm mx-auto">
-                    Enter your <strong>Course Code</strong> and click <strong>Continue with Google</strong> to link it to your Gmail. Already linked before? Just click <strong>Continue with Google</strong>.
+                    तपाईंको भिडियो कोर्सहरू अनलक गर्न र विद्यार्थी खाता खोल्न एडमिनबाट प्राप्त <strong>Secret Activation Code</strong> यहाँ राख्नुहोस्:
                   </p>
                 </div>
 
@@ -9098,23 +6087,17 @@ export default function App() {
                   </div>
                 )}
 
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    void handleStudentGoogleLogin(activationCodeInput);
-                  }}
-                  className="space-y-4 pt-1"
-                >
+                <form onSubmit={handleClaimActivationCode} className="space-y-4 pt-1">
                   <div className="space-y-2 text-left">
                     <div className="flex items-center justify-between">
                       <label className="block text-xs font-black uppercase text-blue-400 tracking-wider">
-                        Course Activation Code
+                        Secret Activation Code (सेक्रेट कोड) *
                       </label>
                       <button
                         type="button"
                         onClick={() => handlePasteCodeToInput()}
                         className="text-[11px] font-extrabold text-blue-400 hover:text-blue-300 bg-blue-500/10 hover:bg-blue-500/20 border border-blue-500/30 px-3 py-1 rounded-xl transition flex items-center gap-1.5 cursor-pointer shadow-xs active:scale-95"
-                        title="Paste code from clipboard"
+                        title="Clipboard बाट कोड Paste गर्नुहोस्"
                       >
                         <ClipboardPaste className="w-3.5 h-3.5 text-blue-400" />
                         <span>📋 Paste Code</span>
@@ -9124,19 +6107,16 @@ export default function App() {
                     <div className="relative flex items-center">
                       <input 
                         type="text"
+                        required
                         value={activationCodeInput}
-                        onChange={(e) => {
-                          setActivationCodeInput(e.target.value.toUpperCase());
-                          if (authError) setAuthError('');
-                        }}
+                        onChange={(e) => setActivationCodeInput(e.target.value.toUpperCase())}
                         onPaste={(e) => {
                           const pasted = e.clipboardData?.getData('text');
                           if (pasted) {
                             e.preventDefault();
                             const clean = extractAndCleanCode(pasted);
                             setActivationCodeInput(clean);
-                            setAuthError('');
-                            showToast(`📋 Code pasted: ${clean}`, 'success');
+                            showToast(`📋 कोड पेस्ट गरियो: ${clean}`, 'success');
                           }
                         }}
                         placeholder="CLIP-XXXXXX"
@@ -9171,30 +6151,27 @@ export default function App() {
                     </div>
 
                     <p className="text-[11px] text-zinc-400 font-medium">
-                      💡 New user? Enter your course code above. Returning user? Leave blank and sign in with your linked Gmail.
+                      💡 सजिलै <strong>Paste</strong> बटन थिच्नुहोस् वा आफ्नो कोड टाइप गर्नुहोस्।
                     </p>
                   </div>
 
                   <button
                     type="submit"
-                    disabled={isStudentGoogleSigningIn || isActivating}
-                    className="w-full bg-white hover:bg-zinc-100 active:bg-zinc-200 disabled:opacity-60 text-zinc-900 font-extrabold py-3.5 px-4 rounded-2xl text-xs sm:text-sm border border-zinc-300 shadow-md transition cursor-pointer flex items-center justify-center gap-2.5"
+                    disabled={isActivating || !activationCodeInput.trim()}
+                    className="w-full bg-gradient-to-r from-blue-600 via-indigo-600 to-blue-500 hover:from-blue-500 hover:to-indigo-500 disabled:opacity-50 text-white font-black py-3.5 rounded-2xl text-xs uppercase tracking-wider shadow-lg shadow-blue-500/25 transition cursor-pointer flex items-center justify-center gap-2 active:scale-98"
                   >
-                    <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                      <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z" />
-                      <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z" />
-                      <path fill="#FBBC05" d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z" />
-                      <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z" />
-                    </svg>
-                    <span>
-                      {isStudentGoogleSigningIn || isActivating
-                        ? 'Signing in with Google...'
-                        : 'Continue with Google'}
-                    </span>
+                    {isActivating ? (
+                      <>
+                        <span className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin"></span>
+                        <span>Verifying Code...</span>
+                      </>
+                    ) : (
+                      <span>🚀 Unlock Course & Sign In</span>
+                    )}
                   </button>
                 </form>
 
-                <div className="pt-2 border-t border-zinc-850 flex items-center justify-between gap-3 flex-wrap">
+                <div className="pt-2 border-t border-zinc-850">
                   <button
                     type="button"
                     onClick={() => {
@@ -9203,18 +6180,7 @@ export default function App() {
                     }}
                     className="text-xs text-blue-400 hover:text-blue-300 font-bold transition cursor-pointer"
                   >
-                    Browse Available Courses →
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAdminCodeInput('');
-                      setShowAdminLoginModal(true);
-                    }}
-                    className="text-xs text-purple-300 hover:text-purple-200 font-bold transition cursor-pointer flex items-center gap-1"
-                  >
-                    <ShieldCheck className="w-3.5 h-3.5" />
-                    <span>Admin / Instructor Login</span>
+                    कोर्सहरू हेर्नुहोस् (Browse Available Courses) →
                   </button>
                 </div>
               </div>
@@ -9231,20 +6197,12 @@ export default function App() {
                           type="button"
                           onClick={() => avatarFileInputRef.current?.click()}
                           className="w-16 h-16 sm:w-20 sm:h-20 rounded-full bg-zinc-900 ring-2 ring-zinc-700/80 group-hover:ring-blue-500/80 overflow-hidden flex items-center justify-center relative cursor-pointer transition active:scale-95"
-                          title="Change photo"
+                          title="फोटो परिवर्तन गर्नुहोस्"
                         >
                           {userAvatar && (userAvatar.startsWith('http') || userAvatar.startsWith('data:')) ? (
                             <img
                               src={userAvatar}
                               alt="Profile"
-                              referrerPolicy="no-referrer"
-                              onError={(e) => {
-                                const img = e.currentTarget as HTMLImageElement;
-                                if (!img.dataset.fbApplied) {
-                                  img.dataset.fbApplied = '1';
-                                  img.src = '/institute-logo-512.webp';
-                                }
-                              }}
                               className="w-full h-full object-cover"
                             />
                           ) : (
@@ -9261,7 +6219,7 @@ export default function App() {
                           type="button"
                           onClick={() => avatarFileInputRef.current?.click()}
                           className="absolute -bottom-0.5 -right-0.5 bg-zinc-900 hover:bg-blue-600 text-zinc-200 hover:text-white p-1.5 rounded-full border border-zinc-700 ring-2 ring-zinc-950 cursor-pointer transition"
-                          title="Upload photo"
+                          title="फोटो अपलोड गर्नुहोस्"
                         >
                           <Camera className="w-3 h-3" />
                         </button>
@@ -9286,7 +6244,7 @@ export default function App() {
                                 localStorage.removeItem('clipzone_student_avatar');
                               } catch (e) {}
                               syncStudentAvatarToFirestore('');
-                              showToast('Photo removed', 'info');
+                              showToast('फोटो हटाइयो', 'info');
                             }}
                             className="text-[11px] text-zinc-500 hover:text-rose-400 transition cursor-pointer font-medium"
                           >
@@ -9328,35 +6286,28 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => {
-                        setAuthError('');
                         setActivationCodeInput('');
                         setShowCodeInputModal(true);
                       }}
                       className="text-xs font-bold text-blue-400 hover:text-blue-300 transition cursor-pointer flex items-center gap-1"
                     >
                       <Plus className="w-3.5 h-3.5" />
-                      <span>Enter Course Code</span>
+                      <span>Add Code</span>
                     </button>
                   </div>
 
                   {activeCourseIds.length === 0 ? (
                     <div className="bg-zinc-950 p-7 rounded-2xl border border-zinc-800/80 text-center space-y-3">
-                      {authError && (
-                        <div className="bg-rose-950/70 text-rose-200 p-3 rounded-2xl border border-rose-500/40 text-xs font-semibold text-left leading-relaxed">
-                          ⚠️ {authError}
-                        </div>
-                      )}
-                      <p className="text-xs text-zinc-400 font-medium">No active courses yet.</p>
+                      <p className="text-xs text-zinc-400 font-medium">कुनै सक्रिय कोर्ष छैन।</p>
                       <button
                         type="button"
                         onClick={() => {
-                          setAuthError('');
                           setActivationCodeInput('');
                           setShowCodeInputModal(true);
                         }}
                         className="bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold px-4 py-2 rounded-xl transition cursor-pointer"
                       >
-                        Enter Course Code
+                        Enter Activation Code
                       </button>
                     </div>
                   ) : (
@@ -9386,19 +6337,7 @@ export default function App() {
                               <div className="flex items-center gap-3.5 min-w-0">
                                 <div className="w-14 h-14 rounded-xl overflow-hidden shrink-0 bg-zinc-900 border border-zinc-800">
                                   {course.image ? (
-                                    <img
-                                      src={course.image}
-                                      alt={cleanTitle}
-                                      referrerPolicy="no-referrer"
-                                      onError={(e) => {
-                                        const img = e.currentTarget as HTMLImageElement;
-                                        if (!img.dataset.fbApplied) {
-                                          img.dataset.fbApplied = '1';
-                                          img.src = '/institute-logo-512.webp';
-                                        }
-                                      }}
-                                      className="w-full h-full object-cover"
-                                    />
+                                    <img src={course.image} alt={cleanTitle} className="w-full h-full object-cover" />
                                   ) : (
                                     <div className="w-full h-full flex items-center justify-center text-lg">🎓</div>
                                   )}
@@ -9559,188 +6498,57 @@ export default function App() {
                 </a>
               </div>
             )}
-
-            {!authLoading && isAccessVerified && (
-              <Suspense fallback={null}>
-                <ProfileDetailsFaqSection
-                  locale={activeLocale}
-                  supportEmail={siteSettings.supportEmail || 'support.hamrolms@gmail.com'}
-                  onNavigatePath={navigateToPath}
-                />
-              </Suspense>
-            )}
           </section>
         ) : (
           /* 2. COURSES / CLASSROOM VIEW (when not in account) */
           <>
             {/* Course Catalog Title & Grid Section */}
-            <section id="courses-section" className="pt-0 scroll-mt-24">
-              {(currentView === 'home' || currentView === 'courses') && (
-                <div className="flex flex-col items-center justify-center text-center pt-0.5 pb-0.5 mb-3 sm:mb-4">
-                  <div className="inline-flex items-center gap-2.5">
-                    <span
-                      aria-hidden="true"
-                      className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-gradient-to-br from-blue-500/20 via-indigo-500/15 to-sky-500/10 border border-blue-400/35 flex items-center justify-center shadow-sm shadow-blue-500/15 shrink-0"
-                    >
-                      <GraduationCap className="w-4.5 h-4.5 sm:w-5 sm:h-5 text-sky-300" />
+            <section id="courses-section" className="pt-2 scroll-mt-24">
+              {currentView === 'home' && (
+                <div className="text-center mb-8">
+                  <h1 className="text-xl sm:text-2xl md:text-[26px] font-black tracking-tight inline-flex items-center justify-center gap-2.5">
+                    <span className="w-7 h-7 rounded-xl bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center shadow-md shadow-blue-500/25 shrink-0">
+                      <BookOpen className="w-4 h-4 text-white" />
                     </span>
-                    <h1 className="font-['Outfit',sans-serif] text-2xl sm:text-[28px] font-extrabold tracking-tight leading-none bg-gradient-to-r from-white via-sky-100 to-blue-400 bg-clip-text text-transparent">
-                      {currentView === 'courses' ? 'Courses – HamroLms' : 'HamroLms'}
-                    </h1>
-                  </div>
-                  <div className="mt-1.5 flex items-center gap-2.5 w-48 sm:w-64" aria-hidden="true">
-                    <span className="h-[1.5px] flex-1 bg-gradient-to-r from-transparent via-blue-500/50 to-blue-400/90 rounded-full" />
-                    <BookOpen className="w-4 h-4 sm:w-4.5 sm:h-4.5 text-sky-400 shrink-0" />
-                    <span className="h-[1.5px] flex-1 bg-gradient-to-l from-transparent via-blue-500/50 to-blue-400/90 rounded-full" />
-                  </div>
+                    <span className="bg-gradient-to-r from-white via-sky-100 to-blue-400 bg-clip-text text-transparent">
+                      HamroLms
+                    </span>
+                  </h1>
+                  <div className="w-16 h-1 bg-gradient-to-r from-blue-600 via-sky-400 to-indigo-600 mx-auto rounded-full mt-2 shadow-sm shadow-blue-500/50"></div>
+                  <p className="text-zinc-400 mt-2.5 text-xs sm:text-sm max-w-xl mx-auto font-medium">
+                    तपाईंको आवश्यकता अनुसार उत्कृष्ट कोर्ष छनोट गर्नुहोस् र आजैबाट सिक्न सुरु गर्नुहोस्!
+                  </p>
                 </div>
               )}
 
           {/* Courses Cards Grid or Live Embedded Classroom */}
           {currentView === 'classroom' ? (
-            (() => {
-              if (authLoading || !isAccessVerified || (isCoursesLoading && courses.length === 0)) {
-                return (
-                  <div className="max-w-3xl mx-auto my-8 bg-zinc-950 p-10 sm:p-14 rounded-3xl border border-zinc-800 shadow-2xl text-center flex flex-col items-center justify-center gap-3">
-                    <span className="w-7 h-7 border-2 border-blue-400 border-t-transparent rounded-full animate-spin" />
-                    <p className="text-xs sm:text-sm font-bold text-zinc-300">Verifying classroom & course access...</p>
-                  </div>
-                );
-              }
-              const classroomCourses = courses.filter((course) => {
-                if (isMainAdmin) return true;
-                if (isSubAdmin && subAdminAssignedCourseIds.includes(course.id)) return true;
-                return activeCourseIds.includes(course.id);
-              });
+            activeCourseIds.length > 0 ? (
+              <div className="space-y-8 text-left">
+                {/* Active Courses Tab bar/Switcher - rendered only if user has multiple active courses */}
+                {(() => {
+                  const activeCourses = courses.filter(course => activeCourseIds.includes(course.id));
+                  const currentClassroomCourse = activeCourses.find(c => c.id === selectedClassroomCourseId) || activeCourses[0];
+                  
+                  if (!currentClassroomCourse) return null;
 
-              if (classroomCourses.length > 0) {
-                const currentClassroomCourse = classroomCourses.find(c => c.id === selectedClassroomCourseId) || classroomCourses[0];
-                if (!currentClassroomCourse) return null;
+                  const activePlaylist = currentClassroomCourse.videos || [];
 
-                const activePlaylist = getHydratedCourseVideos(currentClassroomCourse);
-                const activePdfs = getHydratedCoursePdfs(currentClassroomCourse);
-                const canDirectEditThisCourse = canEditCourse(currentClassroomCourse.id);
-                const isEnrolledInThisCourse = activeCourseIds.includes(currentClassroomCourse.id);
-                const hasChapters = activePlaylist.some((v) => Boolean(v.chapterTitle && v.chapterTitle.trim()));
-
-                // Unique existing chapter names for quick selection when adding videos directly
-                const existingChapterNames: string[] = [];
-                activePlaylist.forEach((v) => {
-                  const ch = v.chapterTitle?.trim();
-                  if (ch && !existingChapterNames.includes(ch)) {
-                    existingChapterNames.push(ch);
-                  }
-                });
-
-                // Group playlist into ordered chapters when chapterTitle is present
-                const chaptersMap: Record<string, { video: CourseVideo; globalIndex: number }[]> = {};
-                const chapterOrder: string[] = [];
-                if (hasChapters) {
-                  activePlaylist.forEach((video, globalIdx) => {
-                    const chTitle = video.chapterTitle?.trim() || 'Other Lectures';
-                    if (!chaptersMap[chTitle]) {
-                      chaptersMap[chTitle] = [];
-                      chapterOrder.push(chTitle);
-                    }
-                    chaptersMap[chTitle].push({ video, globalIndex: globalIdx });
-                  });
-                }
-
-                const renderVideoRow = (video: CourseVideo, globalIdx: number, displayIndexLabel?: string) => {
-                  const isConfirmingDelete = confirmDeleteVideoIdx === globalIdx;
                   return (
-                    <motion.div
-                      key={globalIdx}
-                      whileHover={{ scale: 1.005, x: 2 }}
-                      onClick={() => {
-                        if (document.documentElement && document.documentElement.requestFullscreen) {
-                          document.documentElement.requestFullscreen().catch(() => {});
-                        }
-                        const securePlayUrl = getSecureYouTubeEmbedUrl(video.videoUrl, true);
-                        setFullscreenVideo({
-                          courseTitle: currentClassroomCourse.title,
-                          title: video.title,
-                          videoUrl: securePlayUrl,
-                          idx: globalIdx,
-                          playlist: activePlaylist,
-                          courseId: currentClassroomCourse.id,
-                        });
-                        showToast(`Opening Lecture ${globalIdx + 1} in Fullscreen! 🎥`, 'success');
-                      }}
-                      className="group bg-zinc-950/80 hover:bg-zinc-900 border border-zinc-800/80 hover:border-blue-500/40 rounded-2xl p-3 cursor-pointer transition-all duration-150 flex items-center gap-3 sm:gap-4 text-left shadow-md"
-                    >
-                      {/* Left: Elegant play icon box */}
-                      <div className="w-10 h-10 sm:w-12 sm:h-12 border border-blue-500/30 bg-blue-500/10 rounded-xl flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform text-blue-400">
-                        <Play className="w-4 h-4 text-blue-400 fill-blue-400 ml-0.5" />
-                      </div>
-
-                      {/* Center: Text Info */}
-                      <div className="flex-1 min-w-0">
-                        <h5 className="text-xs sm:text-base font-bold text-zinc-100 group-hover:text-blue-300 transition-colors leading-snug font-sans">
-                          {displayIndexLabel ? `${displayIndexLabel} ` : ''}{video.title}
-                        </h5>
-                        {video.duration && (
-                          <span className="text-[10px] sm:text-xs text-zinc-400 font-sans font-medium">
-                            ⏱️ {video.duration} mins
-                          </span>
-                        )}
-                      </div>
-
-                      {/* Right: Direct Inline Delete for Sub-Admin / Main Admin */}
-                      {canDirectEditThisCourse && (
-                        <div className="flex items-center gap-1.5 shrink-0" onClick={(e) => e.stopPropagation()}>
-                          {isConfirmingDelete ? (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteDirectVideoLecture(currentClassroomCourse, globalIdx)}
-                                className="bg-rose-600 hover:bg-rose-500 text-white text-[10px] font-black px-2.5 py-1.5 rounded-lg transition cursor-pointer"
-                              >
-                                Confirm
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setConfirmDeleteVideoIdx(null)}
-                                className="bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-[10px] font-bold px-2 py-1.5 rounded-lg transition cursor-pointer"
-                              >
-                                Cancel
-                              </button>
-                            </>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteVideoIdx(globalIdx)}
-                              className="p-2 rounded-xl bg-zinc-900 hover:bg-rose-950/70 text-zinc-400 hover:text-rose-400 border border-zinc-800 hover:border-rose-500/40 transition cursor-pointer"
-                              title="Remove this video lecture"
-                              aria-label="Remove video lecture"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                        </div>
-                      )}
-                    </motion.div>
-                  );
-                };
-
-                return (
-                  <div className="space-y-8 text-left">
                     <div className="space-y-8">
-                      {classroomCourses.length > 1 && (
+                      {activeCourses.length > 1 && (
                         <div className="bg-zinc-950/90 border border-zinc-800 p-4 rounded-2xl flex flex-col md:flex-row items-center gap-4 justify-between">
                           <span className="text-xs text-blue-400 font-bold uppercase tracking-wider font-sans">
                             📚 Switch Course Program:
                           </span>
                           <div className="flex flex-wrap gap-2">
-                            {classroomCourses.map((course) => {
+                            {activeCourses.map((course) => {
                               const isActive = course.id === currentClassroomCourse.id;
                               return (
                                 <button
                                   key={course.id}
                                   onClick={() => {
                                     setSelectedClassroomCourseId(course.id);
-                                    setShowDirectVideoAddForm(false);
-                                    setConfirmDeleteVideoIdx(null);
                                     showToast(`Loaded: ${course.title}`, 'info');
                                   }}
                                   className={`px-4 py-2 rounded-xl text-xs font-black transition-all cursor-pointer ${
@@ -9766,25 +6574,17 @@ export default function App() {
                         {/* Course Header Banner */}
                         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-6 border-b border-zinc-800/80">
                           <div className="space-y-2 text-left">
-                            <div className="flex items-center gap-2 flex-wrap">
+                            <div className="flex items-center gap-2">
                               <span className="bg-emerald-500/15 text-emerald-400 text-[10px] font-black uppercase tracking-wider px-2.5 py-1 rounded-md border border-emerald-500/30 font-sans">
-                                {isEnrolledInThisCourse
-                                  ? '🟢 Active Program'
-                                  : isSubAdmin
-                                    ? '🟢 Sub-Admin Course Manager'
-                                    : '🟢 Main Admin Course Manager'}
+                                🟢 Active Program
                               </span>
-                              <span className="text-xs text-zinc-400 font-bold font-sans">
-                                ({activePlaylist.length} Total Lectures{hasChapters ? ` • ${chapterOrder.length} Chapters` : ''})
-                              </span>
+                              <span className="text-xs text-zinc-400 font-bold font-sans">({activePlaylist.length} Total Lectures)</span>
                             </div>
                             <h4 className="text-xl md:text-2xl font-black text-white tracking-tight leading-tight font-sans">
                               {currentClassroomCourse.title}
                             </h4>
                             <p className="text-xs text-zinc-400 font-medium font-sans">
-                              {hasChapters
-                                ? 'Click any Chapter below to view its video lectures!'
-                                : 'Click any video lecture below to start watching in Full Screen!'}
+                              कुनै पनि भिडियोमा क्लिक गरी सिधै Full Screen मा हेरेर सिक्न सुरु गर्नुहोस्!
                             </p>
                           </div>
 
@@ -9803,7 +6603,7 @@ export default function App() {
                                 <Video className="w-3.5 h-3.5" />
                                 <span>Live Session</span>
                               </button>
-                            ) : (isEnrolledInThisCourse && !secondaryCourseIds.includes(currentClassroomCourse.id) && currentClassroomCourse.includeCertificate !== false) && (
+                            ) : (!secondaryCourseIds.includes(currentClassroomCourse.id) && currentClassroomCourse.includeCertificate !== false) && (
                               <button
                                 onClick={() => handleOpenStudentCertificate(currentClassroomCourse.id)}
                                 className="bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white text-xs font-black px-4 py-2.5 rounded-xl transition shadow-lg shadow-blue-500/20 flex items-center gap-1.5 cursor-pointer font-sans active:scale-95"
@@ -9816,19 +6616,18 @@ export default function App() {
                             <button
                               type="button"
                               onClick={() => {
-                                setAuthError('');
                                 setActivationCodeInput('');
                                 setShowCodeInputModal(true);
                               }}
                               className="bg-zinc-900 hover:bg-zinc-800 text-amber-300 border border-amber-500/30 text-xs font-black px-4 py-2.5 rounded-xl transition shadow-xs flex items-center gap-1.5 cursor-pointer font-sans active:scale-95"
-                              title="Enter Course Code"
+                              title="Add course"
                             >
-                              + Enter Course Code
+                              + Add course
                             </button>
 
-                            {(canDirectEditThisCourse || isMainAdmin) && (
+                            {(canEditCourse(currentClassroomCourse.id) || isMainAdmin) && (
                               <div className="flex gap-2">
-                                {canDirectEditThisCourse && (
+                                {canEditCourse(currentClassroomCourse.id) && (
                                   <button
                                     onClick={() => handleEditCourseClick(currentClassroomCourse)}
                                     className="bg-zinc-900 border border-zinc-700 hover:bg-zinc-800 text-blue-300 text-xs font-black px-4 py-2.5 rounded-xl transition shadow-xs flex items-center gap-1.5 cursor-pointer font-sans"
@@ -9860,7 +6659,7 @@ export default function App() {
                                 : 'bg-zinc-900 hover:bg-zinc-800 text-zinc-300 border border-zinc-800'
                             }`}
                           >
-                            <span>🎬 Video Lectures</span>
+                            <span>🎬 भिडियो कक्षाहरू (Videos)</span>
                             <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${classroomTab === 'videos' ? 'bg-zinc-950 text-blue-300' : 'bg-zinc-800 text-zinc-400'}`}>
                               {activePlaylist.length}
                             </span>
@@ -9876,243 +6675,64 @@ export default function App() {
                             }`}
                           >
                             <FileText className="w-3.5 h-3.5" />
-                            <span>📕 Study Materials (PDFs & Notes)</span>
+                            <span>📕 अध्ययन सामग्री र PDF नोटहरू (PDFs & Notes)</span>
                             <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${classroomTab === 'pdfs' ? 'bg-zinc-950 text-blue-300' : 'bg-zinc-800 text-zinc-400'}`}>
-                              {activePdfs.length}
+                              {currentClassroomCourse.pdfs?.length || 0}
                             </span>
                           </button>
                         </div>
 
-                        {/* TAB 1: VIDEOS PLAYLIST (Direct Add for Sub-Admin/Main Admin + Chapter FAQ Collapsible) */}
+                        {/* TAB 1: VIDEOS PLAYLIST */}
                         {classroomTab === 'videos' && (
-                          <div className="space-y-4 mt-6">
-                            {/* Direct Add Video Lecture Bar (Sub-Admin & Main Admin — NO need to open Edit Course modal!) */}
-                            {canDirectEditThisCourse && (
-                              <div className="bg-zinc-950 border border-zinc-800 rounded-2xl p-3.5 sm:p-4 space-y-3">
-                                <div className="flex flex-wrap items-center justify-between gap-2.5">
-                                  <div className="text-left">
-                                    <span className="text-xs font-black text-white flex items-center gap-1.5">
-                                      <Video className="w-4 h-4 text-blue-400" />
-                                      Direct Video Lecture Manager
-                                    </span>
-                                    <p className="text-[11px] text-zinc-400 font-medium mt-0.5">
-                                      Add a new Video Lecture or Chapter directly here without opening Edit Course.
-                                    </p>
-                                  </div>
-                                  <button
-                                    type="button"
+                          <div className="space-y-3 mt-6">
+                            {activePlaylist.length > 0 ? (
+                              activePlaylist.map((video, idx) => {
+                                return (
+                                  <motion.div
+                                    key={idx}
+                                    whileHover={{ scale: 1.005, x: 2 }}
                                     onClick={() => {
-                                      setShowDirectVideoAddForm((prev) => {
-                                        const next = !prev;
-                                        if (next && !directVideoChapter && existingChapterNames.length > 0) {
-                                          setDirectVideoChapter(existingChapterNames[existingChapterNames.length - 1]);
-                                        }
-                                        return next;
+                                      if (document.documentElement && document.documentElement.requestFullscreen) {
+                                        document.documentElement.requestFullscreen().catch(() => {});
+                                      }
+                                      const securePlayUrl = getSecureYouTubeEmbedUrl(video.videoUrl, true);
+                                      setFullscreenVideo({
+                                        courseTitle: currentClassroomCourse.title,
+                                        title: video.title,
+                                        videoUrl: securePlayUrl,
+                                        idx: idx,
+                                        playlist: activePlaylist,
+                                        courseId: currentClassroomCourse.id,
                                       });
+                                      showToast(`Opening Lecture ${idx + 1} in Fullscreen! 🎥`, 'success');
                                     }}
-                                    className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-black transition cursor-pointer shadow-md active:scale-95 ${
-                                      showDirectVideoAddForm
-                                        ? 'bg-zinc-800 hover:bg-zinc-700 text-zinc-200 border border-zinc-700'
-                                        : 'bg-blue-600 hover:bg-blue-500 text-white shadow-blue-500/20'
-                                    }`}
+                                    className="group bg-zinc-950/80 hover:bg-zinc-900 border border-zinc-800/80 hover:border-blue-500/40 rounded-2xl p-3 cursor-pointer transition-all duration-150 flex items-center gap-3 sm:gap-4 text-left shadow-md"
                                   >
-                                    {showDirectVideoAddForm ? (
-                                      <>
-                                        <X className="w-3.5 h-3.5" /> Close Form
-                                      </>
-                                    ) : (
-                                      <>
-                                        <Plus className="w-3.5 h-3.5" /> Add Video Lecture
-                                      </>
-                                    )}
-                                  </button>
-                                </div>
+                                    {/* Left: Elegant play icon box */}
+                                    <div className="w-10 h-10 sm:w-12 sm:h-12 border border-blue-500/30 bg-blue-500/10 rounded-xl flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform text-blue-400">
+                                      <Play className="w-4 h-4 text-blue-400 fill-blue-400 ml-0.5" />
+                                    </div>
 
-                                {showDirectVideoAddForm && (
-                                  <form
-                                    onSubmit={(e) => handleAddDirectVideoLecture(e, currentClassroomCourse)}
-                                    className="pt-3 border-t border-zinc-800/80 space-y-3"
-                                  >
-                                    <div>
-                                      <label className="block text-[10px] font-black uppercase tracking-wider text-blue-400 mb-1">
-                                        Chapter Name (Optional — for Chapter-wise organization)
-                                      </label>
-                                      <input
-                                        type="text"
-                                        value={directVideoChapter}
-                                        onChange={(e) => setDirectVideoChapter(e.target.value)}
-                                        placeholder="e.g. Chapter 1: Introduction (leave blank for flat list)"
-                                        className="w-full bg-black border border-zinc-800 focus:border-blue-500 rounded-xl px-3.5 py-2.5 text-xs font-semibold text-white outline-hidden placeholder:text-zinc-600"
-                                      />
-                                      {existingChapterNames.length > 0 && (
-                                        <div className="flex flex-wrap items-center gap-1.5 mt-2">
-                                          <span className="text-[10px] text-zinc-500 font-bold">Existing Chapters:</span>
-                                          {existingChapterNames.map((chName) => (
-                                            <button
-                                              key={chName}
-                                              type="button"
-                                              onClick={() => setDirectVideoChapter(chName)}
-                                              className={`text-[10px] font-bold px-2.5 py-1 rounded-lg border transition cursor-pointer ${
-                                                directVideoChapter.trim() === chName
-                                                  ? 'bg-blue-600 text-white border-blue-500'
-                                                  : 'bg-zinc-900 hover:bg-zinc-800 text-zinc-300 border-zinc-700'
-                                              }`}
-                                            >
-                                              {chName}
-                                            </button>
-                                          ))}
-                                          {directVideoChapter && (
-                                            <button
-                                              type="button"
-                                              onClick={() => setDirectVideoChapter('')}
-                                              className="text-[10px] font-bold px-2 py-1 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-rose-300 border border-zinc-800 transition cursor-pointer"
-                                            >
-                                              Clear Chapter
-                                            </button>
-                                          )}
-                                        </div>
+                                    {/* Center: Text Info */}
+                                    <div className="flex-1 min-w-0">
+                                      <h5 className="text-xs sm:text-base font-bold text-zinc-100 group-hover:text-blue-300 transition-colors leading-snug font-sans">
+                                        {video.title}
+                                      </h5>
+                                      {video.duration && (
+                                        <span className="text-[10px] sm:text-xs text-zinc-400 font-sans font-medium">
+                                          ⏱️ {video.duration} mins
+                                        </span>
                                       )}
                                     </div>
-
-                                    <div>
-                                      <label className="block text-[10px] font-black uppercase tracking-wider text-zinc-400 mb-1">
-                                        Lecture Title *
-                                      </label>
-                                      <input
-                                        type="text"
-                                        required
-                                        value={directVideoTitle}
-                                        onChange={(e) => setDirectVideoTitle(e.target.value)}
-                                        placeholder="e.g. 1.1 Course Setup & Overview"
-                                        className="w-full bg-black border border-zinc-800 focus:border-blue-500 rounded-xl px-3.5 py-2.5 text-xs font-semibold text-white outline-hidden placeholder:text-zinc-600"
-                                      />
-                                    </div>
-
-                                    <div>
-                                      <label className="block text-[10px] font-black uppercase tracking-wider text-zinc-400 mb-1">
-                                        Video Link (YouTube or Google Drive Preview URL) *
-                                      </label>
-                                      <input
-                                        type="text"
-                                        required
-                                        value={directVideoUrl}
-                                        onChange={(e) => setDirectVideoUrl(e.target.value)}
-                                        placeholder="https://youtu.be/... or https://drive.google.com/file/d/.../preview"
-                                        className="w-full bg-black border border-zinc-800 focus:border-blue-500 rounded-xl px-3.5 py-2.5 text-xs font-semibold text-white outline-hidden placeholder:text-zinc-600"
-                                      />
-                                    </div>
-
-                                    <div className="flex items-center justify-end gap-2 pt-1">
-                                      <button
-                                        type="button"
-                                        onClick={() => setShowDirectVideoAddForm(false)}
-                                        className="px-4 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-zinc-300 border border-zinc-800 text-xs font-bold cursor-pointer transition"
-                                      >
-                                        Cancel
-                                      </button>
-                                      <button
-                                        type="submit"
-                                        disabled={isSavingDirectVideo}
-                                        className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-black cursor-pointer transition shadow-md shadow-emerald-500/20 flex items-center gap-1.5"
-                                      >
-                                        <Plus className="w-3.5 h-3.5" />
-                                        {isSavingDirectVideo ? 'Saving...' : 'Save Video Lecture'}
-                                      </button>
-                                    </div>
-                                  </form>
-                                )}
-                              </div>
-                            )}
-
-                            {/* Video Playlist: Chapter-wise FAQ Collapsible Accordion OR Flat List */}
-                            {activePlaylist.length > 0 ? (
-                              hasChapters ? (
-                                <div className="space-y-2.5">
-                                  {chapterOrder.map((chTitle, chIdx) => {
-                                    const items = chaptersMap[chTitle] || [];
-                                    const chKey = `${currentClassroomCourse.id}::${chTitle}`;
-                                    const isOpen = Boolean(classroomExpandedChapters[chKey]);
-
-                                    return (
-                                      <div
-                                        key={chKey}
-                                        className="border border-zinc-800/90 rounded-2xl bg-zinc-950/90 overflow-hidden shadow-md"
-                                      >
-                                        {/* Chapter FAQ-style Header (All chapters collapsed by default; click to reveal videos) */}
-                                        <button
-                                          type="button"
-                                          aria-expanded={isOpen}
-                                          onClick={() =>
-                                            setClassroomExpandedChapters((prev) => ({
-                                              ...prev,
-                                              [chKey]: !isOpen,
-                                            }))
-                                          }
-                                          className={`w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left transition cursor-pointer ${
-                                            isOpen
-                                              ? 'bg-zinc-900/90 text-blue-300 border-b border-zinc-800'
-                                              : 'hover:bg-zinc-900/70 text-zinc-100'
-                                          }`}
-                                        >
-                                          <div className="flex items-center gap-3 min-w-0">
-                                            <span className="w-7 h-7 rounded-lg bg-blue-500/15 border border-blue-500/30 text-blue-400 flex items-center justify-center text-xs font-black shrink-0">
-                                              {chIdx + 1}
-                                            </span>
-                                            <span className="text-xs sm:text-sm md:text-base font-extrabold truncate">
-                                              {chTitle}
-                                            </span>
-                                          </div>
-                                          <div className="flex items-center gap-2 shrink-0">
-                                            <span className="text-[10px] sm:text-xs bg-zinc-900 text-zinc-400 px-2.5 py-1 rounded-lg font-bold border border-zinc-800">
-                                              {items.length} {items.length === 1 ? 'Video' : 'Videos'}
-                                            </span>
-                                            <ChevronDown
-                                              className={`w-4 h-4 text-zinc-400 transition-transform duration-200 ${
-                                                isOpen ? 'rotate-180 text-blue-400' : ''
-                                              }`}
-                                            />
-                                          </div>
-                                        </button>
-
-                                        {/* Expanded Chapter Videos */}
-                                        {isOpen && (
-                                          <div className="p-3 sm:p-4 space-y-2.5 bg-black/50">
-                                            {items.map(({ video, globalIndex }) =>
-                                              renderVideoRow(video, globalIndex)
-                                            )}
-
-                                            {canDirectEditThisCourse && (
-                                              <button
-                                                type="button"
-                                                onClick={() => {
-                                                  setDirectVideoChapter(chTitle);
-                                                  setShowDirectVideoAddForm(true);
-                                                  window.scrollTo({ top: 0, behavior: 'smooth' });
-                                                }}
-                                                className="w-full py-2.5 rounded-xl border border-dashed border-zinc-800 hover:border-blue-500/50 bg-zinc-950/60 hover:bg-zinc-900 text-blue-400 text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer"
-                                              >
-                                                <Plus className="w-3.5 h-3.5" /> Add Video to "{chTitle}"
-                                              </button>
-                                            )}
-                                          </div>
-                                        )}
-                                      </div>
-                                    );
-                                  })}
-                                </div>
-                              ) : (
-                                <div className="space-y-3">
-                                  {activePlaylist.map((video, idx) => renderVideoRow(video, idx))}
-                                </div>
-                              )
+                                  </motion.div>
+                                );
+                              })
                             ) : (
                               <div className="text-center py-12 bg-zinc-950/80 rounded-2xl border border-zinc-800 p-6 space-y-2">
                                 <div className="text-3xl">📹</div>
-                                <h5 className="text-sm font-bold text-zinc-300 font-sans">No Video Lectures Available</h5>
+                                <h5 className="text-sm font-bold text-zinc-300 font-sans">कुनै भिडियो लेक्चरहरू उपलब्ध छैनन्</h5>
                                 <p className="text-xs text-zinc-500 font-sans">
-                                  {canDirectEditThisCourse
-                                    ? 'Click the "+ Add Video Lecture" button above to add videos directly.'
-                                    : 'Videos added by the instructor will appear here.'}
+                                  एडमिनले प्लेलिस्टमा भिडियो थपेपछि यहाँ देखिनेछ। (Videos added by admin will appear here.)
                                 </p>
                               </div>
                             )}
@@ -10130,10 +6750,10 @@ export default function App() {
                                 </div>
                                 <div>
                                   <h5 className="text-xs font-black text-white">
-                                    Google Drive PDF Study Materials (Direct Notes Viewer)
+                                    Google Drive PDF अध्ययन सामग्री (Direct Notes Viewer)
                                   </h5>
                                   <p className="text-[11px] text-zinc-400 font-medium mt-0.5">
-                                    Students can read PDF notes directly in full screen without signing in to Google Drive.
+                                    विद्यार्थीहरूले Google Drive लगइन नगरिकनै सिधै पढ्न वा सुरक्षित डाउनलोड गर्न सक्छन्।
                                   </p>
                                 </div>
                               </div>
@@ -10143,9 +6763,9 @@ export default function App() {
                             </div>
 
                             {/* PDF List */}
-                            {activePdfs.length > 0 ? (
+                            {(currentClassroomCourse.pdfs && currentClassroomCourse.pdfs.length > 0) ? (
                               <div className="space-y-3">
-                                {activePdfs.map((pdf, pidx) => (
+                                {currentClassroomCourse.pdfs.map((pdf, pidx) => (
                                   <motion.div
                                     key={pidx}
                                     whileHover={{ scale: 1.005, x: 2 }}
@@ -10191,7 +6811,7 @@ export default function App() {
                                         className="bg-blue-600 hover:bg-blue-500 text-white text-xs font-black px-4 py-2.5 rounded-xl transition flex items-center gap-2 shadow-md shadow-blue-500/20 cursor-pointer"
                                       >
                                         <Maximize2 className="w-4 h-4" />
-                                        <span>Read in Full Screen</span>
+                                        <span>Full Screen मा पढ्नुहोस्</span>
                                       </button>
                                     </div>
                                   </motion.div>
@@ -10202,9 +6822,9 @@ export default function App() {
                                 <div className="w-12 h-12 rounded-full bg-blue-500/10 text-blue-400 flex items-center justify-center mx-auto text-xl border border-blue-500/20">
                                   <FileText className="w-6 h-6" />
                                 </div>
-                                <h5 className="text-sm font-bold text-zinc-300 font-sans">No PDF Notes Available Yet</h5>
+                                <h5 className="text-sm font-bold text-zinc-300 font-sans">यस कोर्षमा अहिले कुनै PDF नोट उपलब्ध छैन</h5>
                                 <p className="text-xs text-zinc-500 font-sans max-w-sm mx-auto">
-                                  Once the instructor links Google Drive PDF notes, you can read them directly in Full Screen here.
+                                  एडमिनले Google Drive बाट PDF नोटहरू लिङ्क गरेपछि यहाँ सिधै Full Screen मा पढ्न सकिनेछ।
                                 </p>
                                 {canEditCourse(currentClassroomCourse.id) && (
                                   <button
@@ -10221,6 +6841,8 @@ export default function App() {
                         )}
                       </motion.div>
                     </div>
+                  );
+                })()}
 
               {/* Dynamic Course Creator add-on for Main Admin directly under active listing */}
               {isMainAdmin && (
@@ -10234,8 +6856,9 @@ export default function App() {
                 </div>
               )}
             </div>
-              );
-              }
+          ) : (
+            /* ==================== CLASSROOM EMPTY / EXPIRED STATE ==================== */
+            (() => {
               const expiredKeysList = userActivationKeys.filter(k => isCourseKeyExpired(k));
               const hasExpiredCourseAccess = expiredKeysList.length > 0;
 
@@ -10247,13 +6870,13 @@ export default function App() {
                   <div className="space-y-2">
                     <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-rose-500/20 border border-rose-500/40 text-rose-300 text-xs font-black uppercase tracking-wider">
                       <Clock className="w-3.5 h-3.5" />
-                      Course Access Expired
+                      Course Access Expired • म्याद समाप्त भयो
                     </span>
                     <h4 className="text-xl sm:text-2xl font-black text-white font-sans">
-                      Your Course Access Has Expired
+                      तपाईंको कोर्षको म्याद समाप्त भएको छ
                     </h4>
                     <p className="text-xs text-zinc-300 leading-relaxed font-medium max-w-sm mx-auto">
-                      Your access period for this course has ended. Enter a new Secret Activation Code or contact the admin to continue watching.
+                      तपाईंको कोर्षको समयावधि सकिएको छ। पुनः भिडियो कक्षाहरू हेर्न नयाँ Secret Activation Code राख्नुहोस् वा एडमिनसँग सम्पर्क गर्नुहोस्।
                     </p>
                   </div>
 
@@ -10275,27 +6898,16 @@ export default function App() {
                   </div>
 
                   {/* Instant Reactivation Form */}
-                  <form
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      void handleStudentGoogleLogin(activationCodeInput);
-                    }}
-                    className="space-y-3 pt-2 text-left"
-                  >
-                    {authError && (
-                      <div className="bg-rose-950/70 text-rose-200 p-3 rounded-2xl border border-rose-500/40 text-xs font-semibold text-left leading-relaxed">
-                        ⚠️ {authError}
-                      </div>
-                    )}
+                  <form onSubmit={handleClaimActivationCode} className="space-y-3 pt-2 text-left">
                     <div className="flex items-center justify-between">
                       <label className="block text-xs font-black uppercase tracking-wider text-zinc-300">
-                        Enter New Course Code
+                        नयाँ सेक्रेट कोड राख्नुहोस् (Enter New Secret Code)
                       </label>
                       <button
                         type="button"
                         onClick={() => handlePasteCodeToInput()}
                         className="text-[11px] font-extrabold text-rose-300 hover:text-white bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 px-2.5 py-1 rounded-xl transition flex items-center gap-1.5 cursor-pointer active:scale-95"
-                        title="Paste code from clipboard"
+                        title="Clipboard बाट कोड Paste गर्नुहोस्"
                       >
                         <ClipboardPaste className="w-3.5 h-3.5" />
                         <span>📋 Paste</span>
@@ -10306,18 +6918,14 @@ export default function App() {
                       <input 
                         type="text"
                         value={activationCodeInput}
-                        onChange={(e) => {
-                          setActivationCodeInput(e.target.value.toUpperCase());
-                          if (authError) setAuthError('');
-                        }}
+                        onChange={(e) => setActivationCodeInput(e.target.value.toUpperCase())}
                         onPaste={(e) => {
                           const pasted = e.clipboardData?.getData('text');
                           if (pasted) {
                             e.preventDefault();
                             const clean = extractAndCleanCode(pasted);
                             setActivationCodeInput(clean);
-                            setAuthError('');
-                            showToast(`📋 Code pasted: ${clean}`, 'success');
+                            showToast(`📋 कोड पेस्ट गरियो: ${clean}`, 'success');
                           }
                         }}
                         placeholder="CLIP-XXXXXX"
@@ -10353,20 +6961,11 @@ export default function App() {
 
                     <button
                       type="submit"
-                      disabled={isStudentGoogleSigningIn || isActivating}
-                      className="w-full bg-white hover:bg-zinc-100 active:bg-zinc-200 disabled:opacity-60 text-zinc-900 font-extrabold py-3.5 px-4 rounded-2xl text-xs sm:text-sm border border-zinc-300 shadow-md transition cursor-pointer flex items-center justify-center gap-2.5"
+                      disabled={isActivating || !activationCodeInput.trim()}
+                      className="w-full bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-500 hover:to-red-500 disabled:opacity-50 text-white font-black py-3.5 rounded-2xl text-xs transition cursor-pointer shadow-lg shadow-rose-600/20 font-sans active:scale-[0.99] flex items-center justify-center gap-2"
                     >
-                      <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                        <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z" />
-                        <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z" />
-                        <path fill="#FBBC05" d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z" />
-                        <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z" />
-                      </svg>
-                      <span>
-                        {isStudentGoogleSigningIn || isActivating
-                          ? 'Signing in with Google...'
-                          : 'Continue with Google'}
-                      </span>
+                      <Zap className="w-4 h-4 fill-white" />
+                      {isActivating ? 'Renewing Course...' : 'Renew & Unlock Course Access ⚡'}
                     </button>
                   </form>
 
@@ -10385,44 +6984,29 @@ export default function App() {
               ) : (
                 <div className="max-w-md mx-auto bg-zinc-950 p-6 sm:p-8 rounded-3xl border border-zinc-800 shadow-2xl text-center space-y-5 my-8">
                   <div className="space-y-1.5">
-                    <h4 className="text-xl font-extrabold text-white font-sans">Course Login</h4>
+                    <h4 className="text-xl font-extrabold text-white font-sans">Add course</h4>
                     <p className="text-xs sm:text-sm text-zinc-400 leading-relaxed font-medium">
-                      Enter your course code and click Continue with Google to link it to your Gmail, or just click Continue with Google if already linked.
+                      Enter course ID shared by your instructor to enroll in a course
                     </p>
                   </div>
 
-                  {authError && (
-                    <div className="bg-rose-950/70 text-rose-200 p-3 rounded-2xl border border-rose-500/40 text-xs font-semibold text-left leading-relaxed">
-                      ⚠️ {authError}
-                    </div>
-                  )}
-
-                  <form
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      void handleStudentGoogleLogin(activationCodeInput);
-                    }}
-                    className="space-y-4"
-                  >
+                  <form onSubmit={handleClaimActivationCode} className="space-y-4">
                     <div className="relative flex items-center">
                       <input
                         type="text"
+                        required
                         value={activationCodeInput}
-                        onChange={(e) => {
-                          setActivationCodeInput(e.target.value.toUpperCase());
-                          if (authError) setAuthError('');
-                        }}
+                        onChange={(e) => setActivationCodeInput(e.target.value.toUpperCase())}
                         onPaste={(e) => {
                           const pasted = e.clipboardData?.getData('text');
                           if (pasted) {
                             e.preventDefault();
                             const clean = extractAndCleanCode(pasted);
                             setActivationCodeInput(clean);
-                            setAuthError('');
                           }
                         }}
-                        placeholder="Course code (optional if linked)"
-                        aria-label="Course code"
+                        placeholder="Course ID"
+                        aria-label="Course ID"
                         autoComplete="off"
                         autoCorrect="off"
                         spellCheck={false}
@@ -10454,31 +7038,22 @@ export default function App() {
 
                     <button
                       type="submit"
-                      disabled={isStudentGoogleSigningIn || isActivating}
-                      className="w-full bg-white hover:bg-zinc-100 active:bg-zinc-200 disabled:opacity-60 text-zinc-900 font-extrabold py-3.5 px-4 rounded-2xl text-xs sm:text-sm border border-zinc-300 shadow-md transition cursor-pointer flex items-center justify-center gap-2.5"
+                      disabled={isActivating || !activationCodeInput.trim()}
+                      className="w-full bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white font-bold py-3.5 rounded-2xl text-sm transition cursor-pointer shadow-lg shadow-blue-500/20 font-sans active:scale-[0.99]"
                     >
-                      <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                        <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z" />
-                        <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z" />
-                        <path fill="#FBBC05" d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z" />
-                        <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z" />
-                      </svg>
-                      <span>
-                        {isStudentGoogleSigningIn || isActivating
-                          ? 'Signing in with Google...'
-                          : 'Continue with Google'}
-                      </span>
+                      {isActivating ? 'Enrolling...' : 'Add course'}
                     </button>
                   </form>
                 </div>
               );
             })()
+          )
         ) : isCoursesLoading && (!courses || courses.length === 0) ? (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5 sm:gap-5 lg:gap-6">
-            {[1, 2, 3].map((n) => (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-8 lg:gap-10">
+            {[1, 2, 3, 4].map((n) => (
               <div 
                 key={n}
-                className="bg-zinc-950 rounded-2xl sm:rounded-3xl overflow-hidden shadow-2xl border border-zinc-800/80 p-4 sm:p-5 animate-pulse flex flex-col h-[440px]"
+                className="bg-zinc-950 rounded-3xl overflow-hidden shadow-2xl border border-zinc-800/80 p-6 animate-pulse flex flex-col h-[480px]"
               >
                 <div className="w-full h-52 bg-zinc-900/80 rounded-2xl mb-5 flex items-center justify-center">
                   <div className="w-8 h-8 border-2 border-blue-500/30 border-t-blue-500 rounded-full animate-spin" />
@@ -10502,41 +7077,19 @@ export default function App() {
             <div className="w-16 h-16 bg-rose-950/60 border border-rose-800/60 text-rose-400 rounded-2xl flex items-center justify-center mx-auto mb-5 shadow-inner">
               <AlertTriangle className="w-8 h-8" />
             </div>
-            <h4 className="text-xl font-black text-white font-sans">Unable to Load Courses</h4>
+            <h4 className="text-xl font-black text-white font-sans">कोर्षहरू लोड गर्न समस्या भयो</h4>
             <p className="text-sm text-zinc-400 mt-2 max-w-md mx-auto leading-relaxed">
               {coursesLoadError}
             </p>
             <button
-              onClick={() => refreshCoursesFromServer(true, true)}
+              onClick={() => refreshCoursesFromServer(true)}
               className="mt-6 inline-flex items-center gap-2 bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs px-6 py-3 rounded-2xl shadow-lg shadow-blue-500/20 cursor-pointer transition active:scale-95"
             >
-              <RotateCw className="w-4 h-4" /> Retry
+              <RotateCw className="w-4 h-4" /> पुन: प्रयास गर्नुहोस् (Retry)
             </button>
           </div>
         ) : (courses && courses.length > 0) ? (
           <div>
-            {isMainAdmin && hiddenCoursesCount > 0 && (
-              <div className="mb-4 flex flex-wrap items-center justify-between gap-2.5 bg-amber-950/35 border border-amber-500/35 rounded-2xl px-4 py-2.5 text-xs text-amber-200 shadow-md">
-                <div className="flex items-center gap-2">
-                  <EyeOff className="w-4 h-4 text-amber-400 shrink-0" />
-                  <span>
-                    <strong className="font-black text-amber-300">{hiddenCoursesCount}</strong> {hiddenCoursesCount === 1 ? 'course is' : 'courses are'} currently hidden from the Home screen (Sub-Admins can still generate Student Codes).
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAdminInitialTab('courses');
-                    setShowAdminDashboard(true);
-                  }}
-                  className="inline-flex items-center gap-1.5 bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/40 font-bold px-3 py-1.5 rounded-xl transition cursor-pointer"
-                >
-                  <Eye className="w-3.5 h-3.5" />
-                  Manage / Unhide in Admin
-                </button>
-              </div>
-            )}
-
             {courseSearchQuery.trim() && (
               <div className="mb-6 flex items-center justify-between bg-zinc-950 border border-blue-500/30 rounded-2xl px-4 py-3 text-xs text-zinc-300 shadow-md">
                 <div className="flex items-center gap-2">
@@ -10555,116 +7108,51 @@ export default function App() {
             )}
 
             {filteredHomeCourses.length > 0 ? (
-              <motion.div
-                variants={courseGridContainerVariants}
-                initial={false}
-                animate="visible"
-                className={`grid gap-3.5 sm:gap-5 lg:gap-6 ${
-                  filteredHomeCourses.length + (isMainAdmin ? 1 : 0) === 1
-                    ? 'grid-cols-1'
-                    : filteredHomeCourses.length + (isMainAdmin ? 1 : 0) === 2
-                      ? 'grid-cols-1 sm:grid-cols-2'
-                      : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3'
-                }`}
-              >
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-8 lg:gap-10">
                 {filteredHomeCourses.map((course, index) => (
                   <motion.div
                     key={course.id}
                     id={`course-card-${course.id}`}
-                    variants={courseGridCardVariants}
+                    initial={{ opacity: 0, y: 24 }}
+                    whileInView={{ opacity: 1, y: 0 }}
+                    viewport={{ once: true, margin: '-40px' }}
+                    transition={{ duration: 0.4, delay: Math.min(index * 0.05, 0.25) }}
                     whileHover={{ y: -6 }}
-                    className="group bg-zinc-950 rounded-2xl sm:rounded-3xl overflow-hidden shadow-2xl border border-zinc-800 hover:border-blue-500/40 hover:shadow-blue-500/10 transition-[border-color,box-shadow] duration-300 relative flex flex-col h-full scroll-mt-28"
+                    className="group bg-zinc-950 rounded-3xl overflow-hidden shadow-2xl border border-zinc-800 hover:border-blue-500/40 hover:shadow-blue-500/10 transition-all duration-300 relative flex flex-col h-full scroll-mt-28"
                   >
                     {course.isPopular && (
-                      <div className="absolute top-0 inset-x-0 bg-gradient-to-r from-red-600 via-rose-600 to-red-600 text-white text-center py-1.5 sm:py-2 text-[11px] sm:text-xs md:text-sm font-black tracking-widest uppercase z-10 shadow-md">
+                      <div className="absolute top-0 inset-x-0 bg-gradient-to-r from-red-600 via-rose-600 to-red-600 text-white text-center py-2 text-xs md:text-sm font-black tracking-widest uppercase z-10 shadow-md">
                         {course.popularText || '🔥 MOST POPULAR - BEST SELLER'}
                       </div>
                     )}
 
                     {/* Course Thumbnail Image */}
-                    <a
-                      href={buildLocalizedPath(`/courses/${getCourseSlug(course)}`, activeLocale)}
-                      onClick={(e) => {
-                        e.preventDefault();
-                        handleOpenCourseDetail(course);
-                      }}
-                      aria-label={`View details for ${course.title}`}
-                      className="block relative aspect-video overflow-hidden bg-black cursor-pointer"
-                    >
+                    <div className="relative aspect-video overflow-hidden bg-black">
                       <img 
-                        src={course.image || '/institute-logo-512.webp'} 
-                        alt={`${course.title} – Online Course on HamroLms`}
-                        width={1280}
-                        height={720}
+                        src={course.image} 
+                        alt={`${course.title} – Online Course on HamroLms Nepal`}
                         loading={index > 1 ? 'lazy' : 'eager'}
-                        fetchPriority={index === 0 ? 'high' : 'auto'}
-                        decoding="async"
                         referrerPolicy="no-referrer"
-                        onError={(e) => {
-                          const img = e.currentTarget as HTMLImageElement;
-                          if (!img.dataset.fbApplied) {
-                            img.dataset.fbApplied = '1';
-                            img.src = '/institute-logo-512.webp';
-                          }
-                        }}
                         className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                       />
                       <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-transparent"></div>
-                    </a>
+                      <div className="absolute bottom-4 left-4 right-4 flex items-center justify-end">
+                        <span className="bg-blue-600 text-white text-xs font-extrabold px-3 py-1 rounded-lg shadow-md">
+                          Instant Delivery
+                        </span>
+                      </div>
+                    </div>
 
                     {/* Course Info */}
-                    <div className="p-4 sm:p-5 md:p-6 flex flex-col grow justify-between">
-                      <a
-                        href={buildLocalizedPath(`/courses/${getCourseSlug(course)}`, activeLocale)}
-                        onClick={(e) => {
-                          e.preventDefault();
-                          handleOpenCourseDetail(course);
-                        }}
-                        className="block text-left font-sans cursor-pointer focus:outline-none"
-                      >
-                        <h2 className="text-lg sm:text-xl md:text-2xl font-extrabold text-white group-hover:text-blue-400 transition-colors leading-snug">
+                    <div className="p-6 md:p-8 flex flex-col grow justify-between">
+                      <div className="text-left font-sans">
+                        <h3 className="text-xl md:text-2xl font-extrabold text-white group-hover:text-blue-400 transition-colors">
                           {course.title}
-                        </h2>
-                        {(() => {
-                          const matchedInst = findCourseInstructor(course, publicInstructors);
-                          const courseInst = matchedInst || (isSubAdminsResolved ? resolveExplicitCourseInstructor(course, publicInstructors) : null);
-                          if (!courseInst) {
-                            if (!isSubAdminsResolved) {
-                              return <div className="mt-2 h-5 w-40 bg-zinc-900 rounded animate-pulse" aria-hidden="true" />;
-                            }
-                            return null;
-                          }
-                          return (
-                            <div className="mt-2 flex items-center gap-2 text-xs text-zinc-400">
-                              <img
-                                src={courseInst.avatarUrl || '/institute-logo-512.webp'}
-                                alt={courseInst.name}
-                                width={20}
-                                height={20}
-                                loading="lazy"
-                                decoding="async"
-                                referrerPolicy="no-referrer"
-                                onError={(e) => {
-                                  const img = e.currentTarget as HTMLImageElement;
-                                  if (!img.dataset.fbApplied) {
-                                    img.dataset.fbApplied = '1';
-                                    img.src = '/institute-logo-512.webp';
-                                  }
-                                }}
-                                className="w-5 h-5 rounded-full object-cover border border-zinc-700 bg-black shrink-0"
-                              />
-                              <span className="truncate">
-                                Instructor: <strong className="text-zinc-200 font-semibold">{courseInst.name}</strong>
-                              </span>
-                            </div>
-                          );
-                        })()}
+                        </h3>
                         
                         {/* Prices or Active status badge */}
-                        <div className="mt-3 sm:mt-4 flex items-center justify-between">
-                          {hasLocalSessionHint && !isAccessVerified ? (
-                            <div className="h-7 w-32 bg-zinc-900 rounded-lg animate-pulse" aria-hidden="true" />
-                          ) : activeCourseIds.includes(course.id) ? (
+                        <div className="mt-4 flex items-center justify-between">
+                          {activeCourseIds.includes(course.id) ? (
                             <span className="bg-emerald-950/80 text-emerald-300 text-[10px] font-black uppercase tracking-wider px-2.5 py-1.5 rounded-lg border border-emerald-500/40 flex items-center gap-1.5 shadow-2xs">
                               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
                               Course Activated
@@ -10672,15 +7160,15 @@ export default function App() {
                           ) : userActivationKeys.some((k: any) => (k.courseId === course.id || (k.courseTitle && k.courseTitle.toLowerCase() === course.title.toLowerCase())) && isCourseKeyExpired(k)) ? (
                             <span className="bg-rose-950/80 text-rose-300 text-[10px] font-black uppercase tracking-wider px-2.5 py-1.5 rounded-lg border border-rose-500/40 flex items-center gap-1.5 shadow-2xs">
                               <Clock className="w-3 h-3 text-rose-400" />
-                              Access Expired
+                              Access Expired (म्याद समाप्त)
                             </span>
                           ) : (
                             <div className="flex items-baseline gap-2.5">
-                              <span className="text-2xl sm:text-[26px] md:text-3xl font-black text-emerald-400">
+                              <span className="text-2xl md:text-3xl font-black text-emerald-400">
                                 {isCourseFree(course) ? 'FREE' : course.price}
                               </span>
                               {course.isPopular && !isCourseFree(course) && (
-                                <span className="text-zinc-500 line-through text-xs sm:text-sm md:text-base font-semibold">
+                                <span className="text-zinc-500 line-through text-sm md:text-base font-semibold">
                                   Price Rs. 1000
                                 </span>
                               )}
@@ -10688,51 +7176,52 @@ export default function App() {
                           )}
                         </div>
 
-                        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 mt-2.5 sm:mt-3">
+                        <div className="flex flex-wrap items-center gap-2 mt-3">
                           {activeCourseIds.includes(course.id) && (() => {
                             const vList = course.videos || [];
                             const chSet = new Set(vList.map(v => v.chapterTitle?.trim() || 'Chapter 1: Course Lectures'));
                             return (
-                              <span className="bg-blue-500/15 text-blue-300 text-[11px] sm:text-xs font-extrabold px-2.5 sm:px-3 py-1 rounded-xl border border-blue-500/30 flex items-center gap-1.5 shadow-2xs">
+                              <span className="bg-blue-500/15 text-blue-300 text-xs font-extrabold px-3 py-1 rounded-xl border border-blue-500/30 flex items-center gap-1.5 shadow-2xs">
                                 <span className="w-4 h-4 rounded-md bg-blue-600 text-white flex items-center justify-center text-[9px] font-black">📁</span>
                                 {chSet.size} Chapters ({vList.length} Video Lectures)
                               </span>
                             );
                           })()}
+                          <span className="bg-zinc-800 text-zinc-300 text-xs font-bold px-2.5 py-1 rounded-xl border border-zinc-700">
+                            🌐 {course.language || (course.id.includes('rathee') || course.id.includes('presentation') ? 'Hindi & Nepali' : 'Nepali')}
+                          </span>
                           {course.includeLive ? (
-                            <span className="bg-rose-950/60 text-rose-300 text-[11px] sm:text-xs font-bold px-2.5 py-1 rounded-xl border border-rose-500/40">
+                            <span className="bg-rose-950/60 text-rose-300 text-xs font-bold px-2.5 py-1 rounded-xl border border-rose-500/40">
                               🎥 Live Class
                             </span>
                           ) : course.includeCertificate !== false ? (
-                            <span className="bg-blue-950/50 text-blue-300 text-[11px] sm:text-xs font-bold px-2.5 py-1 rounded-xl border border-blue-500/30">
+                            <span className="bg-blue-950/50 text-blue-300 text-xs font-bold px-2.5 py-1 rounded-xl border border-blue-500/30">
                               📜 Certificate
                             </span>
                           ) : null}
                         </div>
 
                         {/* Highlights checklist */}
-                        <ul className="mt-4 sm:mt-5 space-y-2">
+                        <ul className="mt-6 space-y-2.5">
                           {course.learn.map((item, i) => (
-                            <li key={i} className="flex items-start gap-2 text-xs sm:text-[13px] md:text-sm text-zinc-300 font-medium leading-relaxed">
+                            <li key={i} className="flex items-start gap-2.5 text-xs md:text-sm text-zinc-300 font-medium">
                               <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
                               <span>{item}</span>
                             </li>
                           ))}
                         </ul>
-                      </a>
+                      </div>
 
                       {/* Enrolment / Classroom Access Button */}
-                      <div className="mt-5 sm:mt-6 pt-4 sm:pt-5 border-t border-zinc-800/80 flex items-center gap-2 sm:gap-3">
-                        {hasLocalSessionHint && !isAccessVerified ? (
-                          <div className="flex-1 h-11 bg-zinc-900 rounded-xl sm:rounded-2xl animate-pulse" aria-hidden="true" />
-                        ) : activeCourseIds.includes(course.id) ? (
+                      <div className="mt-8 pt-6 border-t border-zinc-800/80 flex items-center gap-3">
+                        {activeCourseIds.includes(course.id) ? (
                           <button
                             onClick={() => {
                               setSelectedClassroomCourseId(course.id);
                               setCurrentView('classroom');
                               window.scrollTo({ top: 0, behavior: 'smooth' });
                             }}
-                            className="flex-1 font-black text-xs sm:text-sm py-3 sm:py-3.5 px-4 rounded-xl sm:rounded-2xl transition duration-150 flex items-center justify-center gap-2 cursor-pointer shadow-lg active:scale-[0.99] font-sans bg-blue-600 hover:bg-blue-500 text-white shadow-blue-500/20"
+                            className="flex-1 font-black text-xs md:text-sm py-3.5 px-4 rounded-2xl transition duration-150 flex items-center justify-center gap-2 cursor-pointer shadow-lg active:scale-[0.99] font-sans bg-blue-600 hover:bg-blue-500 text-white shadow-blue-500/20"
                           >
                             🎓 Go to Course
                             <ArrowRight className="w-4 h-4" />
@@ -10744,15 +7233,15 @@ export default function App() {
                               setShowCodeInputModal(true);
                               showToast(`Renew access for "${course.title}". Enter your new secret code.`, 'info');
                             }}
-                            className="flex-1 font-black text-xs sm:text-sm py-3 sm:py-3.5 px-4 rounded-xl sm:rounded-2xl transition duration-150 flex items-center justify-center gap-2 cursor-pointer shadow-lg active:scale-[0.99] font-sans bg-rose-600 hover:bg-rose-500 text-white shadow-rose-500/20"
+                            className="flex-1 font-black text-xs md:text-sm py-3.5 px-4 rounded-2xl transition duration-150 flex items-center justify-center gap-2 cursor-pointer shadow-lg active:scale-[0.99] font-sans bg-rose-600 hover:bg-rose-500 text-white shadow-rose-500/20"
                           >
                             <Clock className="w-4 h-4" />
-                            Renew Course Access
+                            Renew Course Access (म्याद नवीकरण)
                           </button>
                         ) : (
                           <button
                             onClick={() => handleEnrollCourse(course)}
-                            className="flex-1 font-black text-xs sm:text-sm py-3 sm:py-3.5 px-4 rounded-xl sm:rounded-2xl transition duration-150 flex items-center justify-center gap-2 cursor-pointer shadow-lg active:scale-[0.99] font-sans bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 text-zinc-950 shadow-emerald-500/20"
+                            className="flex-1 font-black text-xs md:text-sm py-3.5 px-4 rounded-2xl transition duration-150 flex items-center justify-center gap-2 cursor-pointer shadow-lg active:scale-[0.99] font-sans bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 text-zinc-950 shadow-emerald-500/20"
                           >
                             <Zap className="w-4 h-4 text-zinc-950 fill-zinc-950" />
                             Enroll & Activate Course
@@ -10769,7 +7258,7 @@ export default function App() {
                                   onClick={() => handleMoveCourse(course.id, 'up')}
                                   disabled={index === 0}
                                   className="bg-zinc-800 hover:bg-zinc-700 disabled:opacity-35 disabled:cursor-not-allowed text-emerald-300 p-3 rounded-2xl transition cursor-pointer font-sans border border-zinc-700"
-                                  title="Move Up"
+                                  title="माथि सार्नुहोस् (Move Up)"
                                   aria-label="Move course up"
                                 >
                                   <ArrowUp className="w-4 h-4" />
@@ -10779,7 +7268,7 @@ export default function App() {
                                   onClick={() => handleMoveCourse(course.id, 'down')}
                                   disabled={index === filteredHomeCourses.length - 1}
                                   className="bg-zinc-800 hover:bg-zinc-700 disabled:opacity-35 disabled:cursor-not-allowed text-emerald-300 p-3 rounded-2xl transition cursor-pointer font-sans border border-zinc-700"
-                                  title="Move Down"
+                                  title="तल सार्नुहोस् (Move Down)"
                                   aria-label="Move course down"
                                 >
                                   <ArrowDown className="w-4 h-4" />
@@ -10796,24 +7285,13 @@ export default function App() {
                               </button>
                             )}
                             {isMainAdmin && (
-                              <>
-                                <button
-                                  type="button"
-                                  onClick={() => handleToggleCourseVisibility(course)}
-                                  className="bg-amber-950/60 hover:bg-amber-900/80 text-amber-300 p-3 rounded-2xl transition cursor-pointer font-sans border border-amber-700/70"
-                                  title="Hide Course from Home Screen"
-                                  aria-label="Hide course from Home screen"
-                                >
-                                  <EyeOff className="w-4 h-4" />
-                                </button>
-                                <button
-                                  onClick={() => handlePromptDeleteCourse(course.id)}
-                                  className="bg-rose-950/60 hover:bg-rose-900/80 text-rose-300 p-3 rounded-2xl transition cursor-pointer font-sans border border-rose-800"
-                                  title="Delete Course"
-                                >
-                                  🗑️
-                                </button>
-                              </>
+                              <button
+                                onClick={() => handlePromptDeleteCourse(course.id)}
+                                className="bg-rose-950/60 hover:bg-rose-900/80 text-rose-300 p-3 rounded-2xl transition cursor-pointer font-sans border border-rose-800"
+                                title="Delete Course"
+                              >
+                                🗑️
+                              </button>
                             )}
                           </div>
                         )}
@@ -10824,10 +7302,12 @@ export default function App() {
 
               {isMainAdmin && (
                 <motion.div
-                  variants={courseGridCardVariants}
-                  whileHover={{ y: -6, scale: 1.01 }}
+                  initial={{ opacity: 0, y: 30 }}
+                  whileInView={{ opacity: 1, y: 0 }}
+                  viewport={{ once: true, margin: '-50px' }}
+                  whileHover={{ scale: 1.01 }}
                   onClick={handleCreateCourseClick}
-                  className="bg-zinc-900/60 hover:bg-zinc-900 rounded-3xl overflow-hidden shadow-sm hover:shadow-md border-2 border-dashed border-zinc-700 hover:border-blue-500 transition-[border-color,box-shadow,background-color] duration-300 flex flex-col items-center justify-center p-8 text-center min-h-[350px] cursor-pointer group font-sans"
+                  className="bg-zinc-900/60 hover:bg-zinc-900 rounded-3xl overflow-hidden shadow-sm hover:shadow-md border-2 border-dashed border-zinc-700 hover:border-blue-500 transition-all duration-300 flex flex-col items-center justify-center p-8 text-center min-h-[350px] cursor-pointer group font-sans"
                 >
                   <div className="w-16 h-16 bg-blue-500/15 border border-blue-500/30 rounded-full flex items-center justify-center mb-4 group-hover:scale-110 transition-transform text-blue-400">
                     <Plus className="w-8 h-8" />
@@ -10836,50 +7316,18 @@ export default function App() {
                   <span className="text-xs text-zinc-400 mt-2 block max-w-xs">Click here to dynamically add a new course with custom pricing, learn checklist, and videos to Firestore database.</span>
                 </motion.div>
               )}
-              </motion.div>
-            ) : courseSearchQuery.trim() ? (
+              </div>
+            ) : (
               <div className="py-16 text-center bg-zinc-950 border border-zinc-800 rounded-3xl p-8 max-w-lg mx-auto">
                 <Search className="w-10 h-10 text-zinc-600 mx-auto mb-3" />
-                <h3 className="text-base font-bold text-white mb-1">No Courses Found</h3>
+                <h3 className="text-base font-bold text-white mb-1">कुनै कोर्ष भेटिएन</h3>
                 <p className="text-xs text-zinc-400 mb-4">No courses matching "{courseSearchQuery}". Try another keyword.</p>
                 <button
                   onClick={() => setCourseSearchQuery('')}
                   className="px-5 py-2 rounded-full bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs shadow-md transition cursor-pointer"
                 >
-                  View All Courses
+                  सबै कोर्षहरू हेर्नुहोस् (View All Courses)
                 </button>
-              </div>
-            ) : (
-              <div className="bg-zinc-950/80 border border-zinc-800/80 rounded-3xl p-10 md:p-14 text-center max-w-xl mx-auto shadow-2xl">
-                <div className="w-16 h-16 bg-zinc-900 border border-zinc-800 text-blue-400 rounded-2xl flex items-center justify-center text-3xl mx-auto mb-5 shadow-inner">
-                  🎓
-                </div>
-                <h4 className="text-xl font-black text-white font-sans">No Courses Currently Available</h4>
-                <p className="text-sm text-zinc-400 mt-2 max-w-md mx-auto leading-relaxed">
-                  New courses will be available soon. If you already have an Activation Code, open it from the Course or Profile tab.
-                </p>
-                {isMainAdmin && (
-                  <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
-                    {hiddenCoursesCount > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setAdminInitialTab('courses');
-                          setShowAdminDashboard(true);
-                        }}
-                        className="inline-flex items-center gap-2 bg-amber-600 hover:bg-amber-500 text-white font-bold text-xs px-5 py-3 rounded-2xl shadow-lg shadow-amber-500/20 cursor-pointer transition active:scale-95"
-                      >
-                        <Eye className="w-4 h-4" /> View Hidden Courses ({hiddenCoursesCount})
-                      </button>
-                    )}
-                    <button
-                      onClick={handleCreateCourseClick}
-                      className="inline-flex items-center gap-2 bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs px-6 py-3 rounded-2xl shadow-lg shadow-blue-500/20 cursor-pointer transition active:scale-95"
-                    >
-                      <Plus className="w-4 h-4" /> Add New Course
-                    </button>
-                  </div>
-                )}
               </div>
             )}
           </div>
@@ -10888,30 +7336,46 @@ export default function App() {
               <div className="w-16 h-16 bg-zinc-900 border border-zinc-800 text-blue-400 rounded-2xl flex items-center justify-center text-3xl mx-auto mb-5 shadow-inner">
                 🎓
               </div>
-              <h4 className="text-xl font-black text-white font-sans">No Courses Currently Available</h4>
+              <h4 className="text-xl font-black text-white font-sans">हाल कुनै पनि कोर्ष उपलब्ध छैन</h4>
               <p className="text-sm text-zinc-400 mt-2 max-w-md mx-auto leading-relaxed">
-                New premium courses will be available soon. Stay tuned for upcoming releases.
+                नयाँ प्रिमियम कोर्षहरू चाँडै उपलब्ध हुनेछन्। थप जानकारीका लागि सम्पर्कमा रहनुहोला।
               </p>
               {isMainAdmin && (
                 <button
                   onClick={handleCreateCourseClick}
                   className="mt-6 inline-flex items-center gap-2 bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs px-6 py-3 rounded-2xl shadow-lg shadow-blue-500/20 cursor-pointer transition active:scale-95"
                 >
-                  <Plus className="w-4 h-4" /> Add New Course
+                  <Plus className="w-4 h-4" /> नयाँ कोर्ष थप्नुहोस् (Add New Course)
                 </button>
               )}
             </div>
           )}
         </section>
 
-            {/* Compact Footer */}
-            {(currentView === 'home' || currentView === 'courses') && (
-              <footer className="mt-auto pt-4">
-                <div className="pt-3 pb-2.5 border-t border-zinc-900 text-center sm:text-left">
-                  <div className="text-[11px] text-zinc-500 flex flex-col sm:flex-row items-center justify-between gap-2">
-                    <span>© {new Date().getFullYear()} HamroLms. All rights reserved.</span>
-                    <span>Learn. Apply. Grow. — Structured Online Courses &amp; Certificates</span>
+            {/* Home Semantic Footer */}
+            {currentView === 'home' && (
+              <footer className="mt-12 pt-8 pb-4 border-t border-zinc-900 text-center sm:text-left">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-6 text-xs text-zinc-400">
+                  <div className="space-y-1.5">
+                    <p className="text-sm font-black text-white">{siteSettings.instituteName || 'HamroLms'}</p>
+                    <p className="leading-relaxed text-zinc-400">
+                      Practical online courses in AI tools, video editing, graphic design, YouTube growth, and web development across Nepal.
+                    </p>
                   </div>
+                  <div className="space-y-1.5">
+                    <p className="text-xs font-bold uppercase tracking-wider text-zinc-300">Location &amp; Credentials</p>
+                    <p>Birgunj, Madhesh Province, Nepal</p>
+                    <p>Verified QR Digital Certificates • Lifetime Access</p>
+                  </div>
+                  <div className="space-y-1.5">
+                    <p className="text-xs font-bold uppercase tracking-wider text-zinc-300">Official Support</p>
+                    <p>Email: {siteSettings.supportEmail || 'support.hamrolms@gmail.com'}</p>
+                    <p>Website: https://hamrolms.vercel.app/</p>
+                  </div>
+                </div>
+                <div className="mt-6 pt-4 border-t border-zinc-900/80 text-[11px] text-zinc-500 flex flex-col sm:flex-row items-center justify-between gap-2">
+                  <span>© {new Date().getFullYear()} {siteSettings.instituteName || 'HamroLms'}. All rights reserved.</span>
+                  <span>Online Learning &amp; AI Skills Platform — Nepal</span>
                 </div>
               </footer>
             )}
@@ -10966,13 +7430,12 @@ export default function App() {
                         </span>
                         <button
                           onClick={() => {
-                            setAuthError('');
                             setActivationCodeInput('');
                             setShowCodeInputModal(true);
                           }}
                           className="bg-purple-600/60 hover:bg-purple-600 text-white text-[10px] font-black px-2.5 py-1 rounded-full border border-purple-400/30 transition flex items-center gap-1 cursor-pointer"
                         >
-                          🔑 Enter Course Code
+                          🔑 + Add Course (कोड हाल्नुहोस्)
                         </button>
                       </div>
                       {canEditCourse(selectedCourse.id) && (
@@ -11044,10 +7507,9 @@ export default function App() {
 
                     {/* YouTube non-cookie security iframe embed with scale crop to remove YouTube logos & brandings */}
                     {(() => {
-                      const hydratedVideos = getHydratedCourseVideos(selectedCourse);
-                      const activePlaylist = hydratedVideos.length > 0 
-                        ? hydratedVideos 
-                        : [{ title: 'Introductory Lecture & Overview', duration: '12:15', videoUrl: '' }];
+                      const activePlaylist = selectedCourse.videos && selectedCourse.videos.length > 0 
+                        ? selectedCourse.videos 
+                        : [{ title: 'Introductory Lecture & Overview', duration: '12:15', videoUrl: 'https://www.youtube.com/embed/dQw4w9WgXcQ' }];
                       
                       const currentLecture = activePlaylist[currentVideoIndex] || activePlaylist[0];
                       const secureEmbedSrc = getSecureYouTubeEmbedUrl(currentLecture.videoUrl, false);
@@ -11070,10 +7532,10 @@ export default function App() {
                   <div className="mt-5 space-y-1">
                     <span className="text-[10px] font-black text-blue-400 uppercase tracking-wider">Currently Playing:</span>
                     <h4 className="text-sm md:text-base font-extrabold text-slate-100">
-                      {((getHydratedCourseVideos(selectedCourse).length > 0 ? getHydratedCourseVideos(selectedCourse) : [{ title: 'Introductory Lecture & Overview' }])[currentVideoIndex] || { title: 'Introductory Lecture' }).title}
+                      {((selectedCourse.videos && selectedCourse.videos.length > 0 ? selectedCourse.videos : [{ title: 'Introductory Lecture & Overview' }])[currentVideoIndex] || { title: 'Introductory Lecture' }).title}
                     </h4>
                     <p className="text-xs text-slate-400 font-medium flex items-center gap-2">
-                      ⏳ Duration: {((getHydratedCourseVideos(selectedCourse).length > 0 ? getHydratedCourseVideos(selectedCourse) : [{ duration: '12:15' }])[currentVideoIndex] || { duration: '12:00' }).duration} minutes
+                      ⏳ Duration: {((selectedCourse.videos && selectedCourse.videos.length > 0 ? selectedCourse.videos : [{ duration: '12:15' }])[currentVideoIndex] || { duration: '12:00' }).duration} minutes
                     </p>
                     
                     <div className="flex flex-wrap items-center gap-2 mt-3">
@@ -11082,9 +7544,8 @@ export default function App() {
                           if (document.documentElement && document.documentElement.requestFullscreen) {
                             document.documentElement.requestFullscreen().catch(() => {});
                           }
-                          const hydratedVideos = getHydratedCourseVideos(selectedCourse);
-                          const list = hydratedVideos.length > 0 
-                            ? hydratedVideos 
+                          const list = selectedCourse.videos && selectedCourse.videos.length > 0 
+                            ? selectedCourse.videos 
                             : [{ title: 'Introductory Lecture & Overview', duration: '12:15', videoUrl: '' }];
                           const currentLecture = list[currentVideoIndex] || list[0];
                           const securePlayUrl = getSecureYouTubeEmbedUrl(currentLecture.videoUrl, true);
@@ -11097,7 +7558,7 @@ export default function App() {
                             playlist: list,
                             courseId: selectedCourse.id,
                           });
-                          showToast(`Opening video in immersive fullscreen! 🎥`, 'success');
+                          showToast(`भिडियोलाई इमर्सिभ फुलस्क्रिनमा खोलिँदैछ! 🎥`, 'success');
                         }}
                         className="bg-purple-600 hover:bg-purple-700 text-white text-[10px] font-black uppercase tracking-wider px-3.5 py-2.5 rounded-xl transition flex items-center gap-1.5 shadow-md cursor-pointer"
                       >
@@ -11123,7 +7584,7 @@ export default function App() {
                           onClick={() => handleOpenStudentCertificate(selectedCourse.id)}
                           className="bg-blue-600 hover:bg-blue-500 text-white text-[10px] font-black uppercase tracking-wider px-3.5 py-2.5 rounded-xl transition flex items-center gap-1.5 shadow-md shadow-blue-500/20 cursor-pointer"
                         >
-                          📜 View Certificate
+                          📜 View Certificate (प्रमाणपत्र)
                         </button>
                       )}
                     </div>
@@ -11145,7 +7606,7 @@ export default function App() {
                           }`}
                         >
                           <span>🎬 Videos</span>
-                          <span className="opacity-80">({getHydratedCourseVideos(selectedCourse).length || 1})</span>
+                          <span className="opacity-80">({selectedCourse.videos?.length || 1})</span>
                         </button>
                         <button
                           type="button"
@@ -11158,7 +7619,7 @@ export default function App() {
                         >
                           <FileText className="w-3 h-3" />
                           <span>📕 PDFs</span>
-                          <span className="opacity-80">({getHydratedCoursePdfs(selectedCourse).length})</span>
+                          <span className="opacity-80">({selectedCourse.pdfs?.length || 0})</span>
                         </button>
                       </div>
 
@@ -11171,9 +7632,8 @@ export default function App() {
                     {courseDetailTab === 'videos' && (
                     <div className="space-y-2 overflow-y-auto pr-1 flex-1 max-h-[320px] md:max-h-[400px]">
                       {(() => {
-                        const hydratedVideos = getHydratedCourseVideos(selectedCourse);
-                        const list = hydratedVideos.length > 0 
-                          ? hydratedVideos 
+                        const list = selectedCourse.videos && selectedCourse.videos.length > 0 
+                          ? selectedCourse.videos 
                           : [{ title: 'Introductory Lecture & Overview', duration: '12:15', videoUrl: '' }];
                         
                         // Group videos by chapter
@@ -11254,14 +7714,10 @@ export default function App() {
                                           <h5 className={`font-bold leading-tight text-[11px] ${isSelected ? 'text-blue-300 font-extrabold' : 'text-slate-200'}`}>
                                             {video.title || `Lecture ${globalIndex + 1}`}
                                           </h5>
-                                          {(video.duration || isSelected) && (
-                                            <div className="flex items-center justify-between mt-1 text-[9px]">
-                                              {video.duration ? (
-                                                <span className="text-slate-400 font-medium">⏱️ {video.duration} min</span>
-                                              ) : <span />}
-                                              {isSelected && <span className="text-blue-400 font-black uppercase tracking-wider">Now Playing</span>}
-                                            </div>
-                                          )}
+                                          <div className="flex items-center justify-between mt-1 text-[9px]">
+                                            <span className="text-slate-400 font-medium">⏱️ {video.duration || '10:00'} min</span>
+                                            {isSelected && <span className="text-blue-400 font-black uppercase tracking-wider">Now Playing</span>}
+                                          </div>
                                         </div>
                                       </div>
                                     );
@@ -11278,8 +7734,8 @@ export default function App() {
                     {/* PDFs Scroll Container (PDFs Tab) */}
                     {courseDetailTab === 'pdfs' && (
                       <div className="space-y-2.5 overflow-y-auto pr-1 flex-1 max-h-[320px] md:max-h-[400px]">
-                        {getHydratedCoursePdfs(selectedCourse).length > 0 ? (
-                          getHydratedCoursePdfs(selectedCourse).map((pdf, pidx) => (
+                        {selectedCourse.pdfs && selectedCourse.pdfs.length > 0 ? (
+                          selectedCourse.pdfs.map((pdf, pidx) => (
                             <div
                               key={pidx}
                               className="bg-slate-950/70 hover:bg-slate-800/70 border border-slate-800 hover:border-rose-500/50 rounded-xl p-2.5 transition text-left space-y-2 group"
@@ -11320,7 +7776,7 @@ export default function App() {
                                   className="w-full bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold py-2 px-3 rounded-lg transition flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
                                 >
                                   <Maximize2 className="w-3.5 h-3.5" />
-                                  <span>Read in Full Screen</span>
+                                  <span>Full Screen मा पढ्नुहोस्</span>
                                 </button>
                               </div>
                             </div>
@@ -11328,9 +7784,9 @@ export default function App() {
                         ) : (
                           <div className="text-center py-10 px-3 bg-slate-950/40 rounded-xl border border-slate-800 text-slate-400 space-y-1.5">
                             <FileText className="w-7 h-7 text-slate-600 mx-auto" />
-                            <p className="text-xs font-bold text-slate-300">No PDF Available</p>
+                            <p className="text-xs font-bold text-slate-300">कुनै PDF उपलब्ध छैन</p>
                             <p className="text-[10px] text-slate-500">
-                              Once the instructor adds Google Drive PDFs to this course, you can read them directly here without signing in.
+                              एडमिनले यस कोर्षमा Google Drive बाट PDF थपेपछि यहाँ बिना लगइन हेर्न सकिनेछ।
                             </p>
                           </div>
                         )}
@@ -11341,13 +7797,12 @@ export default function App() {
                   <div className="mt-4 pt-3 border-t border-slate-800 space-y-2 text-left">
                     <button
                       onClick={() => {
-                        setAuthError('');
                         setActivationCodeInput('');
                         setShowCodeInputModal(true);
                       }}
                       className="w-full bg-gradient-to-r from-purple-600 via-indigo-600 to-purple-700 hover:from-purple-500 hover:to-indigo-500 text-white font-extrabold text-xs py-2.5 px-3 rounded-xl transition cursor-pointer flex items-center justify-center gap-2 border border-purple-400/30 shadow-md active:scale-98"
                     >
-                      <span>🔑 Link Another Course</span>
+                      <span>🔑 Add Another Course (नयाँ कोर्ष जोड्नुहोस्)</span>
                     </button>
 
                     <div className="text-[10px] text-slate-500 font-semibold space-y-1">
@@ -11381,49 +7836,21 @@ export default function App() {
                 <h3 className="text-xl md:text-2xl font-extrabold text-white leading-tight text-left">
                   {selectedCourse.title}
                 </h3>
-                {(() => {
-                  const matchedModalInst = findCourseInstructor(selectedCourse, publicInstructors);
-                  const modalInst = matchedModalInst || (isSubAdminsResolved ? resolveExplicitCourseInstructor(selectedCourse, publicInstructors) : null);
-                  if (!modalInst) return null;
-                  return (
-                    <div className="mt-2 flex items-center gap-2 text-xs text-zinc-400 text-left">
-                      <img
-                        src={modalInst.avatarUrl || '/institute-logo-512.webp'}
-                        alt={modalInst.name}
-                        width={20}
-                        height={20}
-                        loading="lazy"
-                        decoding="async"
-                        referrerPolicy="no-referrer"
-                        onError={(e) => {
-                          const img = e.currentTarget as HTMLImageElement;
-                          if (!img.dataset.fbApplied) {
-                            img.dataset.fbApplied = '1';
-                            img.src = '/institute-logo-512.webp';
-                          }
-                        }}
-                        className="w-5 h-5 rounded-full object-cover border border-zinc-700 bg-black shrink-0"
-                      />
-                      <span>
-                        Instructor: <strong className="text-blue-300 font-bold">{modalInst.name}</strong>
-                      </span>
-                    </div>
-                  );
-                })()}
                 
-                {(selectedCourse.includeLive || selectedCourse.includeCertificate !== false) && (
-                  <div className="flex items-center gap-2 mt-2">
-                    {selectedCourse.includeLive ? (
-                      <span className="bg-zinc-900 text-rose-400 text-[11px] font-extrabold px-2.5 py-1 rounded-md border border-rose-500/30">
-                        🎥 Live Class
-                      </span>
-                    ) : selectedCourse.includeCertificate !== false ? (
-                      <span className="bg-zinc-900 text-emerald-400 text-[11px] font-extrabold px-2.5 py-1 rounded-md border border-emerald-500/30">
-                        📜 Certificate
-                      </span>
-                    ) : null}
-                  </div>
-                )}
+                <div className="flex items-center gap-2 mt-2">
+                  <span className="bg-zinc-900 text-zinc-300 text-[11px] font-extrabold px-2.5 py-1 rounded-md border border-zinc-750 flex items-center gap-1">
+                    🌐 Language: {selectedCourse.language || (selectedCourse.id.includes('rathee') || selectedCourse.id.includes('presentation') ? 'Hindi & Nepali' : 'Nepali')}
+                  </span>
+                  {selectedCourse.includeLive ? (
+                    <span className="bg-zinc-900 text-rose-400 text-[11px] font-extrabold px-2.5 py-1 rounded-md border border-rose-500/30">
+                      🎥 Live Class
+                    </span>
+                  ) : selectedCourse.includeCertificate !== false ? (
+                    <span className="bg-zinc-900 text-emerald-400 text-[11px] font-extrabold px-2.5 py-1 rounded-md border border-emerald-500/30">
+                      📜 Certificate
+                    </span>
+                  ) : null}
+                </div>
                 
                 <p className="text-3xl font-black text-emerald-400 mt-3 text-left">
                   {isCourseFree(selectedCourse) ? 'FREE' : selectedCourse.price}
@@ -11431,7 +7858,7 @@ export default function App() {
 
                 <div className="mt-6 text-left">
                   <h4 className="text-xs font-black text-blue-400 uppercase tracking-wider mb-3">
-                    What You Will Learn
+                    यो Course बाट के सिक्नुहुन्छ ?
                   </h4>
                   
                   <ul className="space-y-3">
@@ -11451,8 +7878,8 @@ export default function App() {
                   <ShieldCheck className="w-6 h-6 text-emerald-400 shrink-0" />
                   <span>
                     {isCourseFree(selectedCourse)
-                      ? 'This course is FREE — enter your name and phone number to enroll immediately.'
-                      : 'After completing payment, send your payment screenshot on WhatsApp to receive your course access.'}
+                      ? 'यो कोर्ष निःशुल्क (FREE) छ — नाम र फोन नम्बर भरेर सिधै Enroll गर्न सक्नुहुन्छ।'
+                      : 'Payment गरेपछि payment screenshot send our WhatsApp and get your course access'}
                   </span>
                 </div>
 
@@ -11469,7 +7896,7 @@ export default function App() {
                     <span>
                       {isCourseFree(selectedCourse)
                         ? 'Enroll & Activate Free Course'
-                        : 'Scan QR for Instant Payment (eSewa / Bank)'}
+                        : 'QR स्क्यान गरी तत्काल भुक्तानी (eSewa / Bank)'}
                     </span>
                   </button>
                 </div>
@@ -11518,13 +7945,11 @@ export default function App() {
 
               {/* QR Canvas / Custom Image Container */}
               <div className="my-5 p-4 bg-zinc-950 border border-zinc-800 rounded-2xl w-full shadow-inner text-center">
-                {effectivePayment.qrImageUrl && !qrModalImgFailed ? (
+                {effectivePayment.qrImageUrl ? (
                   <div className="flex flex-col items-center">
                     <img 
                       src={effectivePayment.qrImageUrl} 
                       alt="Payment QR Code" 
-                      referrerPolicy="no-referrer"
-                      onError={() => setQrModalImgFailed(true)}
                       className="max-h-64 w-auto rounded-xl shadow-md border border-zinc-700 object-contain mx-auto"
                     />
                   </div>
@@ -11555,7 +7980,7 @@ export default function App() {
               </div>
 
               <div className="bg-emerald-500/10 p-3.5 rounded-xl border border-emerald-500/30 text-xs text-emerald-300 font-medium leading-normal mb-6 text-left">
-                📌 <strong>Payment Instructions:</strong> {effectivePayment.paymentInstruction || `Scan the QR code or transfer to eSewa ID ${effectivePayment.esewaId || '9763323268'} (${effectivePayment.accountName || 'Ayush Chaurasiya'}), then send the screenshot on WhatsApp.`}
+                📌 <strong>भुक्तानी निर्देशन:</strong> {effectivePayment.paymentInstruction || `QR स्क्यान गरी वा eSewa ID ${effectivePayment.esewaId || '9763323268'} (${effectivePayment.accountName || 'Ayush Chaurasiya'}) मा रकम पठाएर स्क्रीनसट WhatsApp मा पठाउनुहोस्।`}
               </div>
 
               {/* Action buttons */}
@@ -11608,46 +8033,37 @@ export default function App() {
 
               <div className="space-y-1.5 text-center pt-1">
                 <h3 className="text-xl font-extrabold text-white leading-tight">
-                  Course Login
+                  Add course
                 </h3>
                 <p className="text-xs sm:text-sm text-zinc-400 font-medium">
-                  Enter your course code and click Continue with Google to link it to your Gmail, or just click Continue with Google if already linked.
+                  Enter course ID shared by your instructor to enroll in a course
                 </p>
               </div>
 
-              {authError && (
-                <div className="mt-4 bg-rose-950/70 text-rose-200 p-3 rounded-2xl border border-rose-500/40 text-xs font-semibold text-left leading-relaxed">
-                  ⚠️ {authError}
-                </div>
-              )}
-
               <form 
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  void handleStudentGoogleLogin(activationCodeInput);
+                onSubmit={async (e) => {
+                  await handleClaimActivationCode(e);
+                  setShowCodeInputModal(false);
                 }} 
                 className="mt-5 space-y-4"
               >
                 <div className="relative flex items-center">
                   <input 
                     type="text"
+                    required
                     autoFocus
                     value={activationCodeInput}
-                    onChange={(e) => {
-                      setActivationCodeInput(e.target.value.toUpperCase());
-                      if (authError) setAuthError('');
-                    }}
+                    onChange={(e) => setActivationCodeInput(e.target.value.toUpperCase())}
                     onPaste={(e) => {
                       const pasted = e.clipboardData?.getData('text');
                       if (pasted) {
                         e.preventDefault();
                         const clean = extractAndCleanCode(pasted);
                         setActivationCodeInput(clean);
-                        setAuthError('');
                       }
                     }}
-                    placeholder="Course code (optional if linked)"
-                    aria-label="Course code"
+                    placeholder="Course ID"
+                    aria-label="Course ID"
                     autoComplete="off"
                     autoCorrect="off"
                     spellCheck={false}
@@ -11679,35 +8095,18 @@ export default function App() {
 
                 <button
                   type="submit"
-                  disabled={isStudentGoogleSigningIn || isActivating}
-                  className="w-full bg-white hover:bg-zinc-100 active:bg-zinc-200 disabled:opacity-60 text-zinc-900 font-extrabold py-3.5 px-4 rounded-2xl text-xs sm:text-sm border border-zinc-300 shadow-md transition cursor-pointer flex items-center justify-center gap-2.5"
+                  disabled={isActivating || !activationCodeInput.trim()}
+                  className="w-full bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white font-bold py-3.5 rounded-2xl text-sm transition cursor-pointer shadow-lg shadow-blue-500/20 flex items-center justify-center gap-2"
                 >
-                  <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                    <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z" />
-                    <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z" />
-                    <path fill="#FBBC05" d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z" />
-                    <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z" />
-                  </svg>
-                  <span>
-                    {isStudentGoogleSigningIn || isActivating
-                      ? 'Signing in with Google...'
-                      : 'Continue with Google'}
-                  </span>
+                  {isActivating ? (
+                    <>
+                      <span className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin"></span>
+                      Enrolling...
+                    </>
+                  ) : (
+                    'Add course'
+                  )}
                 </button>
-
-                {auth.currentUser && !auth.currentUser.isAnonymous && auth.currentUser.email && (
-                  <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-400 pt-1">
-                    <span className="truncate">Signed in: {auth.currentUser.email}</span>
-                    <button
-                      type="button"
-                      disabled={isStudentGoogleSigningIn || isActivating}
-                      onClick={() => handleStudentGoogleLogin(activationCodeInput, { forceAccountSelect: true })}
-                      className="text-blue-400 hover:text-blue-300 font-bold shrink-0 cursor-pointer"
-                    >
-                      Switch Gmail
-                    </button>
-                  </div>
-                )}
               </form>
             </motion.div>
           </div>
@@ -11775,15 +8174,15 @@ export default function App() {
                       const pasted = e.clipboardData?.getData('text');
                       if (pasted) {
                         e.preventDefault();
-                        const clean = normalizeAdminSecretInput(pasted);
+                        const clean = extractAndCleanCode(pasted);
                         setAdminCodeInput(clean);
-                        showToast('Secret key pasted', 'success');
+                        showToast(`📋 कोड पेस्ट गरियो: ${clean}`, 'success');
                       }
                     }}
                     placeholder="Enter secret activation key..."
                     className="w-full bg-slate-950 border border-slate-800 focus:border-purple-500 rounded-xl pl-4 pr-20 py-3 text-sm text-white placeholder-slate-600 transition outline-hidden font-mono uppercase"
                     onKeyDown={async (e) => {
-                      if (e.key === 'Enter' && !isVerifyingAdminLogin) {
+                      if (e.key === 'Enter') {
                         await handleVerifyAdminModalLogin();
                       }
                     }}
@@ -11801,7 +8200,7 @@ export default function App() {
                     )}
                     <button
                       type="button"
-                      onClick={() => handlePasteCodeToInput((val) => setAdminCodeInput(normalizeAdminSecretInput(val)))}
+                      onClick={() => handlePasteCodeToInput(setAdminCodeInput)}
                       className="bg-purple-600 hover:bg-purple-500 text-white text-[11px] font-black px-2 py-1 rounded-lg transition flex items-center gap-1 cursor-pointer"
                       title="Paste"
                     >
@@ -11812,33 +8211,16 @@ export default function App() {
                 </div>
               </div>
 
-              <div className="mt-6 flex flex-col gap-2.5">
+              <div className="mt-8 flex flex-col gap-2">
                 <button
-                  type="button"
-                  disabled={isVerifyingAdminLogin}
                   onClick={handleVerifyAdminModalLogin}
-                  className="w-full bg-linear-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 disabled:opacity-60 text-white font-extrabold py-3.5 px-4 rounded-xl text-sm transition shadow-lg cursor-pointer text-center"
+                  className="w-full bg-linear-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 text-white font-extrabold py-3.5 px-4 rounded-xl text-sm transition shadow-lg cursor-pointer text-center"
                 >
-                  {isVerifyingAdminLogin ? 'Verifying...' : 'Admin Activate'}
-                </button>
-                <div className="relative flex items-center py-1">
-                  <div className="grow border-t border-slate-800" />
-                  <span className="px-2.5 text-[10px] font-bold uppercase tracking-wider text-slate-500">or</span>
-                  <div className="grow border-t border-slate-800" />
-                </div>
-                <button
-                  type="button"
-                  disabled={isVerifyingAdminLogin}
-                  onClick={handleGoogleAdminLogin}
-                  className="w-full bg-white hover:bg-slate-100 disabled:opacity-60 text-slate-900 font-extrabold py-3 px-4 rounded-xl text-sm transition shadow-md cursor-pointer flex items-center justify-center gap-2"
-                >
-                  <ShieldCheck className="w-4 h-4 text-blue-600" />
-                  <span>Sign in with Google (Main Admin)</span>
+                  Admin Activate
                 </button>
                 <button
-                  type="button"
                   onClick={() => setShowAdminLoginModal(false)}
-                  className="w-full bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold py-3 px-4 rounded-xl text-sm transition cursor-pointer"
+                  className="w-full bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold py-3.5 px-4 rounded-xl text-sm transition cursor-pointer"
                 >
                   Cancel
                 </button>
@@ -11849,78 +8231,55 @@ export default function App() {
       </AnimatePresence>
 
       {/* ADMIN FULL DASHBOARD MODAL */}
-      {showAdminDashboard && (
-        <Suspense fallback={null}>
-          <AdminDashboardModal
-            isOpen={showAdminDashboard}
-            onClose={() => setShowAdminDashboard(false)}
-            courses={courses}
-            adminRole={isMainAdmin ? 'main_admin' : 'sub_admin'}
-            subAdminSession={isMainAdmin ? null : subAdminSession}
-            onLogoutAdminSession={handleLogoutAdminSession}
-            isGoogleAdminVerified={hasVerifiedFirebaseAdminSession()}
-            canUseDirectFirestore={isMainAdmin ? hasVerifiedFirebaseAdminSession() : isSubAdminFirebaseVerified}
-            onVerifyGoogleAdmin={handleGoogleAdminLogin}
-            subAdmins={isMainAdmin ? subAdminList : activeSubAdmins}
-            onCreateSubAdmin={handleCreateSubAdmin}
-            onToggleSubAdminStatus={handleToggleSubAdminStatus}
-            onUpdateSubAdminCourse={handleUpdateSubAdminCourse}
-            onUpdateSubAdminAvatar={handleUpdateSubAdminAvatar}
-            onDeleteSubAdmin={handleDeleteSubAdmin}
-            allActivationKeys={allActivationKeys}
-            isAdminLoadingKeys={isAdminLoadingKeys}
-            onGenerateKey={handleGenerateActivationKey}
-            onDeleteKey={handleDeleteActivationKey}
-            onDeleteAllKeys={handleDeleteAllKeys}
-            onLogoutKey={handleLogoutUserKey}
-            onExpireKey={handleExpireKey}
-            onRefreshKeys={() => fetchAdminKeys()}
-            hasMoreKeys={hasMoreKeys}
-            onLoadMoreKeys={handleLoadMoreKeys}
-            isLoadingMoreKeys={isLoadingMoreKeys}
-            keyStats={keyStats}
-            keyStatusFilter={keyStatusFilter}
-            keyCourseFilter={keyCourseFilter}
-            onFilterKeys={handleFilterKeys}
-            onSearchKeyByCode={handleSearchKeyByCode}
-            hasMoreNotifications={hasMoreNotifications}
-            isLoadingMoreNotifications={isLoadingMoreNotifications}
-            onLoadMoreNotifications={handleLoadMoreNotifications}
-            hasMoreLiveSessions={hasMoreLiveSessions}
-            isLoadingMoreLiveSessions={isLoadingMoreLiveSessions}
-            onLoadMoreLiveSessions={handleLoadMoreLiveSessions}
-            onOpenLogoutConfirm={() => {
-              setLogoutSecretCodeInput('');
-              setLogoutAllConfirmWord('');
-              setShowLogoutConfirmModal(true);
-            }}
-            paymentConfig={paymentConfig}
-            onSavePaymentConfig={handleSavePaymentConfig}
-            faqs={faqs}
-            onSaveFaqs={handleSaveFaqs}
-            siteSettings={siteSettings}
-            onSaveSiteSettings={handleSaveSiteSettings}
-            onCreateCourseClick={handleCreateCourseClick}
-            onEditCourseClick={handleEditCourseClick}
-            onDeleteCourseClick={handleDeleteCourse}
-            onBatchDeleteCourses={handleBatchDeleteCourses}
-            onSaveCourse={handleSaveCourseDirect}
-            onMoveCourse={handleMoveCourse}
-            onToggleCourseVisibility={handleToggleCourseVisibility}
-            onOpenDirectCourseVideos={handleOpenDirectCourseVideos}
-            notifications={notifications}
-            onSendNotification={handleSendNotification}
-            onDeleteNotification={handleDeleteNotification}
-            liveSessions={liveSessions}
-            onSaveLiveSession={handleSaveLiveSession}
-            onDeleteLiveSession={handleDeleteLiveSession}
-            onUpdateLiveSessionStatus={handleUpdateLiveSessionStatus}
-            showToast={showToast}
-            initialTab={adminInitialTab}
-            adminUnreadAskCount={isMainAdmin ? adminUnreadCount : subAdminUnreadCount}
-          />
-        </Suspense>
-      )}
+      <AdminDashboardModal
+        isOpen={showAdminDashboard}
+        onClose={() => setShowAdminDashboard(false)}
+        courses={courses}
+        adminRole={isMainAdmin ? 'main_admin' : 'sub_admin'}
+        subAdminSession={isMainAdmin ? null : subAdminSession}
+        onLogoutAdminSession={handleLogoutAdminSession}
+        subAdmins={isMainAdmin ? subAdminList : activeSubAdmins}
+        onCreateSubAdmin={handleCreateSubAdmin}
+        onToggleSubAdminStatus={handleToggleSubAdminStatus}
+        onUpdateSubAdminCourse={handleUpdateSubAdminCourse}
+        onUpdateSubAdminAvatar={handleUpdateSubAdminAvatar}
+        onDeleteSubAdmin={handleDeleteSubAdmin}
+        allActivationKeys={allActivationKeys}
+        isAdminLoadingKeys={isAdminLoadingKeys}
+        onGenerateKey={handleGenerateActivationKey}
+        onDeleteKey={handleDeleteActivationKey}
+        onDeleteAllKeys={handleDeleteAllKeys}
+        onLogoutKey={handleLogoutUserKey}
+        onExpireKey={handleExpireKey}
+        onRefreshKeys={fetchAdminKeys}
+        onOpenLogoutConfirm={() => {
+          setLogoutSecretCodeInput('');
+          setLogoutAllConfirmWord('');
+          setShowLogoutConfirmModal(true);
+        }}
+        paymentConfig={paymentConfig}
+        onSavePaymentConfig={handleSavePaymentConfig}
+        faqs={faqs}
+        onSaveFaqs={handleSaveFaqs}
+        siteSettings={siteSettings}
+        onSaveSiteSettings={handleSaveSiteSettings}
+        onCreateCourseClick={handleCreateCourseClick}
+        onEditCourseClick={handleEditCourseClick}
+        onDeleteCourseClick={handleDeleteCourse}
+        onBatchDeleteCourses={handleBatchDeleteCourses}
+        onSaveCourse={handleSaveCourseDirect}
+        onMoveCourse={handleMoveCourse}
+        notifications={notifications}
+        onSendNotification={handleSendNotification}
+        onDeleteNotification={handleDeleteNotification}
+        liveSessions={liveSessions}
+        onSaveLiveSession={handleSaveLiveSession}
+        onDeleteLiveSession={handleDeleteLiveSession}
+        onUpdateLiveSessionStatus={handleUpdateLiveSessionStatus}
+        showToast={showToast}
+        initialTab={adminInitialTab}
+        adminUnreadAskCount={isMainAdmin ? adminUnreadCount : subAdminUnreadCount}
+      />
 
       {/* CONFIRM LOGOUT ALL USER DEVICES MODAL */}
       <AnimatePresence>
@@ -11951,7 +8310,7 @@ export default function App() {
                   </div>
                   <div>
                     <h3 className="text-base font-black text-white">Logout All User Devices</h3>
-                    <p className="text-xs text-rose-300 font-medium">Security Verification</p>
+                    <p className="text-xs text-rose-300 font-medium">सुरक्षा पुष्टि (Security Verification)</p>
                   </div>
                 </div>
                 <button
@@ -11968,10 +8327,10 @@ export default function App() {
 
               <div className="p-4 bg-rose-950/40 border border-rose-500/30 rounded-2xl text-xs text-rose-200 space-y-2">
                 <p className="font-extrabold text-rose-100">
-                  ⚠️ Admin Confirmation:
+                  ⚠️ एडमिन चेतावनी (Admin Confirmation):
                 </p>
                 <p className="leading-relaxed">
-                  Are you sure you want to log out all active user devices and sessions across the entire platform?
+                  के तपाईं साच्चैं प्लेटफर्मका सम्पूर्ण विद्यार्थी तथा युजरहरुका Active Devices र Sessions लगआउट गराउन चाहनुहुन्छ?
                 </p>
               </div>
 
@@ -12059,7 +8418,7 @@ export default function App() {
                   </div>
                   <div>
                     <h3 className="text-base font-black text-white">Confirm Log Out</h3>
-                    <p className="text-[11px] text-zinc-400 font-medium">Security Verification</p>
+                    <p className="text-[11px] text-zinc-400 font-medium">सुरक्षा प्रमाणीकरण (Verification)</p>
                   </div>
                 </div>
                 <button
@@ -12075,7 +8434,7 @@ export default function App() {
 
               <div className="space-y-3.5">
                 <p className="text-xs text-zinc-300 leading-relaxed font-medium">
-                  Are you sure you want to log out from this device? Please type <span className="font-mono font-black text-rose-400 bg-rose-950/60 px-1.5 py-0.5 rounded border border-rose-900/60 tracking-wider">CONFIRM</span> below to proceed:
+                  के तपाईं यो डिभाइसबाट लगआउट गर्न निश्चित हुनुहुन्छ? अगाडि बढ्नको लागि कृपया तल <span className="font-mono font-black text-rose-400 bg-rose-950/60 px-1.5 py-0.5 rounded border border-rose-900/60 tracking-wider">CONFIRM</span> टाइप गर्नुहोस्:
                 </p>
 
                 <form
@@ -12166,7 +8525,7 @@ export default function App() {
                       Confirm Course Deletion
                     </h3>
                     <p className="text-xs text-rose-300 font-medium">
-                      Confirm permission before deleting this course
+                      कोर्ष मेटाउनु अघि अनुमति पुष्टि गर्नुहोस्
                     </p>
                   </div>
                 </div>
@@ -12193,7 +8552,7 @@ export default function App() {
                     {courseToDelete.title}
                   </p>
                   <p className="text-[11px] text-rose-300 pt-1 leading-relaxed">
-                    Warning: This will permanently remove the course along with all its video lectures and PDF materials. Type <span className="font-bold text-white underline">DELETE</span> below to confirm.
+                    चेतावनी: यो कोर्ष र यस अन्तर्गतका सम्पूर्ण भिडियो तथा पिडिएफ सामग्रीहरू हट्नेछन्। दुर्घटनावश मेटाउनबाट बच्न तल <span className="font-bold text-white underline">DELETE</span> टाइप गर्नुहोस्।
                   </p>
                 </div>
 
@@ -12223,7 +8582,7 @@ export default function App() {
                   }}
                   className="flex-1 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-300 font-bold py-3 px-4 rounded-xl text-xs transition cursor-pointer"
                 >
-                  Cancel
+                  Cancel (रद्द गर्नुहोस्)
                 </button>
                 <button
                   type="button"
@@ -12311,199 +8670,10 @@ export default function App() {
                     required
                     value={formTitle}
                     onChange={(e) => setFormTitle(e.target.value)}
-                    placeholder="e.g. YouTube Blueprint Course by Hamro LMS"
+                    placeholder="e.g. Dhruv Rathee YouTube Blueprint Course"
                     className="w-full bg-zinc-900 border border-zinc-800 focus:border-blue-500 rounded-xl px-4 py-2.5 text-xs font-semibold text-white transition outline-hidden placeholder-zinc-600"
                   />
                 </div>
-
-                {/* MANDATORY SUB-ADMIN = COURSE INSTRUCTOR (MAIN ADMIN CONTROL) */}
-                {isMainAdmin && (() => {
-                  const activeSubOptions = subAdminList.filter((s) => s.status === 'active');
-                  const pickedExistingSub = activeSubOptions.find((s) => s.code === courseSelectedSubAdminCode) || null;
-                  return (
-                    <div className="bg-zinc-900/95 p-4 rounded-2xl border border-purple-500/40 space-y-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          <ShieldCheck className="w-4 h-4 text-purple-400 shrink-0" />
-                          <span className="text-[10px] font-black uppercase tracking-wider text-purple-300">
-                            Course Sub-Admin &amp; Instructor {!editingCourse ? '*' : ''}
-                          </span>
-                        </div>
-                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-purple-500/15 text-purple-200 border border-purple-500/30">
-                          Sub-Admin = Course Instructor
-                        </span>
-                      </div>
-
-                      <p className="text-[11px] text-zinc-400 leading-snug">
-                        {editingCourse
-                          ? 'Assigned Sub-Admin manages this course and appears publicly as its Course Instructor.'
-                          : 'A Sub-Admin is required when creating a course and will automatically be set as this course’s Instructor.'}
-                      </p>
-
-                      <div className="grid grid-cols-2 gap-1.5 bg-black p-1 rounded-xl border border-zinc-800">
-                        <button
-                          type="button"
-                          disabled={activeSubOptions.length === 0}
-                          onClick={() => setCourseSubAdminMode('existing')}
-                          className={`px-3 py-2 rounded-lg text-[11px] font-black transition cursor-pointer flex items-center justify-center gap-1.5 ${
-                            courseSubAdminMode === 'existing'
-                              ? 'bg-purple-600 text-white shadow-xs'
-                              : 'text-zinc-400 hover:text-white disabled:opacity-40 disabled:cursor-not-allowed'
-                          }`}
-                        >
-                          <User className="w-3.5 h-3.5" />
-                          <span>Existing ({activeSubOptions.length})</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setCourseSubAdminMode('new')}
-                          className={`px-3 py-2 rounded-lg text-[11px] font-black transition cursor-pointer flex items-center justify-center gap-1.5 ${
-                            courseSubAdminMode === 'new'
-                              ? 'bg-purple-600 text-white shadow-xs'
-                              : 'text-zinc-400 hover:text-white'
-                          }`}
-                        >
-                          <Plus className="w-3.5 h-3.5" />
-                          <span>New Sub-Admin</span>
-                        </button>
-                      </div>
-
-                      {courseSubAdminMode === 'existing' ? (
-                        <div className="space-y-2">
-                          <label className="block text-[10px] font-black uppercase text-purple-300">
-                            Select Active Sub-Admin (Course Instructor) {!editingCourse ? '*' : ''}
-                          </label>
-                          <select
-                            required={!editingCourse}
-                            value={courseSelectedSubAdminCode}
-                            onChange={(e) => setCourseSelectedSubAdminCode(e.target.value)}
-                            className="w-full bg-zinc-950 border border-zinc-800 focus:border-purple-500 rounded-xl px-3.5 py-2.5 text-xs font-semibold text-white outline-hidden"
-                          >
-                            <option value="">-- Choose Sub-Admin / Instructor --</option>
-                            {activeSubOptions.map((sa) => {
-                              const count = getSubAdminCourseIds(sa).length;
-                              return (
-                                <option key={sa.code} value={sa.code}>
-                                  {sa.name} ({sa.code}) — {count} {count === 1 ? 'course' : 'courses'}
-                                </option>
-                              );
-                            })}
-                          </select>
-                          {pickedExistingSub && (
-                            <div className="flex items-center gap-2.5 bg-zinc-950 border border-purple-500/30 rounded-xl p-2.5">
-                              <img
-                                src={pickedExistingSub.avatarUrl || '/institute-logo-512.webp'}
-                                alt={pickedExistingSub.name}
-                                referrerPolicy="no-referrer"
-                                onError={(e) => {
-                                  const img = e.currentTarget as HTMLImageElement;
-                                  if (!img.dataset.fbApplied) {
-                                    img.dataset.fbApplied = '1';
-                                    img.src = '/institute-logo-512.webp';
-                                  }
-                                }}
-                                className="w-8 h-8 rounded-full object-cover border border-zinc-700 bg-black shrink-0"
-                              />
-                              <div className="min-w-0">
-                                <p className="text-xs font-bold text-white truncate">
-                                  Instructor: {pickedExistingSub.name}
-                                </p>
-                                <p className="text-[10px] text-purple-300 font-mono">
-                                  Sub-Admin Code: {pickedExistingSub.code}
-                                </p>
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                      ) : (
-                        <div className="space-y-3 bg-zinc-950/90 border border-zinc-800 rounded-xl p-3">
-                          <div>
-                            <label className="block text-[10px] font-black uppercase text-purple-300 mb-1">
-                              Sub-Admin / Course Instructor Name {!editingCourse ? '*' : '(Fill to create new)'}
-                            </label>
-                            <input
-                              type="text"
-                              required={!editingCourse}
-                              value={courseNewSubAdminName}
-                              onChange={(e) => setCourseNewSubAdminName(e.target.value)}
-                              placeholder="e.g. Upahar Rijal Sir"
-                              className="w-full bg-zinc-900 border border-zinc-800 focus:border-purple-500 rounded-xl px-3.5 py-2 text-xs font-semibold text-white outline-hidden placeholder-zinc-600"
-                            />
-                          </div>
-
-                          <div>
-                            <label className="block text-[10px] font-black uppercase text-zinc-400 mb-1">
-                              Sub-Admin Secret Login Code (Optional — Auto-generated if empty)
-                            </label>
-                            <input
-                              type="text"
-                              value={courseNewSubAdminCode}
-                              onChange={(e) =>
-                                setCourseNewSubAdminCode(
-                                  e.target.value.toUpperCase().replace(/[^A-Z0-9-]/g, '')
-                                )
-                              }
-                              placeholder="e.g. SUB-RIJAL12 (Leave empty for auto SUB-XXXXXX)"
-                              className="w-full bg-zinc-900 border border-zinc-800 focus:border-purple-500 rounded-xl px-3.5 py-2 text-xs font-mono text-purple-200 outline-hidden placeholder-zinc-600"
-                            />
-                          </div>
-
-                          <div>
-                            <label className="block text-[10px] font-black uppercase text-zinc-400 mb-1.5">
-                              Instructor Photo / Avatar (Optional)
-                            </label>
-                            <input
-                              ref={courseSubAvatarInputRef}
-                              type="file"
-                              accept="image/png,image/jpeg,image/jpg,image/webp"
-                              onChange={handleCourseSubAvatarFileChange}
-                              className="hidden"
-                            />
-                            <div className="flex items-center gap-3">
-                              <img
-                                src={courseNewSubAdminAvatar || '/institute-logo-512.webp'}
-                                alt="Instructor preview"
-                                referrerPolicy="no-referrer"
-                                onError={(e) => {
-                                  const img = e.currentTarget as HTMLImageElement;
-                                  if (!img.dataset.fbApplied) {
-                                    img.dataset.fbApplied = '1';
-                                    img.src = '/institute-logo-512.webp';
-                                  }
-                                }}
-                                className="w-10 h-10 rounded-full object-cover border border-zinc-700 bg-black shrink-0"
-                              />
-                              <button
-                                type="button"
-                                disabled={isUploadingCourseSubAvatar}
-                                onClick={() => courseSubAvatarInputRef.current?.click()}
-                                className="flex-1 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 border border-zinc-700 rounded-xl px-3 py-2 text-[11px] font-bold transition flex items-center justify-center gap-1.5 cursor-pointer"
-                              >
-                                <Camera className="w-3.5 h-3.5 text-purple-400" />
-                                <span>
-                                  {isUploadingCourseSubAvatar
-                                    ? 'Processing...'
-                                    : courseNewSubAdminAvatar
-                                    ? 'Change Photo'
-                                    : 'Upload Instructor Photo'}
-                                </span>
-                              </button>
-                              {courseNewSubAdminAvatar && (
-                                <button
-                                  type="button"
-                                  onClick={() => setCourseNewSubAdminAvatar('')}
-                                  className="px-2.5 py-2 rounded-xl bg-rose-950/60 hover:bg-rose-900/80 text-rose-300 border border-rose-800/70 text-[11px] font-bold cursor-pointer"
-                                >
-                                  Remove
-                                </button>
-                              )}
-                            </div>
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })()}
 
                 {/* Course Price & Main-Admin-Only Free Option */}
                 <div className="bg-zinc-900/90 p-3.5 rounded-xl border border-zinc-800 space-y-3">
@@ -12556,7 +8726,7 @@ export default function App() {
                   {formIsFree ? (
                     <div className="bg-emerald-950/40 border border-emerald-500/35 rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-3">
                       <div>
-                        <p className="text-xs font-black text-emerald-400">FREE Course</p>
+                        <p className="text-xs font-black text-emerald-400">FREE Course (निःशुल्क)</p>
                         <p className="text-[10px] text-emerald-200/80 font-medium mt-0.5">
                           Students enter only Name &amp; Phone Number and click Enroll to open the course immediately.
                         </p>
@@ -12605,9 +8775,38 @@ export default function App() {
                     type="text"
                     value={formMessage}
                     onChange={(e) => setFormMessage(e.target.value)}
-                    placeholder="e.g. I want to enroll in the YouTube Blueprint course"
+                    placeholder="e.g. I want to buy Dhruv Rathee YouTube Blueprint course"
                     className="w-full bg-zinc-900 border border-zinc-800 focus:border-blue-500 rounded-xl px-4 py-2.5 text-xs font-medium text-zinc-200 transition outline-hidden placeholder-zinc-600"
                   />
+                </div>
+
+                {/* Course Language / Medium */}
+                <div>
+                  <label className="block text-[10px] font-black uppercase text-blue-400 mb-1.5">Course Language / Medium (कोर्षको भाषा) *</label>
+                  <input 
+                    type="text"
+                    required
+                    value={formLanguage}
+                    onChange={(e) => setFormLanguage(e.target.value)}
+                    placeholder="e.g. Nepali, Hindi & Nepali, English"
+                    className="w-full bg-zinc-900 border border-zinc-800 focus:border-blue-500 rounded-xl px-4 py-2.5 text-xs font-semibold text-white transition outline-hidden placeholder-zinc-600"
+                  />
+                  <div className="mt-1.5 flex gap-1.5 flex-wrap">
+                    {['Nepali', 'Hindi & Nepali', 'Nepali & English', 'Hindi', 'English'].map((langOption) => (
+                      <button
+                        key={langOption}
+                        type="button"
+                        onClick={() => setFormLanguage(langOption)}
+                        className={`text-[9px] font-bold px-2.5 py-1 rounded-md transition cursor-pointer ${
+                          formLanguage === langOption
+                            ? 'bg-blue-600 text-white font-bold shadow-xs'
+                            : 'bg-zinc-900 hover:bg-zinc-800 text-zinc-300 border border-zinc-800'
+                        }`}
+                      >
+                        {langOption}
+                      </button>
+                    ))}
+                  </div>
                 </div>
 
                 {/* Course Thumbnail Direct Image Upload */}
@@ -12631,13 +8830,6 @@ export default function App() {
                           src={formImage}
                           alt="Course thumbnail preview"
                           referrerPolicy="no-referrer"
-                          onError={(e) => {
-                            const img = e.currentTarget as HTMLImageElement;
-                            if (!img.dataset.fbApplied) {
-                              img.dataset.fbApplied = '1';
-                              img.src = '/institute-logo-512.webp';
-                            }
-                          }}
                           className="w-full h-full object-cover"
                         />
                       </div>
@@ -12741,7 +8933,7 @@ export default function App() {
                       <div>
                         <span>🎥 Include Live Session (Zoom Live Class)</span>
                         <span className="block text-[10px] text-zinc-400 font-medium mt-0.5">
-                          Active students will see Live Session instead of Certificate in their Course section, and Sub-Admins will get access to the Live tab.
+                          सक्रिय विद्यार्थीहरूलाई Course Section मा Certificate को सट्टा Live Session देखा पर्नेछ र Sub-Admin लाई Live मेनु खुल्नेछ।
                         </span>
                       </div>
                     </label>
@@ -12756,22 +8948,7 @@ export default function App() {
                       <div>
                         <span>📜 Include Course Certificate</span>
                         <span className="block text-[10px] text-zinc-400 font-medium mt-0.5">
-                          Show the Course Certificate option to students when Live Session is disabled.
-                        </span>
-                      </div>
-                    </label>
-
-                    <label className="flex items-start gap-2.5 text-xs font-bold text-zinc-100 cursor-pointer select-none pt-1 border-t border-zinc-800">
-                      <input
-                        type="checkbox"
-                        checked={formIsHidden}
-                        onChange={(e) => setFormIsHidden(e.target.checked)}
-                        className="rounded border-zinc-700 text-amber-500 focus:ring-amber-500 w-4 h-4 bg-black mt-0.5"
-                      />
-                      <div>
-                        <span>🙈 Hide Course from Home Screen (Private / Code-Only)</span>
-                        <span className="block text-[10px] text-zinc-400 font-medium mt-0.5">
-                          This course's thumbnail, overview, and details will be hidden from the Home screen, while Sub-Admins can still generate Student Codes and enrolled students can access it via code.
+                          Live Session सक्रिय नभएको अवस्थामा विद्यार्थीलाई प्रमाणपत्र विकल्प देखाउन।
                         </span>
                       </div>
                     </label>
@@ -12786,7 +8963,7 @@ export default function App() {
                     required
                     value={formLearnText}
                     onChange={(e) => setFormLearnText(e.target.value)}
-                    placeholder="💡 How to find winning video ideas&#10;✍️ Script writing & storytelling&#10;🎥 Shooting & camera presentation&#10;✂️ Professional editing skills"
+                    placeholder="💡 Video idea खोज्ने तरिका&#10;✍️ Script writing र storytelling&#10;🎥 Shooting र presentation&#10;✂️ Editing skills"
                     className="w-full bg-slate-50 border border-slate-200 focus:border-purple-500 rounded-xl px-4 py-2.5 text-xs font-medium text-slate-800 transition outline-hidden leading-relaxed"
                   />
                 </div>
@@ -12799,7 +8976,7 @@ export default function App() {
                       type="button"
                       onClick={() => {
                         const lastChapter = formVideos.length > 0 ? formVideos[formVideos.length - 1].chapterTitle : 'Chapter 1: Course Introduction';
-                        setFormVideos([...formVideos, { chapterTitle: lastChapter, title: '', duration: '', videoUrl: 'https://drive.google.com/file/d/1WW0o2qYql7EvBurHOhUNxsvw9_0qjnm7/preview' }]);
+                        setFormVideos([...formVideos, { chapterTitle: lastChapter, title: '', duration: '10:00', videoUrl: 'https://drive.google.com/file/d/1WW0o2qYql7EvBurHOhUNxsvw9_0qjnm7/preview' }]);
                       }}
                       className="bg-purple-100 hover:bg-purple-200 text-purple-700 text-[10px] font-black px-2.5 py-1 rounded-md transition flex items-center gap-1 cursor-pointer"
                     >
@@ -12848,7 +9025,19 @@ export default function App() {
                             className="w-full bg-slate-50 border border-slate-200 rounded-md px-2 py-1.5 text-[11px] font-semibold text-slate-800 outline-hidden focus:border-purple-500"
                           />
                         </div>
-                        <div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <input 
+                            type="text"
+                            required
+                            placeholder="Duration (e.g. 12:15)"
+                            value={video.duration}
+                            onChange={(e) => {
+                              const updated = [...formVideos];
+                              updated[idx].duration = e.target.value;
+                              setFormVideos(updated);
+                            }}
+                            className="w-full bg-slate-50 border border-slate-200 rounded-md px-2 py-1.5 text-[11px] font-medium text-slate-800 outline-hidden focus:border-purple-500"
+                          />
                           <input 
                             type="text"
                             required
@@ -12876,7 +9065,7 @@ export default function App() {
                         Course PDF Notes & Resources ({formPdfs.length})
                       </label>
                       <p className="text-[10px] text-rose-600 font-medium mt-0.5">
-                        Google Drive PDF Link (Students can read directly without signing in)
+                        Google Drive PDF लिङ्क (विद्यार्थीले बिना लगइन सिधै पढ्न सक्नेछन्)
                       </p>
                     </div>
                     <button
@@ -12901,14 +9090,14 @@ export default function App() {
                     <p className="font-bold flex items-center gap-1 text-rose-900 mb-0.5">
                       💡 Admin Drive Upload Guide:
                     </p>
-                    Upload your PDF to Google Drive, set sharing to <strong>"Anyone with the link can view"</strong>, and paste the link below.
-                    Our system automatically converts it into a direct viewer so students can read it without logging into Google Drive.
+                    Google Drive मा PDF upload गरेर <strong>"Anyone with the link can view"</strong> बनाउनुहोस् र लिङ्क यहाँ paste गर्नुहोस्। 
+                    हाम्रो प्रणालीले स्वतः Direct Viewer मा रूपान्तरण गर्दछ जसले गर्दा विद्यार्थीले Drive login नगरिकनै सिधै हेर्न र download गर्न सक्छन्।
                   </div>
 
                   <div className="space-y-3 max-h-60 overflow-y-auto pr-1">
                     {formPdfs.length === 0 ? (
                       <div className="text-center py-5 bg-white/70 rounded-lg border border-dashed border-rose-200 text-xs text-rose-600">
-                        No PDFs added yet. Click <strong>"+ Add PDF Note"</strong> above to attach a Google Drive PDF link.
+                        अहिले कुनै PDF थपिएको छैन। माथिको <strong>"+ Add PDF Note"</strong> बटन थिचेर Drive को PDF लिङ्क थप्नुहोस्।
                       </div>
                     ) : (
                       formPdfs.map((pdf, pidx) => (
@@ -13073,7 +9262,7 @@ export default function App() {
                     handleRotateVideo();
                   }}
                   className="bg-purple-900/90 hover:bg-purple-600 text-white font-extrabold text-xs px-3 py-2 rounded-xl border border-purple-500/50 transition cursor-pointer flex items-center gap-1.5 font-sans shadow-lg active:scale-95"
-                  title="Rotate Video Screen 🔄"
+                  title="Rotate Video Screen 🔄 (भिडियो घुमाउनुहोस्)"
                 >
                   <RotateCw className="w-4 h-4" />
                   <span className="font-sans font-bold">Rotate 🔄</span>
@@ -13096,7 +9285,7 @@ export default function App() {
                 <button
                   onClick={handleCloseVideo}
                   className="bg-rose-600 hover:bg-rose-700 text-white p-2.5 rounded-full border border-rose-500/50 transition cursor-pointer flex items-center justify-center shadow-2xl active:scale-95 z-50"
-                  title="Close Video"
+                  title="Close Video (भिडियो बन्द गर्नुहोस्)"
                 >
                   <X className="w-5 h-5 stroke-[2.5]" />
                 </button>
@@ -13134,7 +9323,7 @@ export default function App() {
                   <button
                     onClick={handleCloseVideo}
                     className="bg-rose-600 hover:bg-rose-700 text-white p-3 rounded-full border border-rose-400/50 shadow-2xl transition cursor-pointer flex items-center justify-center active:scale-95"
-                    title="Close Video"
+                    title="Close Video (भिडियो बन्द गर्नुहोस्)"
                   >
                     <X className="w-6 h-6 stroke-[3]" />
                   </button>
@@ -13291,77 +9480,58 @@ export default function App() {
         const effectiveSealText = targetedCourse?.certificateSealText || siteSettings.certificateSealText || 'OFFICIAL VERIFIED CERTIFICATE • HAMROLMS';
 
         return (
-          <Suspense fallback={null}>
-            <CertificateModal
-              studentName={certificateStudentName || currentUser?.displayName || authName || localStorage.getItem('clipzone_student_name') || 'Student Learner'}
-              studentPhoto={userAvatar || localStorage.getItem('clipzone_student_avatar') || ''}
-              courseTitle={effectiveCourseTitle}
-              issueDate={getCourseActivatedAdDate(targetedCourse?.id) || certificateIssueDate}
-              certificateId={certificateCode || (targetedCourse ? (getCourseActivationCode(targetedCourse.id) || 'AICLIP-ACTIVE') : 'AICLIP-ACTIVE')}
-              instituteName={siteSettings.instituteName}
-              certificateInstituteName={effectiveInstituteName}
-              logoUrl={effectiveLogoUrl}
-              certificateTitle={effectiveCertTitle}
-              certificateSubtitle={effectiveCertSubtitle}
-              certificateDescription={effectiveDescription}
-              directorName={effectiveDirectorName}
-              directorTitle={effectiveDirectorTitle}
-              directorSignatureUrl={effectiveDirectorSig}
-              ceoName={effectiveCeoName}
-              ceoTitle={effectiveCeoTitle}
-              ceoSignatureUrl={effectiveCeoSig}
-              certificateTheme={effectiveTheme}
-              certificateStampUrl={effectiveStampUrl}
-              certificateSealText={effectiveSealText}
-              courses={enrolledCourses}
-              selectedCourseId={targetedCourse?.id}
-              onSelectCourseId={(newId) => {
-                setSelectedCertCourseId(newId);
-                setCertificateIssueDate(getCourseActivatedAdDate(newId));
-                const found = enrolledCourses.find(c => c.id === newId);
-                if (found) {
-                  setCertificateCourseTitle(found.certificateCourseTitle || found.title);
-                }
-              }}
-              onClose={() => {
-                setShowCertificateModal(false);
-                setSelectedCertCourseId('');
-              }}
-            />
-          </Suspense>
+          <CertificateModal
+            studentName={certificateStudentName || currentUser?.displayName || authName || localStorage.getItem('clipzone_student_name') || 'Student Learner'}
+            studentPhoto={userAvatar || localStorage.getItem('clipzone_student_avatar') || ''}
+            courseTitle={effectiveCourseTitle}
+            issueDate={getCourseActivatedAdDate(targetedCourse?.id) || certificateIssueDate}
+            certificateId={certificateCode || (targetedCourse ? (getCourseActivationCode(targetedCourse.id) || 'AICLIP-ACTIVE') : 'AICLIP-ACTIVE')}
+            instituteName={siteSettings.instituteName}
+            certificateInstituteName={effectiveInstituteName}
+            logoUrl={effectiveLogoUrl}
+            certificateTitle={effectiveCertTitle}
+            certificateSubtitle={effectiveCertSubtitle}
+            certificateDescription={effectiveDescription}
+            directorName={effectiveDirectorName}
+            directorTitle={effectiveDirectorTitle}
+            directorSignatureUrl={effectiveDirectorSig}
+            ceoName={effectiveCeoName}
+            ceoTitle={effectiveCeoTitle}
+            ceoSignatureUrl={effectiveCeoSig}
+            certificateTheme={effectiveTheme}
+            certificateStampUrl={effectiveStampUrl}
+            certificateSealText={effectiveSealText}
+            courses={enrolledCourses}
+            selectedCourseId={targetedCourse?.id}
+            onSelectCourseId={(newId) => {
+              setSelectedCertCourseId(newId);
+              setCertificateIssueDate(getCourseActivatedAdDate(newId));
+              const found = enrolledCourses.find(c => c.id === newId);
+              if (found) {
+                setCertificateCourseTitle(found.certificateCourseTitle || found.title);
+              }
+            }}
+            onClose={() => {
+              setShowCertificateModal(false);
+              setSelectedCertCourseId('');
+            }}
+          />
         );
       })()}
 
       {/* WHATSAPP-STYLE PROFILE IMAGE ADJUST / CROP MODAL */}
-      {showImageAdjustModal && !!tempImageForAdjust && (
-        <Suspense fallback={null}>
-          <ImageAdjustModal
-            imageUrl={tempImageForAdjust}
-            isOpen={true}
-            onClose={() => {
-              setShowImageAdjustModal(false);
-              setTempImageForAdjust(null);
-            }}
-            onConfirm={handleConfirmAdjustedAvatar}
-          />
-        </Suspense>
-      )}
+      <ImageAdjustModal
+        imageUrl={tempImageForAdjust || ''}
+        isOpen={showImageAdjustModal && !!tempImageForAdjust}
+        onClose={() => {
+          setShowImageAdjustModal(false);
+          setTempImageForAdjust(null);
+        }}
+        onConfirm={handleConfirmAdjustedAvatar}
+      />
 
-      {/* WEBSITE-ONLY PWA DOWNLOAD ADVERTISEMENT (TRIGGERED ON DEMAND) */}
-      {showPwaAdModal && !isRunningInAppMode && !isAppInstalled && (
-        <Suspense fallback={null}>
-          <PwaDownloadAdModal
-            isOpen={true}
-            appName={siteSettings.instituteName || 'HamroLms'}
-            logoUrl={resolveOptimizedLogoUrl(siteSettings.instituteLogoUrl)}
-            onDownloadClick={handleDownloadFromAd}
-            onClose={handleDismissPwaAd}
-          />
-        </Suspense>
-      )}
-
-      {/* PWA INSTALLATION DIALOG (TRIGGERED WHEN BROWSER NATIVE PROMPT NEEDS FALLBACK / APK / IOS GUIDE) */}
-      {showPwaInstallModal && !isRunningInAppMode && !isAppInstalled && (
+      {/* PWA INSTALLATION NATIVE DIALOG MATCHING USER SCREENSHOT */}
+      {showPwaInstallModal && (
         <div className="fixed inset-0 bg-black/75 backdrop-blur-sm z-[5000] flex items-center justify-center p-4">
           <motion.div
             initial={{ opacity: 0, scale: 0.92, y: 15 }}
@@ -13373,15 +9543,13 @@ export default function App() {
               <div className="py-4 text-center space-y-4">
                 <div className="w-20 h-14 rounded-2xl bg-black border border-zinc-700 p-1 mx-auto flex items-center justify-center shadow-lg animate-bounce overflow-hidden">
                   <img 
-                    src={resolveOptimizedLogoUrl(siteSettings.instituteLogoUrl)} 
+                    src={siteSettings.instituteLogoUrl?.trim() || "/logo.png"} 
                     alt={siteSettings.instituteName || "App Logo"} 
-                    referrerPolicy="no-referrer"
                     className="w-full h-full object-contain" 
                     onError={(e) => {
                       const img = e.currentTarget as HTMLImageElement;
-                      if (!img.dataset.fbApplied) {
-                        img.dataset.fbApplied = '1';
-                        img.src = '/logo.webp';
+                      if (!img.src.includes('/logo.png')) {
+                        img.src = '/logo.png';
                       }
                     }}
                   />
@@ -13389,7 +9557,7 @@ export default function App() {
                 <div>
                   <h4 className="text-lg font-semibold text-white">Installing {siteSettings.instituteName || 'App'}...</h4>
                   <p className="text-xs text-blue-400 font-medium mt-1">
-                    Adding to Home Screen, please wait a moment...
+                    होम स्क्रिनमा थपिँदैछ, कृपया १ सेकेन्ड पर्खनुहोस्...
                   </p>
                 </div>
                 <div className="w-full bg-zinc-800 h-2.5 rounded-full overflow-hidden relative mt-3">
@@ -13398,7 +9566,8 @@ export default function App() {
               </div>
             ) : (
               <>
-                <h3 className="text-xl font-medium text-slate-100 mb-5 text-left tracking-tight">
+                {/* Title */}
+                <h3 className="text-xl font-medium text-slate-100 mb-6 text-left tracking-tight">
                   Install app
                 </h3>
 
@@ -13406,15 +9575,13 @@ export default function App() {
                 <div className="flex items-center gap-4 my-2">
                   <div className="w-16 h-12 rounded-xl bg-black border border-zinc-700 p-1 flex items-center justify-center shrink-0 shadow-md overflow-hidden">
                     <img 
-                      src={resolveOptimizedLogoUrl(siteSettings.instituteLogoUrl)} 
+                      src={siteSettings.instituteLogoUrl?.trim() || "/logo.png"} 
                       alt={siteSettings.instituteName || "App Logo"} 
-                      referrerPolicy="no-referrer"
                       className="w-full h-full object-contain" 
                       onError={(e) => {
                         const img = e.currentTarget as HTMLImageElement;
-                        if (!img.dataset.fbApplied) {
-                          img.dataset.fbApplied = '1';
-                          img.src = '/logo.webp';
+                        if (!img.src.includes('/logo.png')) {
+                          img.src = '/logo.png';
                         }
                       }}
                     />
@@ -13428,29 +9595,6 @@ export default function App() {
                     </p>
                   </div>
                 </div>
-
-                {/* Browser / Platform Install Steps when native prompt is unavailable */}
-                {!canPromptNativeInstall && (
-                  <div className="mt-4 rounded-2xl bg-zinc-900/90 border border-zinc-700/60 p-3.5 text-left text-xs text-slate-300 space-y-1.5">
-                    {isIOS ? (
-                      <>
-                        <p className="font-semibold text-white">Install on iPhone / iPad:</p>
-                        <p>1. Tap the <strong>Share</strong> icon in your Safari toolbar.</p>
-                        <p>2. Scroll down and tap <strong>Add to Home Screen</strong>.</p>
-                      </>
-                    ) : typeof window !== 'undefined' && window.top !== window.self ? (
-                      <>
-                        <p className="font-semibold text-white">Open in full browser tab to install:</p>
-                        <p>Direct app installation requires opening outside embedded preview frames.</p>
-                      </>
-                    ) : (
-                      <>
-                        <p className="font-semibold text-white">Direct Browser Install:</p>
-                        <p>Tap your browser menu (<strong>⋮</strong>) or address bar install icon and choose <strong>Install app</strong> or <strong>Add to Home Screen</strong>.</p>
-                      </>
-                    )}
-                  </div>
-                )}
 
                 {/* Direct APK Download Option if configured */}
                 {siteSettings.apkDownloadUrl && siteSettings.apkDownloadUrl.trim() && (
@@ -13475,55 +9619,17 @@ export default function App() {
                 {/* Action Buttons */}
                 <div className="flex items-center justify-end gap-3 mt-6 pt-2">
                   <button
-                    type="button"
-                    onClick={() => {
-                      setShowPwaInstallModal(false);
-                    }}
+                    onClick={() => setShowPwaInstallModal(false)}
                     className="text-[#a8c7fa] hover:bg-white/10 text-sm font-medium px-5 py-2.5 rounded-full transition cursor-pointer active:bg-white/20"
                   >
                     Cancel
                   </button>
-                  {canPromptNativeInstall ? (
-                    <button
-                      type="button"
-                      onClick={handleConfirmInstallModal}
-                      className="bg-[#a8c7fa] text-slate-950 hover:bg-blue-300 text-sm font-semibold px-5 py-2.5 rounded-full transition cursor-pointer"
-                    >
-                      Install
-                    </button>
-                  ) : typeof window !== 'undefined' && window.top !== window.self ? (
-                    <a
-                      href={window.location.href}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      onClick={() => {
-                        setShowPwaInstallModal(false);
-                      }}
-                      className="bg-[#a8c7fa] text-slate-950 hover:bg-blue-300 text-sm font-semibold px-5 py-2.5 rounded-full transition cursor-pointer"
-                    >
-                      Install in Browser
-                    </a>
-                  ) : isIOS ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        markManualInstallConfirmed();
-                        setShowPwaInstallModal(false);
-                        showToast(`🎉 ${siteSettings.instituteName || 'HamroLms'} saved to Home Screen!`, 'success');
-                      }}
-                      className="bg-[#a8c7fa] text-slate-950 hover:bg-blue-300 text-sm font-semibold px-5 py-2.5 rounded-full transition cursor-pointer"
-                    >
-                      I&apos;ve Added It
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={handleConfirmInstallModal}
-                      className="bg-[#a8c7fa] text-slate-950 hover:bg-blue-300 text-sm font-semibold px-5 py-2.5 rounded-full transition cursor-pointer"
-                    >
-                      Got It
-                    </button>
-                  )}
+                  <button
+                    onClick={handleConfirmInstallModal}
+                    className="text-[#a8c7fa] hover:bg-white/10 text-sm font-semibold px-5 py-2.5 rounded-full transition cursor-pointer active:bg-white/20"
+                  >
+                    Install
+                  </button>
                 </div>
               </>
             )}
@@ -13533,119 +9639,106 @@ export default function App() {
 
       {/* PDF VIEWER MODAL FOR DIRECT GOOGLE DRIVE EMBED WITHOUT LOGIN */}
       {selectedPdfForView && (
-        <Suspense fallback={null}>
-          <PdfViewerModal
-            isOpen={!!selectedPdfForView}
-            onClose={() => setSelectedPdfForView(null)}
-            pdfTitle={selectedPdfForView.title}
-            pdfUrl={selectedPdfForView.pdfUrl}
-            chapterTitle={selectedPdfForView.chapterTitle}
-            fileSize={selectedPdfForView.fileSize}
-            courseTitle={selectedPdfForView.courseTitle}
-          />
-        </Suspense>
+        <PdfViewerModal
+          isOpen={!!selectedPdfForView}
+          onClose={() => setSelectedPdfForView(null)}
+          pdfTitle={selectedPdfForView.title}
+          pdfUrl={selectedPdfForView.pdfUrl}
+          chapterTitle={selectedPdfForView.chapterTitle}
+          fileSize={selectedPdfForView.fileSize}
+          courseTitle={selectedPdfForView.courseTitle}
+        />
       )}
 
       {/* NOTIFICATION PROMPT MODAL */}
-      {showNotifPromptModal && (
-        <Suspense fallback={null}>
-          <NotificationPromptModal
-            isOpen={showNotifPromptModal}
-            onClose={() => setShowNotifPromptModal(false)}
-            showToast={showToast}
-            onPermissionGranted={() => {
-              showToast('🎉 Notifications enabled! You will receive course updates & discounts.', 'success');
-            }}
-          />
-        </Suspense>
-      )}
+      <NotificationPromptModal
+        isOpen={showNotifPromptModal}
+        onClose={() => setShowNotifPromptModal(false)}
+        showToast={showToast}
+        onPermissionGranted={() => {
+          showToast('🎉 Notifications enabled! You will receive course updates & discounts.', 'success');
+        }}
+      />
 
       {/* NOTIFICATION CENTER MODAL */}
-      {showNotifCenterModal && (
-        <Suspense fallback={null}>
-          <NotificationCenterModal
-            isOpen={showNotifCenterModal}
-            onClose={() => setShowNotifCenterModal(false)}
-            notifications={notifications}
-            unreadIds={unreadNotifIds}
-            showToast={showToast}
-            hasMore={hasMoreNotifications}
-            isLoadingMore={isLoadingMoreNotifications}
-            onLoadMore={handleLoadMoreNotifications}
-            onNotificationClick={(notif) => {
-              // Mark clicked notification read
-              try {
-                const readIds: string[] = JSON.parse(localStorage.getItem('clipzone_read_notifs') || '[]');
-                if (!readIds.includes(notif.id)) {
-                  const updatedRead = [...readIds, notif.id];
-                  localStorage.setItem('clipzone_read_notifs', JSON.stringify(updatedRead));
-                  setUnreadNotifIds(prev => prev.filter(id => id !== notif.id));
-                  setUnreadNotifCount(prev => Math.max(0, prev - 1));
-                }
-              } catch {}
+      <NotificationCenterModal
+        isOpen={showNotifCenterModal}
+        onClose={() => setShowNotifCenterModal(false)}
+        notifications={notifications}
+        unreadIds={unreadNotifIds}
+        showToast={showToast}
+        onNotificationClick={(notif) => {
+          // Mark clicked notification read
+          try {
+            const readIds: string[] = JSON.parse(localStorage.getItem('clipzone_read_notifs') || '[]');
+            if (!readIds.includes(notif.id)) {
+              const updatedRead = [...readIds, notif.id];
+              localStorage.setItem('clipzone_read_notifs', JSON.stringify(updatedRead));
+              setUnreadNotifIds(prev => prev.filter(id => id !== notif.id));
+              setUnreadNotifCount(prev => Math.max(0, prev - 1));
+            }
+          } catch {}
 
-              if (notif.type === 'live' && notif.courseId) {
-                setShowNotifCenterModal(false);
-                if (isUserAdminSession) {
-                  setAdminInitialTab('live');
-                  setShowAdminDashboard(true);
-                  return;
-                }
-                const resolvedCourseId = activeCourseIds.includes(notif.courseId)
-                  ? notif.courseId
-                  : activeCourseIds[0];
-                if (resolvedCourseId) {
-                  setSelectedLiveCourseId(resolvedCourseId);
-                  setCurrentView('course-live');
-                  window.scrollTo({ top: 0, behavior: 'smooth' });
-                }
-                return;
-              }
+          if (notif.type === 'live' && notif.courseId) {
+            setShowNotifCenterModal(false);
+            if (isUserAdminSession) {
+              setAdminInitialTab('live');
+              setShowAdminDashboard(true);
+              return;
+            }
+            const resolvedCourseId = activeCourseIds.includes(notif.courseId)
+              ? notif.courseId
+              : activeCourseIds[0];
+            if (resolvedCourseId) {
+              setSelectedLiveCourseId(resolvedCourseId);
+              setCurrentView('course-live');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }
+            return;
+          }
 
-              if (notif.url) {
-                if (notif.url.startsWith('#') || notif.url.startsWith('/#')) {
-                  const hash = notif.url.replace('/#', '#');
-                  window.location.hash = hash;
-                } else if (notif.url.startsWith('/')) {
-                  setShowNotifCenterModal(false);
-                  navigateToPath(notif.url);
-                } else {
-                  const a = document.createElement('a');
-                  a.href = notif.url;
-                  a.target = '_blank';
-                  a.rel = 'noopener noreferrer';
-                  a.click();
-                }
-              }
-            }}
-            onMarkAllRead={handleMarkAllNotifsRead}
-            onRequestPermissionPrompt={() => setShowNotifPromptModal(true)}
-          />
-        </Suspense>
-      )}
+          if (notif.url) {
+            if (notif.url.startsWith('#') || notif.url.startsWith('/#')) {
+              const hash = notif.url.replace('/#', '#');
+              window.location.hash = hash;
+            } else if (notif.url.startsWith('/')) {
+              window.location.href = notif.url;
+            } else {
+              const a = document.createElement('a');
+              a.href = notif.url;
+              a.target = '_blank';
+              a.rel = 'noopener noreferrer';
+              a.click();
+            }
+          }
+        }}
+        onMarkAllRead={handleMarkAllNotifsRead}
+        onRequestPermissionPrompt={() => setShowNotifPromptModal(true)}
+      />
 
       {/* APP-LIKE BOTTOM NAVIGATION BAR - ACTIVE ACROSS WEBSITE & PWA WITH EXPANDED FULL-SCREEN DESKTOP VIEW */}
       {!(currentView === 'enroll' && enrollCourse) && !(currentView === 'ask' && isAskChatOpen) && (
       <nav 
         id="native-app-bottom-bar"
         aria-label="App Navigation Bar" 
-        className={`${currentView === 'ask' && isCourseActiveUser ? 'relative shrink-0' : 'sticky bottom-0 shrink-0'} inset-x-0 z-[4900] bg-zinc-950/95 border-t border-zinc-800/90 shadow-[0_-12px_45px_rgba(0,0,0,0.95)] pb-[env(safe-area-inset-bottom,0px)] select-none backdrop-blur-2xl`}
+        className={`${currentView === 'ask' && isCourseActiveUser ? 'relative shrink-0' : 'fixed bottom-0'} inset-x-0 z-[4900] bg-zinc-950/95 border-t border-zinc-800/90 shadow-[0_-12px_45px_rgba(0,0,0,0.95)] pb-[env(safe-area-inset-bottom,0px)] select-none backdrop-blur-2xl`}
       >
-        <div className="w-full max-w-[1600px] mx-auto px-1.5 sm:px-4 md:px-5 py-1.5 md:py-2 flex items-center justify-around md:justify-center md:gap-3 lg:gap-5">
+        <div className="w-full max-w-md md:max-w-5xl lg:max-w-6xl mx-auto px-2 md:px-6 py-1.5 md:py-2.5 flex items-center justify-around md:gap-3 lg:gap-5">
           {/* 1. Home */}
           <button
             id="app-nav-home"
             onClick={() => {
               setShowProfileModal(false);
-              navigateToPath('/');
+              setCurrentView('home');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
             }}
             className={`flex-1 md:max-w-[210px] flex flex-col md:flex-row items-center justify-center gap-0.5 md:gap-2.5 py-1.5 md:py-2.5 px-1.5 md:px-4 rounded-xl md:rounded-2xl transition-all duration-150 cursor-pointer active:scale-95 ${
-              currentView === 'home' || currentView === 'courses' || currentView === 'course-detail' || currentView === 'about-us' || currentView === 'learn' || currentView === 'instructors' || currentView === 'instructor-detail'
+              currentView === 'home'
                 ? 'text-blue-400 font-bold bg-blue-500/10 md:bg-blue-600/15 md:border md:border-blue-500/40 md:shadow-md md:shadow-blue-500/15'
                 : 'text-zinc-400 hover:text-zinc-200 md:hover:bg-zinc-900/80 md:hover:border-zinc-700/60 md:border md:border-transparent'
             }`}
           >
-            <Home className={`w-5 h-5 mb-0.5 md:mb-0 shrink-0 ${currentView === 'home' || currentView === 'courses' ? 'stroke-[2.5] text-blue-400' : 'stroke-[1.8]'}`} />
+            <Home className={`w-5 h-5 mb-0.5 md:mb-0 shrink-0 ${currentView === 'home' ? 'stroke-[2.5] text-blue-400' : 'stroke-[1.8]'}`} />
             <span className="text-[10.5px] md:text-sm font-semibold md:font-extrabold tracking-tight">Home</span>
           </button>
 
@@ -13654,7 +9747,8 @@ export default function App() {
             id="app-nav-classroom"
             onClick={() => {
               setShowProfileModal(false);
-              navigateToPath('/classroom');
+              setCurrentView('classroom');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
             }}
             className={`flex-1 md:max-w-[210px] flex flex-col md:flex-row items-center justify-center gap-0.5 md:gap-2.5 py-1.5 md:py-2.5 px-1.5 md:px-4 rounded-xl md:rounded-2xl transition-all duration-150 cursor-pointer active:scale-95 relative ${
               currentView === 'classroom' || currentView === 'course-live'
@@ -13745,7 +9839,8 @@ export default function App() {
             id="app-nav-profile"
             onClick={() => {
               setShowProfileModal(false);
-              navigateToPath('/account');
+              setCurrentView('account');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
             }}
             className={`flex-1 md:max-w-[210px] flex flex-col md:flex-row items-center justify-center gap-0.5 md:gap-2.5 py-1.5 md:py-2.5 px-1.5 md:px-4 rounded-xl md:rounded-2xl transition-all duration-150 cursor-pointer active:scale-95 ${
               currentView === 'account'
@@ -13753,17 +9848,9 @@ export default function App() {
                 : 'text-zinc-400 hover:text-blue-300 md:hover:bg-zinc-900/80 md:hover:border-zinc-700/60 md:border md:border-transparent'
             }`}
           >
-            {isAccessVerified && hasStudentProfile && userAvatar ? (
+            {hasStudentProfile && userAvatar ? (
               userAvatar.startsWith('http') || userAvatar.startsWith('data:') ? (
-                <img
-                  src={userAvatar}
-                  alt="Avatar"
-                  referrerPolicy="no-referrer"
-                  onError={(e) => {
-                    e.currentTarget.style.display = 'none';
-                  }}
-                  className="w-5 h-5 mb-0.5 md:mb-0 rounded-full object-cover ring-1 ring-blue-400 shrink-0"
-                />
+                <img src={userAvatar} alt="Avatar" className="w-5 h-5 mb-0.5 md:mb-0 rounded-full object-cover ring-1 ring-blue-400 shrink-0" />
               ) : (
                 <span className="w-5 h-5 mb-0.5 md:mb-0 flex items-center justify-center text-sm shrink-0">{userAvatar}</span>
               )

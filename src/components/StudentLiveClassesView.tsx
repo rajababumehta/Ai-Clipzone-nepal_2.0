@@ -107,9 +107,6 @@ export const StudentLiveClassesView: React.FC<StudentLiveClassesViewProps> = ({
 }) => {
   const [classes, setClasses] = useState<LiveClassItem[]>([]);
   const [isLoading, setIsLoading] = useState(true);
-  const [hasMoreClasses, setHasMoreClasses] = useState(false);
-  const [nextCursor, setNextCursor] = useState<number | string | null>(null);
-  const [isLoadingMore, setIsLoadingMore] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [adminViewMode, setAdminViewMode] = useState<'manage' | 'student'>(() =>
     canManageLiveClasses ? 'manage' : 'student'
@@ -131,42 +128,21 @@ export const StudentLiveClassesView: React.FC<StudentLiveClassesViewProps> = ({
 
   const notifPermission = isNotificationSupported() ? getNotificationPermission() : 'denied';
 
-  const loadClasses = useCallback(async (append = false) => {
-    if (append) {
-      if (isLoadingMore || !hasMoreClasses) return;
-      setIsLoadingMore(true);
-    } else {
-      setIsLoading(true);
-    }
+  const loadClasses = useCallback(async () => {
+    setIsLoading(true);
     try {
-      const res = await fetchLiveClasses({
-        limit: 15,
-        startAfter: append ? nextCursor : null,
-      });
-      const incoming = res.classes || [];
-      setClasses((prev) => {
-        if (!append) return incoming;
-        const map = new Map<string, LiveClassItem>();
-        prev.forEach((c) => map.set(c.id, c));
-        incoming.forEach((c) => map.set(c.id, c));
-        return Array.from(map.values());
-      });
-      setHasMoreClasses(Boolean(res.hasMore));
-      setNextCursor(res.nextCursor ?? null);
+      const res = await fetchLiveClasses();
+      setClasses(res.classes || []);
     } catch (err: any) {
       showToast(err?.message || 'Unable to load live classes right now', 'error');
     } finally {
-      if (append) {
-        setIsLoadingMore(false);
-      } else {
-        setIsLoading(false);
-      }
+      setIsLoading(false);
     }
-  }, [showToast, isLoadingMore, hasMoreClasses, nextCursor]);
+  }, [showToast]);
 
   useEffect(() => {
-    void loadClasses(false);
-  }, [activeCourseIds.join(',')]);
+    loadClasses();
+  }, [loadClasses, activeCourseIds.join(',')]);
 
   // Real-time 1s ticker for live countdown timers and automatic join window updates
   useEffect(() => {
@@ -583,7 +559,7 @@ export const StudentLiveClassesView: React.FC<StudentLiveClassesViewProps> = ({
 
             <button
               type="button"
-              onClick={() => void loadClasses(false)}
+              onClick={loadClasses}
               disabled={isLoading}
               className="px-3.5 py-2.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-bold text-zinc-200 flex items-center gap-1.5 cursor-pointer"
             >
@@ -697,18 +673,6 @@ export const StudentLiveClassesView: React.FC<StudentLiveClassesViewProps> = ({
             </div>
           ) : (
             pastClasses.map((cls) => renderClassCard(cls, false))
-          )}
-          {hasMoreClasses && (
-            <div className="pt-2 flex justify-center">
-              <button
-                type="button"
-                onClick={() => void loadClasses(true)}
-                disabled={isLoadingMore}
-                className="px-4 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-blue-300 text-xs font-bold cursor-pointer disabled:opacity-50"
-              >
-                {isLoadingMore ? 'Loading more classes...' : 'Load More Live Classes'}
-              </button>
-            </div>
           )}
         </div>
       ) : (

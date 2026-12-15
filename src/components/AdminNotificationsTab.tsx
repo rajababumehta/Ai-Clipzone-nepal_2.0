@@ -17,8 +17,6 @@ import {
 } from 'lucide-react';
 import { PushNotificationItem } from '../types';
 import { showNativeNotification, requestNotificationPermission } from '../utils/notifications';
-import { fetchNotificationLogsPage, mergeUniqueById, type NotificationDeliveryLog } from '../services/lmsDataService';
-import type { DocumentData, QueryDocumentSnapshot } from 'firebase/firestore';
 
 interface AdminNotificationsTabProps {
   notifications?: PushNotificationItem[];
@@ -27,9 +25,6 @@ interface AdminNotificationsTabProps {
   showToast: (msg: string, type: 'success' | 'info' | 'error') => void;
   instituteName?: string;
   instituteLogoUrl?: string;
-  hasMore?: boolean;
-  isLoadingMore?: boolean;
-  onLoadMore?: () => void | Promise<void>;
 }
 
 export const AdminNotificationsTab: React.FC<AdminNotificationsTabProps> = ({
@@ -38,10 +33,7 @@ export const AdminNotificationsTab: React.FC<AdminNotificationsTabProps> = ({
   onDeleteNotification,
   showToast: showToastProp,
   instituteName = 'HamroLms',
-  instituteLogoUrl = '/pwa-192x192.png',
-  hasMore = false,
-  isLoadingMore = false,
-  onLoadMore
+  instituteLogoUrl = '/pwa-192x192.png'
 }) => {
   const showToast = (msg: string, type: 'success' | 'info' | 'error' = 'info') => {
     if (typeof showToastProp === 'function') {
@@ -60,56 +52,34 @@ export const AdminNotificationsTab: React.FC<AdminNotificationsTabProps> = ({
   const [target, setTarget] = useState<'all' | 'students'>('all');
   const [isSending, setIsSending] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
-  const [showLogs, setShowLogs] = useState(false);
-  const [deliveryLogs, setDeliveryLogs] = useState<NotificationDeliveryLog[]>([]);
-  const [logsCursor, setLogsCursor] = useState<QueryDocumentSnapshot<DocumentData> | null>(null);
-  const [hasMoreLogs, setHasMoreLogs] = useState(false);
-  const [isLoadingLogs, setIsLoadingLogs] = useState(false);
-
-  const loadDeliveryLogs = async (loadMore = false) => {
-    setIsLoadingLogs(true);
-    try {
-      const page = await fetchNotificationLogsPage({
-        cursor: loadMore ? logsCursor : null,
-        pageSize: 15,
-      });
-      setDeliveryLogs((prev) => (loadMore ? mergeUniqueById(prev, page.items) : page.items));
-      setLogsCursor(page.nextCursor);
-      setHasMoreLogs(page.hasMore);
-    } catch {
-      showToast('Could not load delivery logs.', 'error');
-    } finally {
-      setIsLoadingLogs(false);
-    }
-  };
 
   // Quick Preset Handlers
   const applyPreset = (presetType: 'discount' | 'welcome' | 'course' | 'announcement') => {
     switch (presetType) {
       case 'discount':
-        setTitle('🎉 Special Offer: 50% OFF AI Masterclass!');
-        setBody('For a limited time, get the AI Video Editing & 30+ AI Tools course for only Rs. 449. Reserve your seat today!');
+        setTitle('🎉 महा-छुट: AI Masterclass मा ५०% विशेष छुट!');
+        setBody('सीमित अवधिको लागि AI भिडियो एडिटिङ र ३०+ AI टूल्स कोर्ष मात्र Rs. 449 मा उपलब्ध छ। अहिले नै आफ्नो सिट सुरक्षित गर्नुहोस्!');
         setType('discount');
         setBadge('50% OFF');
         setUrl('/#courses');
         break;
       case 'welcome':
-        setTitle('✨ Welcome to HamroLms!');
-        setBody('Start your AI learning journey today. Unlock premium video lessons, prompt packs, and verified certificates.');
+        setTitle('✨ HamroLms मा हार्दिक स्वागत छ!');
+        setBody('तपाईंको AI सिकाइ यात्रा आजै सुरु गर्नुहोस्। प्रिमियम भिडियोहरू, प्रोम्प्ट प्याक र सर्टिफिकेटहरू अन्लक गर्नुहोस्।');
         setType('welcome');
         setBadge('WELCOME');
         setUrl('/');
         break;
       case 'course':
-        setTitle('🔥 New Course: YouTube Blueprint Masterclass Live!');
-        setBody('Our complete blueprint course on launching a YouTube channel and growing viral videos is now live. Check it out today!');
+        setTitle('🔥 नयाँ कोर्ष: YouTube Blueprint Masterclass Live!');
+        setBody('YouTube च्यानल सुरु गर्ने र भिडियो भाइरल बनाउने सम्पूर्ण ब्लुप्रिन्ट कोर्ष थपिएको छ। अहिले नै चेक गर्नुहोस्!');
         setType('course');
         setBadge('NEW COURSE');
         setUrl('/#courses');
         break;
       case 'announcement':
-        setTitle('📢 Important Notice: New Features & Updates!');
-        setBody('New PDF study notes, chapter playlists, and digital certificate verification have been added to HamroLms.');
+        setTitle('📢 आवश्यक सूचना: नयाँ फिचर तथा अपडेट!');
+        setBody('HamroLms पोर्टलमा नयाँ PDF नोट्स, च्याप्टर प्लेलिस्ट र डिजिटल सर्टिफिकेट भेरिफिकेसन थपिएको छ।');
         setType('announcement');
         setBadge('NOTICE');
         setUrl('/');
@@ -189,14 +159,14 @@ export const AdminNotificationsTab: React.FC<AdminNotificationsTabProps> = ({
         <div className="space-y-1">
           <div className="flex items-center gap-2">
             <h4 className="font-extrabold text-white text-sm">
-              Admin Push Notifications &amp; Broadcast Hub
+              Admin Push Notifications & Broadcast Hub (सूचना पठाउने प्रणाली)
             </h4>
             <span className="bg-purple-500/20 text-purple-300 border border-purple-500/40 text-[9px] font-black uppercase px-2 py-0.5 rounded-full">
-              PWA &amp; Mobile Push
+              PWA & Mobile Push
             </span>
           </div>
           <p className="text-[11px] text-zinc-300 leading-relaxed">
-            Notifications sent here will appear immediately on user browsers and PWA mobile screens and remain saved in the app <strong>Notification Center</strong>.
+            यहाँबाट पठाइएका सूचनाहरू प्रयोगकर्ताको ब्राउजर/PWA मोबाइल स्क्रिनमा तत्काल देखा पर्नेछन् र एपको <strong>Notification Center</strong> मा पनि सुरक्षित रहनेछन्।
           </p>
         </div>
       </div>
@@ -205,7 +175,7 @@ export const AdminNotificationsTab: React.FC<AdminNotificationsTabProps> = ({
       <div>
         <h4 className="text-xs font-black uppercase text-zinc-400 tracking-wider mb-2.5 flex items-center gap-1.5">
           <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-          Quick Preset Templates
+          Quick Preset Templates (द्रुत टेम्प्लेटहरू)
         </h4>
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
           <button
@@ -217,7 +187,7 @@ export const AdminNotificationsTab: React.FC<AdminNotificationsTabProps> = ({
               <Tag className="w-3.5 h-3.5" /> 50% Special Discount
             </div>
             <p className="text-[10px] text-zinc-400 mt-1 line-clamp-1 group-hover:text-zinc-200">
-              Special discount &amp; coupon offer
+              महा-छुट र कुपन कोड अफर
             </p>
           </button>
 
@@ -230,7 +200,7 @@ export const AdminNotificationsTab: React.FC<AdminNotificationsTabProps> = ({
               <Sparkles className="w-3.5 h-3.5" /> Welcome Greeting
             </div>
             <p className="text-[10px] text-zinc-400 mt-1 line-clamp-1 group-hover:text-zinc-200">
-              Welcome message &amp; quick guide
+              स्वागत सन्देश र प्रारम्भिक गाइड
             </p>
           </button>
 
@@ -243,7 +213,7 @@ export const AdminNotificationsTab: React.FC<AdminNotificationsTabProps> = ({
               <BookOpen className="w-3.5 h-3.5" /> New Course Launch
             </div>
             <p className="text-[10px] text-zinc-400 mt-1 line-clamp-1 group-hover:text-zinc-200">
-              New AI masterclass &amp; chapters
+              नयाँ AI मास्टरक्लास र च्याप्टर
             </p>
           </button>
 
@@ -256,7 +226,7 @@ export const AdminNotificationsTab: React.FC<AdminNotificationsTabProps> = ({
               <AlertCircle className="w-3.5 h-3.5" /> Important Notice
             </div>
             <p className="text-[10px] text-zinc-400 mt-1 line-clamp-1 group-hover:text-zinc-200">
-              Platform news &amp; feature updates
+              संस्थागत जानकारी र अपडेटहरू
             </p>
           </button>
         </div>
@@ -273,13 +243,13 @@ export const AdminNotificationsTab: React.FC<AdminNotificationsTabProps> = ({
           {/* Title */}
           <div>
             <label className="block text-xs font-bold text-zinc-300 mb-1">
-              Notification Title *
+              Notification Title (शीर्षक) *
             </label>
             <input
               type="text"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              placeholder="e.g. 🎉 Special Offer: 50% OFF AI Masterclass!"
+              placeholder="e.g. 🎉 महा-छुट: AI Masterclass मा ५०% छुट!"
               required
               className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-3.5 py-2.5 text-sm text-white focus:border-purple-500 focus:outline-hidden transition"
             />
@@ -288,13 +258,13 @@ export const AdminNotificationsTab: React.FC<AdminNotificationsTabProps> = ({
           {/* Body */}
           <div>
             <label className="block text-xs font-bold text-zinc-300 mb-1">
-              Message Body *
+              Message Body (सन्देश विवरण) *
             </label>
             <textarea
               rows={3}
               value={body}
               onChange={(e) => setBody(e.target.value)}
-              placeholder="e.g. For a limited time, get the 30+ AI Tools course for only Rs. 449. Enroll today!"
+              placeholder="e.g. सीमित अवधिको लागि ३०+ AI टूल्स कोर्ष मात्र Rs. 449 मा पाउनुहोस्। आजै दर्ता गरी लाभ उठाउनुहोस्।"
               required
               className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-3.5 py-2.5 text-xs text-white focus:border-purple-500 focus:outline-hidden transition resize-none leading-relaxed"
             />
@@ -304,7 +274,7 @@ export const AdminNotificationsTab: React.FC<AdminNotificationsTabProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-bold text-zinc-300 mb-1">
-                Category / Type
+                Category / Type (प्रकार)
               </label>
               <select
                 value={type}
@@ -318,17 +288,17 @@ export const AdminNotificationsTab: React.FC<AdminNotificationsTabProps> = ({
                 }}
                 className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-3.5 py-2.5 text-xs text-white focus:border-purple-500 focus:outline-hidden transition cursor-pointer"
               >
-                <option value="discount">🎁 Discount / Offer</option>
-                <option value="welcome">✨ Welcome Greeting</option>
-                <option value="course">🎓 Course Launch</option>
-                <option value="announcement">📢 Announcement</option>
-                <option value="general">💡 General Update</option>
+                <option value="discount">🎁 Discount / Offer (छुट)</option>
+                <option value="welcome">✨ Welcome Greeting (स्वागत)</option>
+                <option value="course">🎓 Course Launch (नयाँ कोर्ष)</option>
+                <option value="announcement">📢 Announcement (सूचना)</option>
+                <option value="general">💡 General Update (सामान्य)</option>
               </select>
             </div>
 
             <div>
               <label className="block text-xs font-bold text-zinc-300 mb-1">
-                Badge / Tag
+                Badge / Tag (ब्याज/ट्याग)
               </label>
               <input
                 type="text"
@@ -344,7 +314,7 @@ export const AdminNotificationsTab: React.FC<AdminNotificationsTabProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-bold text-zinc-300 mb-1">
-                Action URL / Link (Optional)
+                Action URL / Link (ऐच्छिक लिङ्क)
               </label>
               <input
                 type="text"
@@ -357,15 +327,15 @@ export const AdminNotificationsTab: React.FC<AdminNotificationsTabProps> = ({
 
             <div>
               <label className="block text-xs font-bold text-zinc-300 mb-1">
-                Target Audience
+                Target Audience (लक्षित समूह)
               </label>
               <select
                 value={target}
                 onChange={(e) => setTarget(e.target.value as any)}
                 className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-3.5 py-2.5 text-xs text-white focus:border-purple-500 focus:outline-hidden transition cursor-pointer"
               >
-                <option value="all">🌐 All App Users</option>
-                <option value="students">🎓 Enrolled Students Only</option>
+                <option value="all">🌐 All App Users (सबै प्रयोगकर्ताहरू)</option>
+                <option value="students">🎓 Enrolled Students Only (विद्यार्थीहरू मात्र)</option>
               </select>
             </div>
           </div>
@@ -383,7 +353,7 @@ export const AdminNotificationsTab: React.FC<AdminNotificationsTabProps> = ({
                 <Send className="w-4 h-4" />
               )}
               <span>
-                {isSending ? 'Sending Broadcast...' : 'Broadcast to All'}
+                {isSending ? 'Sending Broadcast...' : 'सबैलाई सूचना पठाउनुहोस् (Broadcast to All)'}
               </span>
             </button>
 
@@ -405,7 +375,7 @@ export const AdminNotificationsTab: React.FC<AdminNotificationsTabProps> = ({
             <div className="flex items-center justify-between mb-3">
               <h4 className="text-xs font-black uppercase text-zinc-400 tracking-wider flex items-center gap-1.5">
                 <Smartphone className="w-3.5 h-3.5 text-purple-400" />
-                Live Notification Preview
+                Live Notification Preview (पूर्वावलोकन)
               </h4>
               <span className="text-[10px] text-zinc-500">Android / iOS / Desktop</span>
             </div>
@@ -415,15 +385,11 @@ export const AdminNotificationsTab: React.FC<AdminNotificationsTabProps> = ({
               <div className="flex items-center justify-between text-[10px] text-zinc-400 pb-1.5 border-b border-zinc-800/80">
                 <div className="flex items-center gap-1.5">
                   <img
-                    src={instituteLogoUrl || '/logo.webp'}
+                    src={instituteLogoUrl || '/logo.png'}
                     alt="Logo"
                     className="w-3.5 h-3.5 rounded-md object-cover"
                     onError={(e) => {
-                      const img = e.currentTarget;
-                      if (!img.dataset.fbApplied) {
-                        img.dataset.fbApplied = '1';
-                        img.src = '/logo.webp';
-                      }
+                      (e.target as HTMLImageElement).src = '/logo.png';
                     }}
                   />
                   <span className="font-bold text-zinc-200">{instituteName}</span>
@@ -448,11 +414,11 @@ export const AdminNotificationsTab: React.FC<AdminNotificationsTabProps> = ({
                       </span>
                     )}
                     <h5 className="text-xs font-bold text-white truncate">
-                      {title || '🎉 Special Offer: 50% Discount on AI Courses!'}
+                      {title || '🎉 महा-छुट: ५०% Discount on AI Courses!'}
                     </h5>
                   </div>
                   <p className="text-[11px] text-zinc-300 leading-snug line-clamp-3">
-                    {body || 'For a limited time, get a special discount on 30+ AI tools and video editing courses.'}
+                    {body || 'सीमित अवधिको लागि ३०+ AI टूल्स र भिडियो एडिटिङ कोर्षमा विशेष छुट पाउनुहोस्।'}
                   </p>
                 </div>
               </div>
@@ -471,7 +437,7 @@ export const AdminNotificationsTab: React.FC<AdminNotificationsTabProps> = ({
               PWA Push Delivery:
             </div>
             <p className="text-[10px] leading-relaxed">
-              Once users install the PWA or enable notification permissions, this alert will be delivered even when the app is in the background.
+              प्रयोगकर्ताले PWA एप इन्स्टल गरेपछि वा सूचना अनुमति दिएपछि स्क्रिन बन्द वा एप ब्याकग्राउन्डमा हुँदा पनि यो अलर्ट बज्नेछ।
             </p>
           </div>
         </div>
@@ -484,20 +450,20 @@ export const AdminNotificationsTab: React.FC<AdminNotificationsTabProps> = ({
             <h4 className="text-xs font-black uppercase text-zinc-400 tracking-wider">
               📋 Sent Broadcasts History ({safeNotifications.length})
             </h4>
-            <span className="text-[10px] text-zinc-500">All notifications sent so far</span>
+            <span className="text-[10px] text-zinc-500">हालसम्म पठाइएका सूचनाहरू</span>
           </div>
         </div>
 
         {safeNotifications.length === 0 ? (
           <div className="py-8 text-center text-zinc-500">
             <Bell className="w-8 h-8 mx-auto mb-2 text-zinc-600" />
-            <p className="text-xs font-semibold">No broadcast sent yet</p>
-            <p className="text-[11px] text-zinc-600 mt-0.5">Send your first notification using the form above.</p>
+            <p className="text-xs font-semibold">कुनै सूचना पठाइएको छैन (No broadcast sent yet)</p>
+            <p className="text-[11px] text-zinc-600 mt-0.5">माथिको फर्मबाट पहिलो सूचना पठाउनुहोस्।</p>
           </div>
         ) : (
           <div className="divide-y divide-zinc-800/80 max-h-72 overflow-y-auto">
             {safeNotifications.map((notif) => {
-              const formattedDate = new Date(notif.createdAt).toLocaleDateString('en-US', {
+              const formattedDate = new Date(notif.createdAt).toLocaleDateString('ne-NP', {
                 month: 'short',
                 day: 'numeric',
                 hour: '2-digit',
@@ -569,106 +535,7 @@ export const AdminNotificationsTab: React.FC<AdminNotificationsTabProps> = ({
                 </div>
               );
             })}
-            {hasMore && onLoadMore && (
-              <div className="pt-3 pb-1 flex justify-center">
-                <button
-                  type="button"
-                  onClick={onLoadMore}
-                  disabled={isLoadingMore}
-                  className="px-4 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-purple-300 text-xs font-bold transition cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${isLoadingMore ? 'animate-spin' : ''}`} />
-                  <span>{isLoadingMore ? 'Loading older broadcasts...' : 'Load Older Broadcasts'}</span>
-                </button>
-              </div>
-            )}
           </div>
-        )}
-      </div>
-
-      {/* Paginated Delivery & Reminder Activity Logs (On-Demand) */}
-      <div className="bg-zinc-900/60 border border-zinc-800 rounded-2xl p-4 sm:p-5 space-y-3">
-        <div className="flex items-center justify-between flex-wrap gap-2">
-          <div>
-            <h4 className="text-xs font-black uppercase text-zinc-400 tracking-wider">
-              📜 Live Reminder & Delivery Logs ({deliveryLogs.length})
-            </h4>
-            <p className="text-[10px] text-zinc-500">
-              Loaded on-demand with cursor pagination (15 records/page) to conserve Firestore reads.
-            </p>
-          </div>
-          <div className="flex items-center gap-2">
-            {showLogs && (
-              <button
-                type="button"
-                onClick={() => void loadDeliveryLogs(false)}
-                disabled={isLoadingLogs}
-                className="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
-              >
-                <RefreshCw className={`w-3 h-3 ${isLoadingLogs ? 'animate-spin' : ''}`} />
-                <span>Refresh</span>
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => {
-                const next = !showLogs;
-                setShowLogs(next);
-                if (next && deliveryLogs.length === 0) {
-                  void loadDeliveryLogs(false);
-                }
-              }}
-              className="px-3 py-1.5 rounded-lg bg-purple-600/20 hover:bg-purple-600/30 border border-purple-500/40 text-purple-200 text-[11px] font-black cursor-pointer"
-            >
-              {showLogs ? 'Hide Logs' : 'Load Delivery Logs'}
-            </button>
-          </div>
-        </div>
-
-        {showLogs && (
-          isLoadingLogs && deliveryLogs.length === 0 ? (
-            <div className="py-6 text-center text-xs text-zinc-400 flex items-center justify-center gap-2">
-              <RefreshCw className="w-4 h-4 animate-spin text-purple-400" />
-              <span>Loading activity logs...</span>
-            </div>
-          ) : deliveryLogs.length === 0 ? (
-            <div className="py-6 text-center text-xs text-zinc-500">
-              No automated delivery logs recorded yet.
-            </div>
-          ) : (
-            <div className="divide-y divide-zinc-800/80 max-h-60 overflow-y-auto space-y-1">
-              {deliveryLogs.map((log) => (
-                <div key={log.id} className="py-2.5 flex items-center justify-between gap-3 text-xs">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded bg-blue-950 text-blue-300 border border-blue-500/30">
-                        {log.reminderType || 'alert'}
-                      </span>
-                      <span className="font-mono text-[11px] text-zinc-300 truncate">{log.deliveryKey}</span>
-                    </div>
-                    <p className="text-[10px] text-zinc-500 mt-0.5">
-                      Class: {log.liveClassId || 'N/A'} • Course: {log.courseId || 'N/A'}
-                    </p>
-                  </div>
-                  <span className="text-[10px] text-zinc-400 shrink-0">
-                    {log.createdAt ? new Date(log.createdAt).toLocaleString() : ''}
-                  </span>
-                </div>
-              ))}
-              {hasMoreLogs && (
-                <div className="pt-2.5 flex justify-center">
-                  <button
-                    type="button"
-                    onClick={() => void loadDeliveryLogs(true)}
-                    disabled={isLoadingLogs}
-                    className="px-4 py-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-purple-300 text-xs font-bold cursor-pointer disabled:opacity-50"
-                  >
-                    {isLoadingLogs ? 'Loading...' : 'Load Older Logs'}
-                  </button>
-                </div>
-              )}
-            </div>
-          )
         )}
       </div>
     </div>

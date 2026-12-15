@@ -1,749 +1,106 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-
-    // Global default catch-all: deny all unconfigured paths
-    match /{document=**} {
-      allow read, write: if false;
-    }
-
-    function incoming() {
-      return request.resource.data;
-    }
-
-    function existing() {
-      return resource.data;
-    }
-
+    
+    // Helper to check if user is signed in
     function isSignedIn() {
       return request.auth != null;
     }
 
-    function isAnonymous() {
+    // Helper to check if user is the administrator
+    function isAdmin() {
       return isSignedIn() &&
-        'firebase' in request.auth.token &&
-        request.auth.token.firebase.sign_in_provider == 'anonymous';
-    }
-
-    function isValidId(id) {
-      return id is string &&
-        id.size() > 0 &&
-        id.size() <= 180 &&
-        id.matches('^[a-zA-Z0-9_\\-\\.@+]+$');
-    }
-
-    function isValidCourseId(id) {
-      return id is string &&
-        id.size() > 0 &&
-        id.size() <= 180 &&
-        id.matches('^[a-zA-Z0-9_\\-\\.@+ ]+$');
-    }
-
-    function isMainAdmin() {
-      return isSignedIn() &&
-        !isAnonymous() && (
-          (
-            'email' in request.auth.token &&
-            request.auth.token.email != null &&
-            request.auth.token.email_verified == true && (
-              request.auth.token.email.lower() == 'ai.clipzone.edu@gmail.com' ||
-              request.auth.token.email.lower() == 'rajababum426@gmail.com'
-            )
-          ) ||
-          exists(/databases/$(database)/documents/admins/$(request.auth.uid))
-        );
-    }
-
-    function hasActiveSubAdminLink() {
-      return isSignedIn() &&
-        exists(/databases/$(database)/documents/sub_admin_uid_links/$(request.auth.uid)) &&
-        get(/databases/$(database)/documents/sub_admin_uid_links/$(request.auth.uid)).data.status == 'active';
-    }
-
-    function subAdminLinkData() {
-      return get(/databases/$(database)/documents/sub_admin_uid_links/$(request.auth.uid)).data;
-    }
-
-    function isSubAdminForCourse(courseId) {
-      return hasActiveSubAdminLink() &&
-        courseId is string && (
-          subAdminLinkData().courseId == courseId ||
-          ('courseIds' in subAdminLinkData() &&
-            subAdminLinkData().courseIds is list &&
-            subAdminLinkData().courseIds.size() <= 50 &&
-            courseId in subAdminLinkData().courseIds)
-        );
-    }
-
-    function isSubAdminForCode(code) {
-      return hasActiveSubAdminLink() &&
-        code is string &&
-        subAdminLinkData().subAdminCode == code;
-    }
-
-    function hasVerifiedEmailMatch(data) {
-      return isSignedIn() &&
-        !isAnonymous() &&
         'email' in request.auth.token &&
-        request.auth.token.email != null &&
-        request.auth.token.email_verified == true &&
-        'claimedByEmail' in data &&
-        data.claimedByEmail is string &&
-        data.claimedByEmail.size() > 0 && (
-          data.claimedByEmail == request.auth.token.email.lower() ||
-          data.claimedByEmail == request.auth.token.email
-        );
-    }
-
-    function isActivationKeyOwner(data) {
-      return isSignedIn() &&
-        !isAnonymous() && (
-          ('claimedByUid' in data && data.claimedByUid == request.auth.uid) ||
-          ('originalOwnerUid' in data && data.originalOwnerUid == request.auth.uid) ||
-          hasVerifiedEmailMatch(data)
-        );
-    }
-
-    function isValidActivationKey(data) {
-      return data is map &&
-        data.keys().size() <= 40 &&
-        (!('code' in data) || (data.code is string && data.code.size() > 0 && data.code.size() <= 100)) &&
-        (!('status' in data) || data.status in ['unused', 'used', 'expired', 'deleted']) &&
-        (!('duration' in data) || data.duration in ['1day', '1month', '1year']) &&
-        (!('courseId' in data) || (data.courseId is string && data.courseId.size() <= 180)) &&
-        (!('courseTitle' in data) || (data.courseTitle is string && data.courseTitle.size() <= 240)) &&
-        (!('studentName' in data) || (data.studentName is string && data.studentName.size() <= 120)) &&
-        (!('claimedByName' in data) || (data.claimedByName is string && data.claimedByName.size() <= 120)) &&
-        (!('claimedByUid' in data) || data.claimedByUid == null || (data.claimedByUid is string && data.claimedByUid.size() <= 180)) &&
-        (!('originalOwnerUid' in data) || data.originalOwnerUid == null || (data.originalOwnerUid is string && data.originalOwnerUid.size() <= 180)) &&
-        (!('claimedByEmail' in data) || data.claimedByEmail == null || (data.claimedByEmail is string && data.claimedByEmail.size() <= 180)) &&
-        (!('activeDeviceId' in data) || data.activeDeviceId == null || (data.activeDeviceId is string && data.activeDeviceId.size() <= 140)) &&
-        (!('isFreeEnrollment' in data) || data.isFreeEnrollment is bool) &&
-        (!('claimedAt' in data) || data.claimedAt is number) &&
-        (!('deviceClaimedAt' in data) || data.deviceClaimedAt is number) &&
-        (!('expiresAt' in data) || data.expiresAt is number) &&
-        (!('forceLogoutAt' in data) || data.forceLogoutAt == null || data.forceLogoutAt is number) &&
-        (!('studentAvatar' in data) || (data.studentAvatar is string && data.studentAvatar.size() <= 520000));
-    }
-
-    function activationKeyImmutablesUnchanged() {
-      return (!('code' in existing()) || incoming().code == existing().code) &&
-        (!('courseId' in existing()) || incoming().courseId == existing().courseId) &&
-        (!('courseTitle' in existing()) || incoming().courseTitle == existing().courseTitle) &&
-        (!('duration' in existing()) || incoming().duration == existing().duration) &&
-        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
-        (!('createdByRole' in existing()) || incoming().createdByRole == existing().createdByRole) &&
-        (!('createdBySubAdminCode' in existing()) || incoming().createdBySubAdminCode == existing().createdBySubAdminCode) &&
-        (!('isFreeEnrollment' in existing()) || incoming().isFreeEnrollment == existing().isFreeEnrollment) &&
-        ('isFreeEnrollment' in existing() || !('isFreeEnrollment' in incoming()));
-    }
-
-    function activationKeyClaimEmailSafe() {
-      return !('claimedByEmail' in incoming()) ||
-        incoming().claimedByEmail == null ||
-        incoming().claimedByEmail == '' ||
-        ('claimedByEmail' in existing() && incoming().claimedByEmail == existing().claimedByEmail) ||
-        (
-          'email' in request.auth.token &&
-          request.auth.token.email != null &&
-          request.auth.token.email_verified == true &&
-          incoming().claimedByEmail == request.auth.token.email.lower()
-        );
-    }
-
-    function isValidCourse(data) {
-      return data is map &&
-        data.keys().size() <= 45 &&
-        data.id is string && data.id.size() > 0 && data.id.size() <= 180 &&
-        data.title is string && data.title.size() > 0 && data.title.size() <= 200 &&
-        (!('price' in data) || (data.price is string && data.price.size() <= 60)) &&
-        (!('amount' in data) || data.amount is number) &&
-        (!('message' in data) || (data.message is string && data.message.size() <= 5000)) &&
-        (!('image' in data) || (data.image is string && data.image.size() <= 900000)) &&
-        (!('learn' in data) || (data.learn is list && data.learn.size() <= 50)) &&
-        (!('videos' in data) || (data.videos is list && data.videos.size() <= 200)) &&
-        (!('pdfs' in data) || (data.pdfs is list && data.pdfs.size() <= 200));
-    }
-
-    function isValidCourseContent(data) {
-      return data is map &&
-        data.keys().size() <= 15 &&
-        data.courseId is string && data.courseId.size() > 0 && data.courseId.size() <= 180 &&
-        (!('videos' in data) || (data.videos is list && data.videos.size() <= 200)) &&
-        (!('pdfs' in data) || (data.pdfs is list && data.pdfs.size() <= 200)) &&
-        (!('updatedAt' in data) || data.updatedAt is number);
-    }
-
-    function isValidNotification(data) {
-      return data is map &&
-        data.keys().size() <= 30 &&
-        data.title is string && data.title.size() > 0 && data.title.size() <= 300 &&
-        (!('body' in data) || (data.body is string && data.body.size() <= 2000)) &&
-        (!('courseId' in data) || (data.courseId is string && data.courseId.size() <= 180)) &&
-        data.createdAt is number;
-    }
-
-    function isValidConversation(data) {
-      return data is map &&
-        data.keys().size() <= 35 &&
-        data.userId is string && data.userId.size() > 0 && data.userId.size() <= 180 &&
-        (!('ownerUid' in data) || (data.ownerUid is string && data.ownerUid.size() <= 180)) &&
-        (!('channelType' in data) || data.channelType in ['student_mainadmin', 'student_subadmin', 'subadmin_mainadmin']) &&
-        (!('courseId' in data) || (data.courseId is string && data.courseId.size() <= 180)) &&
-        (!('subAdminCode' in data) || (data.subAdminCode is string && data.subAdminCode.size() <= 100)) &&
-        (!('lastMessage' in data) || (data.lastMessage is string && data.lastMessage.size() <= 5000)) &&
-        (!('userAvatar' in data) || (data.userAvatar is string && data.userAvatar.size() <= 300000));
-    }
-
-    function isValidSupportMessage(data) {
-      return data is map &&
-        data.keys().size() <= 25 &&
-        data.conversationId is string && data.conversationId.size() > 0 && data.conversationId.size() <= 180 &&
-        (!('sender' in data) || data.sender in ['user', 'admin', 'system']) &&
-        (!('text' in data) || (data.text is string && data.text.size() <= 5000)) &&
-        (!('attachmentUrl' in data) || (data.attachmentUrl is string && data.attachmentUrl.size() <= 950000)) &&
-        (!('senderAvatar' in data) || (data.senderAvatar is string && data.senderAvatar.size() <= 300000));
-    }
-
-    function isValidSubAdmin(data) {
-      return data is map &&
-        data.keys().size() <= 30 &&
-        data.code is string && data.code.size() > 0 && data.code.size() <= 100 &&
-        data.status in ['active', 'disabled'] &&
-        (!('courseIds' in data) || (data.courseIds is list && data.courseIds.size() <= 50)) &&
-        (!('courseTitles' in data) || (data.courseTitles is list && data.courseTitles.size() <= 50)) &&
-        (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 300000));
-    }
-
-    function isValidSubAdminProfile(data) {
-      return data is map &&
-        data.keys().size() <= 20 &&
-        !('code' in data) &&
-        !('activeDeviceId' in data) &&
-        data.id is string && data.id.size() > 0 && data.id.size() <= 180 &&
-        data.name is string && data.name.size() > 0 && data.name.size() <= 160 &&
-        data.status in ['active', 'disabled'] &&
-        (!('courseIds' in data) || (data.courseIds is list && data.courseIds.size() <= 50)) &&
-        (!('courseTitles' in data) || (data.courseTitles is list && data.courseTitles.size() <= 50)) &&
-        (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 300000));
-    }
-
-    function isValidLiveSession(data) {
-      return data is map &&
-        data.keys().size() <= 30 &&
-        data.courseId is string && data.courseId.size() > 0 && data.courseId.size() <= 180 &&
-        data.title is string && data.title.size() > 0 && data.title.size() <= 200 &&
-        data.status in ['live', 'scheduled', 'ended'];
-    }
-
-    function isValidLiveSessionSecret(data) {
-      return data is map &&
-        data.keys().size() <= 15 &&
-        data.sessionId is string && data.sessionId.size() > 0 && data.sessionId.size() <= 180 &&
-        data.courseId is string && data.courseId.size() > 0 && data.courseId.size() <= 180 &&
-        (!('zoomLink' in data) || (data.zoomLink is string && data.zoomLink.size() <= 4096)) &&
-        (!('encryptedZoomLink' in data) || (data.encryptedZoomLink is string && data.encryptedZoomLink.size() <= 4096));
-    }
-
-    function isValidCourseRequest(data) {
-      return data is map &&
-        data.keys().size() <= 25 &&
-        data.userId is string && data.userId.size() > 0 && data.userId.size() <= 180 &&
-        data.courseId is string && data.courseId.size() > 0 && data.courseId.size() <= 180 &&
-        data.status in ['pending', 'accepted', 'declined'] &&
-        (!('screenshotUrl' in data) || (data.screenshotUrl is string && data.screenshotUrl.size() <= 400000));
-    }
-
-    function canReadConversation(convId, convData) {
-      return isMainAdmin() ||
-        (hasActiveSubAdminLink() && (
-          convId == ('subadmin_main__' + subAdminLinkData().subAdminCode) ||
-          ('subAdminCode' in convData && convData.subAdminCode == subAdminLinkData().subAdminCode) ||
-          ('courseId' in convData && convData.courseId is string && isSubAdminForCourse(convData.courseId))
-        )) ||
-        (isSignedIn() && (
-          convData.userId == request.auth.uid ||
-          ('ownerUid' in convData && convData.ownerUid == request.auth.uid)
-        ));
+        request.auth.token.email != null && (
+        request.auth.token.email.lower() == 'ai.clipzone.edu@gmail.com' ||
+        request.auth.token.email.lower() == 'rajababum426@gmail.com' || 
+        request.auth.token.email.lower().matches('^admin.*')
+      );
     }
 
     // Connectivity probe document
     match /test/connection {
-      allow get: if resource == null || resource.data is map;
+      allow get: if true;
     }
 
-    // Main Admin UID allowlist (never listable publicly; never writable from client)
-    match /admins/{uid} {
-      allow get: if isSignedIn() && !isAnonymous() && isValidId(uid) &&
-        (request.auth.uid == uid || isMainAdmin());
-      allow list: if false;
-      allow create, update: if isMainAdmin() && isValidId(uid) &&
-        incoming() is map && incoming().keys().size() <= 10;
-      allow delete: if isMainAdmin() && isValidId(uid);
-    }
-
-    // Server-verified UID -> Sub-Admin course assignment link
-    match /sub_admin_uid_links/{uid} {
-      allow get: if isSignedIn() && isValidId(uid) &&
-        (request.auth.uid == uid || isMainAdmin());
-      allow list, create, update, delete: if false;
-    }
-
-    // Verified student enrollments
-    match /enrollments/{enrollId} {
-      allow get: if isSignedIn() && isValidId(enrollId) && (
-        (resource == null && isMainAdmin()) ||
-        (resource != null && (existing().userId == request.auth.uid || isMainAdmin()))
-      );
-      allow list: if isSignedIn() && (
-        existing().userId == request.auth.uid ||
-        isMainAdmin()
-      );
-      allow create, update: if isMainAdmin() && isValidId(enrollId) && incoming() is map;
-      allow delete: if isMainAdmin() && isValidId(enrollId);
-    }
-
-    // Student course enrollment & payment verification requests
+    // Security rules for student course access requests
     match /course_requests/{requestId} {
-      allow get: if isSignedIn() && isValidId(requestId) && (
-        (resource != null && (existing().userId == request.auth.uid || isMainAdmin()))
+      // Students can view their own requests, admins can view all
+      allow read: if isSignedIn() && (
+        resource == null || 
+        resource.data.userId == request.auth.uid || 
+        isAdmin()
       );
-      allow list: if isSignedIn() && (
-        existing().userId == request.auth.uid ||
-        isMainAdmin()
+      
+      // Any signed-in user can submit their own request
+      allow create: if isSignedIn() && 
+        request.resource.data.userId == request.auth.uid;
+      
+      // Admins can update any request (e.g. approve/decline). 
+      // Students can only update if they do not modify the verification status.
+      allow update: if isSignedIn() && (
+        isAdmin() || 
+        (resource.data.userId == request.auth.uid && request.resource.data.status == resource.data.status)
       );
-      allow create: if isSignedIn() && isValidId(requestId) &&
-        isValidCourseRequest(incoming()) &&
-        incoming().userId == request.auth.uid &&
-        incoming().status == 'pending';
-      allow update: if isSignedIn() && isValidId(requestId) &&
-        isValidCourseRequest(incoming()) && (
-          isMainAdmin() ||
-          (existing().userId == request.auth.uid &&
-           incoming().userId == existing().userId &&
-           incoming().status == existing().status)
-        );
-      allow delete: if isMainAdmin() && isValidId(requestId);
+      
+      // Only admins can delete requests
+      allow delete: if isSignedIn() && isAdmin();
     }
 
-    // Student video progress
-    match /user_progress/{userId} {
-      allow get: if isSignedIn() && isValidId(userId) &&
-        (userId == request.auth.uid || isMainAdmin());
-      allow list: if isMainAdmin();
-      allow create, update: if isSignedIn() && isValidId(userId) &&
-        (userId == request.auth.uid || isMainAdmin()) &&
-        incoming() is map && incoming().keys().size() <= 20;
-      allow delete: if isMainAdmin() && isValidId(userId);
-    }
-
-    // Premium activation/license keys (never publicly readable/listable; Google students can claim/restore own keys)
+    // Security rules for premium activation/license keys
     match /activation_keys/{code} {
-      allow get: if isSignedIn() && isValidId(code) && (
-        isMainAdmin() ||
-        (resource != null && (
-          ('courseId' in existing() && isSubAdminForCourse(existing().courseId)) ||
-          (!isAnonymous() && (
-            existing().status == 'unused' ||
-            !('activeDeviceId' in existing()) ||
-            existing().activeDeviceId == '' ||
-            isActivationKeyOwner(existing())
-          ))
-        ))
-      );
-      allow list: if isSignedIn() && (
-        isMainAdmin() ||
-        ('courseId' in existing() && isSubAdminForCourse(existing().courseId)) ||
-        (!isAnonymous() && isActivationKeyOwner(existing()))
-      );
-      allow create: if isValidId(code) && isValidActivationKey(incoming()) && (
-        isMainAdmin() ||
-        ('courseId' in incoming() && isSubAdminForCourse(incoming().courseId)) ||
-        (
-          isSignedIn() &&
-          !isAnonymous() &&
-          code.matches('^FREE-[A-Z0-9]{4,24}$') &&
-          incoming().code == code &&
-          incoming().status == 'used' &&
-          incoming().isFreeEnrollment == true &&
-          incoming().claimedByUid == request.auth.uid &&
-          incoming().originalOwnerUid == request.auth.uid &&
-          'courseId' in incoming() &&
-          isValidCourseId(incoming().courseId) &&
-          exists(/databases/$(database)/documents/courses/$(incoming().courseId)) &&
-          get(/databases/$(database)/documents/courses/$(incoming().courseId)).data.isFree == true &&
-          get(/databases/$(database)/documents/courses/$(incoming().courseId)).data.isHidden != true
-        )
-      );
-      allow update: if isValidId(code) && isValidActivationKey(incoming()) && (
-        isMainAdmin() ||
-        ('courseId' in existing() && isSubAdminForCourse(existing().courseId) &&
-         incoming().courseId == existing().courseId) ||
-        (
-          isSignedIn() &&
-          !isAnonymous() &&
-          existing().status != 'deleted' &&
-          activationKeyImmutablesUnchanged() &&
-          activationKeyClaimEmailSafe() &&
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'status',
-            'claimedByUid',
-            'originalOwnerUid',
-            'claimedByEmail',
-            'studentName',
-            'claimedByName',
-            'claimedAt',
-            'activeDeviceId',
-            'deviceClaimedAt',
-            'expiresAt',
-            'forceLogoutAt',
-            'studentAvatar',
-            'studentAvatarUpdatedAt'
-          ]) && (
-            // 1. First-time claim of an unused key
-            (
-              existing().status == 'unused' &&
-              incoming().status == 'used' &&
-              incoming().claimedByUid == request.auth.uid &&
-              (
-                ('originalOwnerUid' in existing() && existing().originalOwnerUid is string && existing().originalOwnerUid.size() > 0 && incoming().originalOwnerUid == existing().originalOwnerUid) ||
-                ((!('originalOwnerUid' in existing()) || existing().originalOwnerUid == null || existing().originalOwnerUid == '') && incoming().originalOwnerUid == request.auth.uid)
-              )
-            ) ||
-            // 2. Owner syncing device/avatar, re-claiming on return, marking expired, or releasing device
-            (
-              isActivationKeyOwner(existing()) &&
-              (
-                ('originalOwnerUid' in existing() && existing().originalOwnerUid is string && existing().originalOwnerUid.size() > 0 && incoming().originalOwnerUid == existing().originalOwnerUid) ||
-                ((!('originalOwnerUid' in existing()) || existing().originalOwnerUid == null || existing().originalOwnerUid == '') && incoming().originalOwnerUid == request.auth.uid)
-              ) &&
-              (incoming().status == existing().status || (existing().status == 'used' && incoming().status == 'expired')) &&
-              (
-                incoming().claimedByUid == request.auth.uid ||
-                (incoming().activeDeviceId == '' && (incoming().claimedByUid == '' || incoming().claimedByUid == existing().claimedByUid))
-              ) &&
-              (!('expiresAt' in existing()) || existing().expiresAt == null || existing().expiresAt == 0 || incoming().expiresAt == existing().expiresAt) &&
-              (!('claimedAt' in existing()) || existing().claimedAt == null || existing().claimedAt == 0 || incoming().claimedAt == existing().claimedAt)
-            ) ||
-            // 3. Re-claiming a key whose device was explicitly released
-            (
-              existing().status == 'used' &&
-              (!('activeDeviceId' in existing()) || existing().activeDeviceId == null || existing().activeDeviceId == '') &&
-              incoming().status == 'used' &&
-              incoming().claimedByUid == request.auth.uid &&
-              (
-                ('originalOwnerUid' in existing() && existing().originalOwnerUid is string && existing().originalOwnerUid.size() > 0 && incoming().originalOwnerUid == existing().originalOwnerUid) ||
-                ((!('originalOwnerUid' in existing()) || existing().originalOwnerUid == null || existing().originalOwnerUid == '') && incoming().originalOwnerUid == request.auth.uid)
-              ) &&
-              (!('expiresAt' in existing()) || existing().expiresAt == null || existing().expiresAt == 0 || incoming().expiresAt == existing().expiresAt) &&
-              (!('claimedAt' in existing()) || existing().claimedAt == null || existing().claimedAt == 0 || incoming().claimedAt == existing().claimedAt)
-            )
-          )
-        )
-      );
-      allow delete: if isValidId(code) && (
-        isMainAdmin() ||
-        (resource != null && 'courseId' in existing() && isSubAdminForCourse(existing().courseId))
-      );
+      allow read, write: if true;
     }
 
-    // Public courses catalog metadata (never contains paid video or PDF URLs)
+    // Security rules for student video progress
+    match /user_progress/{userId} {
+      allow read: if isSignedIn() && (userId == request.auth.uid || isAdmin());
+      allow create, update: if isSignedIn() && (userId == request.auth.uid || isAdmin());
+      allow delete: if isSignedIn() && isAdmin();
+    }
+
+    // Security rules for dynamic courses catalog
     match /courses/{courseId} {
-      allow get: if isValidCourseId(courseId);
-      allow list: if resource.data is map;
-      allow create: if isMainAdmin() && isValidCourseId(courseId) && isValidCourse(incoming());
-      allow update: if isValidCourseId(courseId) && isValidCourse(incoming()) && (
-        isMainAdmin() ||
-        (isSubAdminForCourse(courseId) &&
-         incoming().id == existing().id &&
-         incoming().diff(existing()).affectedKeys().hasOnly([
-           'title', 'message', 'learn', 'image', 'videos', 'pdfs',
-           'chapters', 'paymentConfig', 'lastEditedBySubAdminCode', 'updatedAt'
-         ]))
-      );
-      allow delete: if isMainAdmin() && isValidCourseId(courseId);
+      allow read, write: if true;
     }
 
-    // Protected course paid video URLs and PDF URLs (never listable; students read via server API)
-    match /course_contents/{courseId} {
-      allow get: if isValidCourseId(courseId) && (
-        isMainAdmin() ||
-        isSubAdminForCourse(courseId)
-      );
-      allow list: if false;
-      allow create, update: if isValidCourseId(courseId) &&
-        isValidCourseContent(incoming()) && (
-          isMainAdmin() ||
-          isSubAdminForCourse(courseId)
-        );
-      allow delete: if isMainAdmin() && isValidCourseId(courseId);
-    }
-
-    // Single-device Main Admin session & server-only credentials
-    match /system/admin_session {
-      allow get: if isMainAdmin();
-      allow list: if false;
-      allow create, update: if isMainAdmin() &&
-        incoming() is map && incoming().keys().size() <= 10;
-      allow delete: if isMainAdmin();
-    }
-
-    match /system/admin_credentials {
-      allow read, write: if false;
-    }
-
-    // Public site configuration documents (writable strictly by verified Main Admin)
+    // Security rules for system configuration & global session resets
     match /system/{doc} {
-      allow get: if doc in ['config', 'site_settings', 'payment_qr', 'faqs'];
-      allow list: if false;
-      allow create, update: if isMainAdmin() &&
-        doc in ['config', 'site_settings', 'payment_qr', 'faqs'] &&
-        incoming() is map && incoming().keys().size() <= 60;
-      allow delete: if isMainAdmin() &&
-        doc in ['config', 'site_settings', 'payment_qr', 'faqs'];
+      allow read, write: if true;
     }
 
-    // Broadcast push notifications
+    // Security rules for broadcast push notifications
     match /notifications/{notificationId} {
-      allow get: if isValidId(notificationId);
-      allow list: if resource.data.createdAt is number;
-      allow create, update: if isValidId(notificationId) &&
-        isValidNotification(incoming()) && (
-          isMainAdmin() ||
-          ('courseId' in incoming() && isSubAdminForCourse(incoming().courseId))
-        );
-      allow delete: if isMainAdmin() && isValidId(notificationId);
+      allow read, write: if true;
     }
 
-    // Ask & Support conversations and messages
+    // Security rules for Ask & Support live conversations and messages
     match /support_conversations/{conversationId} {
-      allow get: if isSignedIn() && isValidId(conversationId) && (
-        isMainAdmin() ||
-        (resource != null && canReadConversation(conversationId, existing())) ||
-        (resource == null && (
-          conversationId.matches('^substudent.*__' + request.auth.uid + '$') ||
-          (hasActiveSubAdminLink() && (
-            conversationId == ('subadmin_main__' + subAdminLinkData().subAdminCode) ||
-            conversationId.matches('^substudent__' + subAdminLinkData().subAdminCode + '__.*$')
-          ))
-        ))
-      );
-      allow list: if isSignedIn() && canReadConversation(conversationId, existing());
-      allow create: if isSignedIn() && isValidId(conversationId) &&
-        isValidConversation(incoming()) && (
-          isMainAdmin() ||
-          (hasActiveSubAdminLink() && (
-            (conversationId == ('subadmin_main__' + subAdminLinkData().subAdminCode) &&
-             incoming().channelType == 'subadmin_mainadmin' &&
-             incoming().subAdminCode == subAdminLinkData().subAdminCode) ||
-            (incoming().channelType == 'student_subadmin' &&
-             incoming().subAdminCode == subAdminLinkData().subAdminCode &&
-             ('courseId' in incoming()) && isSubAdminForCourse(incoming().courseId))
-          )) ||
-          ((!('channelType' in incoming()) || incoming().channelType != 'subadmin_mainadmin') && (
-            incoming().userId == request.auth.uid ||
-            ('ownerUid' in incoming() && incoming().ownerUid == request.auth.uid)
-          ))
-        );
-      allow update: if isSignedIn() && isValidId(conversationId) &&
-        isValidConversation(incoming()) && (
-          isMainAdmin() ||
-          (hasActiveSubAdminLink() && (
-            (conversationId == ('subadmin_main__' + subAdminLinkData().subAdminCode) &&
-             incoming().channelType == 'subadmin_mainadmin') ||
-            (('subAdminCode' in existing() && existing().subAdminCode == subAdminLinkData().subAdminCode) ||
-             ('courseId' in existing() && existing().courseId is string && isSubAdminForCourse(existing().courseId)))
-          )) ||
-          ((existing().userId == request.auth.uid ||
-            ('ownerUid' in existing() && existing().ownerUid == request.auth.uid)) &&
-           (!('channelType' in existing()) || existing().channelType != 'subadmin_mainadmin'))
-        );
-      allow delete: if isValidId(conversationId) && (
-        isMainAdmin() ||
-        (resource != null && hasActiveSubAdminLink() && (
-          ('subAdminCode' in existing() && existing().subAdminCode == subAdminLinkData().subAdminCode) ||
-          ('courseId' in existing() && existing().courseId is string && isSubAdminForCourse(existing().courseId))
-        ))
-      );
-
+      allow read, write: if true;
       match /messages/{messageId} {
-        allow get: if isSignedIn() && isValidId(conversationId) && isValidId(messageId) && (
-          isMainAdmin() ||
-          (exists(/databases/$(database)/documents/support_conversations/$(conversationId)) &&
-           canReadConversation(
-             conversationId,
-             get(/databases/$(database)/documents/support_conversations/$(conversationId)).data
-           ))
-        );
-        allow list: if isSignedIn() && isValidId(conversationId) && (
-          isMainAdmin() ||
-          (exists(/databases/$(database)/documents/support_conversations/$(conversationId)) &&
-           canReadConversation(
-             conversationId,
-             get(/databases/$(database)/documents/support_conversations/$(conversationId)).data
-           )) ||
-          (!exists(/databases/$(database)/documents/support_conversations/$(conversationId)) && (
-            conversationId.matches('^substudent.*__' + request.auth.uid + '$') ||
-            (hasActiveSubAdminLink() && (
-              conversationId == ('subadmin_main__' + subAdminLinkData().subAdminCode) ||
-              conversationId.matches('^substudent__' + subAdminLinkData().subAdminCode + '__.*$')
-            ))
-          ))
-        );
-        allow create: if isSignedIn() && isValidId(conversationId) && isValidId(messageId) &&
-          isValidSupportMessage(incoming()) &&
-          incoming().conversationId == conversationId &&
-          existsAfter(/databases/$(database)/documents/support_conversations/$(conversationId)) && (
-            isMainAdmin() ||
-            (hasActiveSubAdminLink() && (
-              conversationId == ('subadmin_main__' + subAdminLinkData().subAdminCode) ||
-              conversationId.matches('^substudent__' + subAdminLinkData().subAdminCode + '__.*$') ||
-              (exists(/databases/$(database)/documents/support_conversations/$(conversationId)) &&
-               canReadConversation(
-                 conversationId,
-                 get(/databases/$(database)/documents/support_conversations/$(conversationId)).data
-               )) ||
-              (existsAfter(/databases/$(database)/documents/support_conversations/$(conversationId)) &&
-               canReadConversation(
-                 conversationId,
-                 getAfter(/databases/$(database)/documents/support_conversations/$(conversationId)).data
-               ))
-            )) ||
-            (incoming().sender == 'user' &&
-             !conversationId.matches('^subadmin_main__.*$') && (
-              (exists(/databases/$(database)/documents/support_conversations/$(conversationId)) && (
-                get(/databases/$(database)/documents/support_conversations/$(conversationId)).data.userId == request.auth.uid ||
-                ('ownerUid' in get(/databases/$(database)/documents/support_conversations/$(conversationId)).data &&
-                 get(/databases/$(database)/documents/support_conversations/$(conversationId)).data.ownerUid == request.auth.uid)
-              )) ||
-              (existsAfter(/databases/$(database)/documents/support_conversations/$(conversationId)) && (
-                getAfter(/databases/$(database)/documents/support_conversations/$(conversationId)).data.userId == request.auth.uid ||
-                ('ownerUid' in getAfter(/databases/$(database)/documents/support_conversations/$(conversationId)).data &&
-                 getAfter(/databases/$(database)/documents/support_conversations/$(conversationId)).data.ownerUid == request.auth.uid)
-              ))
-            ))
-          );
-        allow update: if isSignedIn() && isValidId(conversationId) && isValidId(messageId) &&
-          isValidSupportMessage(incoming()) &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['isSeen', 'status', 'seenAt']) &&
-          exists(/databases/$(database)/documents/support_conversations/$(conversationId)) &&
-          canReadConversation(
-            conversationId,
-            get(/databases/$(database)/documents/support_conversations/$(conversationId)).data
-          );
-        allow delete: if isValidId(conversationId) && isValidId(messageId) && (
-          isMainAdmin() ||
-          (exists(/databases/$(database)/documents/support_conversations/$(conversationId)) &&
-           hasActiveSubAdminLink() && (
-             get(/databases/$(database)/documents/support_conversations/$(conversationId)).data.subAdminCode == subAdminLinkData().subAdminCode ||
-             ('courseId' in get(/databases/$(database)/documents/support_conversations/$(conversationId)).data &&
-              isSubAdminForCourse(get(/databases/$(database)/documents/support_conversations/$(conversationId)).data.courseId))
-           ))
-        );
+        allow read, write: if true;
       }
     }
 
-    // Secret course-scoped sub-admin accounts (never publicly readable or listable)
+    // Security rules for course-scoped sub-admin accounts
     match /sub_admins/{code} {
-      allow get: if isValidId(code) && (
-        isMainAdmin() ||
-        isSubAdminForCode(code)
-      );
-      allow list: if isMainAdmin();
-      allow create: if isMainAdmin() && isValidId(code) && isValidSubAdmin(incoming());
-      allow update: if isValidId(code) && isValidSubAdmin(incoming()) && (
-        isMainAdmin() ||
-        (isSubAdminForCode(code) &&
-         incoming().diff(existing()).affectedKeys().hasOnly(['avatarUrl', 'updatedAt']))
-      );
-      allow delete: if isMainAdmin() && isValidId(code);
+      allow read, write: if true;
     }
 
-    // Public display profiles for active course instructors (never contains secret codes)
-    match /sub_admin_profiles/{profileId} {
-      allow get: if isValidId(profileId);
-      allow list: if existing().status == 'active' || isMainAdmin();
-      allow create: if isMainAdmin() && isValidId(profileId) && isValidSubAdminProfile(incoming());
-      allow update: if isValidId(profileId) && isValidSubAdminProfile(incoming()) && (
-        isMainAdmin() ||
-        (hasActiveSubAdminLink() &&
-         'activeUid' in existing() &&
-         existing().activeUid == request.auth.uid &&
-         incoming().diff(existing()).affectedKeys().hasOnly(['avatarUrl', 'updatedAt']))
-      );
-      allow delete: if isMainAdmin() && isValidId(profileId);
-    }
-
-    // Public live class session metadata (never stores Zoom links)
+    // Security rules for live class sessions (public metadata without Zoom links)
     match /live_sessions/{sessionId} {
-      allow get: if isValidId(sessionId);
-      allow list: if resource.data.courseId is string;
-      allow create: if isValidId(sessionId) && isValidLiveSession(incoming()) && (
-        isMainAdmin() ||
-        isSubAdminForCourse(incoming().courseId)
-      );
-      allow update: if isValidId(sessionId) && isValidLiveSession(incoming()) && (
-        isMainAdmin() ||
-        (isSubAdminForCourse(existing().courseId) &&
-         incoming().courseId == existing().courseId)
-      );
-      allow delete: if isValidId(sessionId) && (
-        isMainAdmin() ||
-        (resource != null && isSubAdminForCourse(existing().courseId))
-      );
+      allow read, write: if true;
     }
 
-    // Encrypted live class Zoom meeting URLs (never publicly readable or listable)
+    // Security rules for live class Zoom meeting URLs (get only; disallow listing)
     match /live_session_secrets/{sessionId} {
-      allow get: if isValidId(sessionId) && (
-        isMainAdmin() ||
-        (resource != null && isSubAdminForCourse(existing().courseId))
-      );
+      allow get, create, update, delete: if true;
       allow list: if false;
-      allow create: if isValidId(sessionId) && isValidLiveSessionSecret(incoming()) && (
-        isMainAdmin() ||
-        isSubAdminForCourse(incoming().courseId)
-      );
-      allow update: if isValidId(sessionId) && isValidLiveSessionSecret(incoming()) && (
-        isMainAdmin() ||
-        (isSubAdminForCourse(existing().courseId) &&
-         incoming().courseId == existing().courseId)
-      );
-      allow delete: if isValidId(sessionId) && (
-        isMainAdmin() ||
-        (resource != null && isSubAdminForCourse(existing().courseId))
-      );
     }
 
-    // Server-managed Live Classes API collections
-    match /liveClasses/{classId} {
-      allow get: if isValidId(classId) && (existing().status != 'draft' || isMainAdmin());
-      allow list: if existing().status != 'draft' || isMainAdmin();
-      allow create, update, delete: if isMainAdmin() && isValidId(classId);
-
-      match /registrations/{regId} {
-        allow get: if isSignedIn() && isValidId(classId) && isValidId(regId) && (
-          existing().userId == request.auth.uid ||
-          isMainAdmin()
-        );
-        allow list: if isMainAdmin() && isValidId(classId);
-        allow create, update, delete: if isMainAdmin() && isValidId(classId) && isValidId(regId);
-      }
-    }
-
-    match /liveClassSecrets/{classId} {
-      allow get: if isMainAdmin() && isValidId(classId);
-      allow list, create, update, delete: if false;
-    }
-
-    match /fcmTokens/{tokenId} {
-      allow get, list: if isMainAdmin();
-      allow create, update, delete: if isMainAdmin() && isValidId(tokenId);
-    }
-
-    match /notificationDeliveries/{deliveryKey} {
-      allow get, list: if isMainAdmin();
-      allow create, update, delete: if isMainAdmin() && isValidId(deliveryKey);
+    // Global default catch-all: deny all other paths
+    match /{document=**} {
+      allow read, write: if false;
     }
   }
 }

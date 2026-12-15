@@ -11,6 +11,7 @@ import {
   User,
 } from 'lucide-react';
 import { collection, doc, setDoc } from 'firebase/firestore';
+import { signInAnonymously } from 'firebase/auth';
 import { auth, db } from '../firebase';
 import { Course, PaymentQrConfig } from '../types';
 import { compressImageFile, formatFileSize } from '../utils/chatMedia';
@@ -69,16 +70,11 @@ export const CourseEnrollPage: React.FC<CourseEnrollPageProps> = ({
   const [screenshotFile, setScreenshotFile] = useState<File | null>(null);
   const [screenshotPreview, setScreenshotPreview] = useState<string>('');
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [qrImgFailed, setQrImgFailed] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<{
     fullName?: string;
     phone?: string;
     screenshot?: string;
   }>({});
-
-  useEffect(() => {
-    setQrImgFailed(false);
-  }, [course.id, paymentConfig.qrImageUrl]);
 
   const cleanPhoneNumber = (raw?: string) => {
     const digits = (raw || '9763323268').replace(/\D/g, '');
@@ -89,7 +85,7 @@ export const CourseEnrollPage: React.FC<CourseEnrollPageProps> = ({
   const whatsappNumber = cleanPhoneNumber(paymentConfig.whatsappNumber);
 
   useEffect(() => {
-    if (!isFreeCourse && (!paymentConfig.qrImageUrl || qrImgFailed) && qrCanvasRef.current) {
+    if (!isFreeCourse && !paymentConfig.qrImageUrl && qrCanvasRef.current) {
       const qrPayload = JSON.stringify({
         eSewa_id: paymentConfig.esewaId || '9763323268',
         name: paymentConfig.accountName || 'Ayush Chaurasiya',
@@ -112,7 +108,7 @@ export const CourseEnrollPage: React.FC<CourseEnrollPageProps> = ({
         }
       );
     }
-  }, [isFreeCourse, paymentConfig, qrImgFailed]);
+  }, [isFreeCourse, paymentConfig]);
 
   const buildWhatsappMessage = () => {
     const lines = [
@@ -225,8 +221,12 @@ export const CourseEnrollPage: React.FC<CourseEnrollPageProps> = ({
 
   const saveEnrollmentRequestInBackground = async (capturedScreenshotFile: File | null) => {
     try {
-      const uid = auth.currentUser?.uid;
-      if (!uid || auth.currentUser?.isAnonymous) return;
+      let uid = auth.currentUser?.uid;
+      if (!uid) {
+        const cred = await signInAnonymously(auth).catch(() => null);
+        uid = cred?.user?.uid;
+      }
+      if (!uid) return;
 
       let compressedUrl = '';
       if (capturedScreenshotFile) {
@@ -347,12 +347,11 @@ export const CourseEnrollPage: React.FC<CourseEnrollPageProps> = ({
         {!isFreeCourse && (
           <div className="flex flex-col items-center pt-1">
             <div className="w-56 h-56 sm:w-64 sm:h-64 bg-white rounded-2xl p-3.5 sm:p-4 flex items-center justify-center shadow-[0_0_85px_-14px_rgba(220,38,38,0.45)]">
-              {paymentConfig.qrImageUrl && !qrImgFailed ? (
+              {paymentConfig.qrImageUrl ? (
                 <img
                   src={paymentConfig.qrImageUrl}
                   alt="Payment QR Code"
                   referrerPolicy="no-referrer"
-                  onError={() => setQrImgFailed(true)}
                   className="w-full h-full object-contain rounded-lg"
                 />
               ) : (

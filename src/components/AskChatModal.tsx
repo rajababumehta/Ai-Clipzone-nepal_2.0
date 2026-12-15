@@ -45,26 +45,13 @@ import {
   where,
   orderBy,
   increment,
-  getDocs,
   limit,
   writeBatch
 } from 'firebase/firestore';
-import {
-  db,
-  isFirestoreQuotaCooldownActive,
-  isFirestoreQuotaError,
-  markFirestoreQuotaExceeded,
-} from '../firebase';
+import { db } from '../firebase';
 import { VerifiedBadge } from './VerifiedBadge';
 import { cleanLegacyLogoUrl } from '../data';
-import { Course, SubAdminAccount, SubAdminPublicProfile, SupportMessage, SupportConversation, SiteSettingsConfig } from '../types';
-import { getSubAdminCourseIds, getSubAdminCourseTitles } from '../utils/subAdminCourses';
-import { getPublicSubAdminsCached } from '../services/lmsDataService';
-
-type SubAdminTargetProfile = SubAdminAccount | SubAdminPublicProfile;
-const getSubProfileKey = (s: SubAdminTargetProfile): string => ('code' in s && s.code ? s.code : s.id);
-const isMainAdminProfile = (s?: SubAdminTargetProfile | null): boolean =>
-  Boolean(s && (('code' in s && s.code === 'MAIN_ADMIN') || s.id === 'MAIN_ADMIN'));
+import { Course, SubAdminAccount, SupportMessage, SupportConversation, SiteSettingsConfig } from '../types';
 
 interface AskChatModalProps {
   isOpen: boolean;
@@ -79,7 +66,7 @@ interface AskChatModalProps {
   isAdmin?: boolean;
   adminRole?: 'main_admin' | 'sub_admin';
   subAdminSession?: SubAdminAccount | null;
-  subAdmins?: SubAdminTargetProfile[];
+  subAdmins?: SubAdminAccount[];
   courses?: Course[];
   activeCourseIds?: string[];
   allActivationKeys?: any[];
@@ -87,29 +74,28 @@ interface AskChatModalProps {
   onOpenActivationModal?: () => void;
   studentAvatar?: string;
   embedded?: boolean;
-  canUseDirectFirestore?: boolean;
   onChatOpenChange?: (isOpenChat: boolean) => void;
 }
 
 const QUICK_QUESTION_CHIPS = [
-  'Hello, I would like information about the course.',
-  'How do I receive my Activation Key after payment?',
-  'How do I download my Certificate?',
-  'The video is taking a while to load, what should I do?'
+  'नमस्ते, मलाई कोर्ष बारे जानकारी चाहियो।',
+  'पेमेन्ट गरिसकेपछि Activation Key कसरी पाउने?',
+  'प्रमाणपत्र (Certificate) कसरी डाउनलोड गर्ने?',
+  'भिडियो लोड हुन समय लागिरहेको छ, के गर्ने?'
 ];
 
 const ADMIN_QUICK_PRESETS = [
-  'Hello! How can I help you today?',
-  'Your payment has been verified. Thank you!',
-  'Your Activation Key is ready.',
-  'Please send your payment screenshot or transaction ID.',
-  'The issue has been resolved. Please try opening the video again.'
+  'नमस्ते! तपाईंलाई के सहयोग चाहिन्छ?',
+  'तपाईंको भुक्तानी भेरिफाई भयो, धन्यवाद!',
+  'तपाईंको Activation Key तयार छ।',
+  'कृपया आफ्नो पेमेन्ट स्क्रिनसट वा ट्रान्ज्याक्सन आईडी पठाउनुहोस्।',
+  'समस्या समाधान भएको छ, कृपया पुनः भिडियो खोलेर हेर्नुहोस्।'
 ];
 
 const SUB_ADMIN_TO_MAIN_PRESETS = [
-  'Hello Main Admin! I need assistance regarding the course.',
-  'Please share details about the course update or settings.',
-  'Thank you!'
+  'नमस्ते Main Admin ज्यू! मलाई कोर्ष सम्बन्धी सहयोग चाहिन्छ।',
+  'कोर्ष अपडेट / सेटिङ बारे जानकारी दिनुहोस्।',
+  'धन्यवाद सर!'
 ];
 
 const WHATSAPP_QUICK_EMOJIS = ['😊', '👍', '🙏', '🚀', '💡', '❤️', '❓', '🔥', '🎓', '👏', '💯', '✅'];
@@ -135,7 +121,6 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
   onOpenActivationModal,
   studentAvatar = '',
   embedded = false,
-  canUseDirectFirestore = true,
   onChatOpenChange
 }) => {
   const isMainAdminMode = Boolean(isAdmin && adminRole === 'main_admin');
@@ -267,17 +252,10 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
   }, [isAdmin, currentUserId, studentName, initialStudentName, userEmail, allActivationKeys]);
 
   // --------------------------------------------------------------------------
-  // STUDENT ROUTING TO ASSIGNED COURSE SUB-ADMIN (NEVER EXPOSES SUBADMIN CODES)
+  // STUDENT ROUTING TO ASSIGNED COURSE SUB-ADMIN (NEVER TO MAIN ADMIN)
   // --------------------------------------------------------------------------
-  const [fallbackActiveSubAdmins, setFallbackActiveSubAdmins] = useState<SubAdminTargetProfile[]>([]);
+  const [fallbackActiveSubAdmins, setFallbackActiveSubAdmins] = useState<SubAdminAccount[]>([]);
   const [isLoadingSubAdmins, setIsLoadingSubAdmins] = useState(false);
-  const [studentMsgLimit, setStudentMsgLimit] = useState(30);
-  const [hasMoreStudentMsgs, setHasMoreStudentMsgs] = useState(false);
-  const [adminConvLimit, setAdminConvLimit] = useState(25);
-  const [hasMoreAdminConvs, setHasMoreAdminConvs] = useState(false);
-  const [adminMsgLimit, setAdminMsgLimit] = useState(30);
-  const [hasMoreAdminMsgs, setHasMoreAdminMsgs] = useState(false);
-  const syncedAvatarRef = useRef<{ convId: string; avatar: string } | null>(null);
 
   useEffect(() => {
     if (!isOpen || isAdmin) return;
@@ -285,28 +263,30 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
       setIsLoadingSubAdmins(false);
       return;
     }
-    let cancelled = false;
     setIsLoadingSubAdmins(true);
-    getPublicSubAdminsCached(false)
-      .then((list) => {
-        if (!cancelled) {
-          setFallbackActiveSubAdmins(list.filter((s) => s.status === 'active'));
-          setIsLoadingSubAdmins(false);
-        }
-      })
-      .catch((err) => {
-        console.warn('AskChatModal sub_admin_profiles fallback fetch error:', err);
-        if (!cancelled) setIsLoadingSubAdmins(false);
-      });
-    return () => {
-      cancelled = true;
-    };
+    const activeSubsQuery = query(collection(db, 'sub_admins'), where('status', '==', 'active'));
+    const unsub = onSnapshot(
+      activeSubsQuery,
+      (snapshot) => {
+        const list: SubAdminAccount[] = [];
+        snapshot.forEach((docSnap) => {
+          list.push({ id: docSnap.id, ...(docSnap.data() as Omit<SubAdminAccount, 'id'>) });
+        });
+        setFallbackActiveSubAdmins(list);
+        setIsLoadingSubAdmins(false);
+      },
+      (err) => {
+        console.warn('AskChatModal sub_admins fallback listener error:', err);
+        setIsLoadingSubAdmins(false);
+      }
+    );
+    return () => unsub();
   }, [isOpen, isAdmin, subAdmins]);
 
   const studentSubAdminTargets = useMemo(() => {
     if (isAdmin) return [];
     const subPool = (subAdmins && subAdmins.length > 0 ? subAdmins : fallbackActiveSubAdmins) || [];
-    const activeSubs = subPool.filter((s) => s.status === 'active');
+    const activeSubs = subPool.filter(s => s.status === 'active');
     if (activeSubs.length === 0) return [];
 
     const normText = (v?: string) => (v || '').replace(/\s+/g, ' ').trim().toLowerCase();
@@ -325,95 +305,79 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
       resolveCourseAliases(cid).forEach((alias) => expandedCourseIds.add(alias));
     });
 
-    const targets: { courseId: string; courseTitle: string; courseWhatsapp?: string; subAdmin: SubAdminTargetProfile }[] = [];
-    const targetBySubKey = new Map<string, { courseId: string; courseTitle: string; courseWhatsapp?: string; subAdmin: SubAdminTargetProfile }>();
-
-    const upsertTarget = (matchedSub: SubAdminTargetProfile, courseId: string, courseTitle: string, courseWhatsapp?: string) => {
-      const subKey = getSubProfileKey(matchedSub);
-      const existing = targetBySubKey.get(subKey);
-      if (!existing) {
-        const entry = {
-          courseId,
-          courseTitle,
-          courseWhatsapp,
-          subAdmin: matchedSub
-        };
-        targetBySubKey.set(subKey, entry);
-        targets.push(entry);
-      } else {
-        const existingTitles = existing.courseTitle
-          .split(' • ')
-          .map((t) => t.trim())
-          .filter(Boolean);
-        if (courseTitle && !existingTitles.some((t) => normText(t) === normText(courseTitle))) {
-          existingTitles.push(courseTitle);
-          existing.courseTitle = existingTitles.join(' • ');
-        }
-        if (!existing.courseWhatsapp && courseWhatsapp) {
-          existing.courseWhatsapp = courseWhatsapp;
-        }
-      }
-    };
-
-    const subMatchesCourse = (s: SubAdminTargetProfile, aliases: string[], titleNorm: string) => {
-      const sIds = getSubAdminCourseIds(s);
-      if (sIds.some((id) => aliases.includes(id))) return true;
-      if (titleNorm) {
-        const sTitles = getSubAdminCourseTitles(s, courses);
-        if (sTitles.some((t) => normText(t) === titleNorm)) return true;
-      }
-      return false;
-    };
+    const targets: { courseId: string; courseTitle: string; courseWhatsapp?: string; subAdmin: SubAdminAccount }[] = [];
+    const seenSubCodes = new Set<string>();
 
     const checkCourseList = expandedCourseIds.has('course-all')
       ? courses
-      : courses.filter((c) => expandedCourseIds.has(c.id));
+      : courses.filter(c => expandedCourseIds.has(c.id));
 
     checkCourseList.forEach((crs) => {
       const crsAliases = resolveCourseAliases(crs.id);
       const crsTitleNorm = normText(crs.title);
-      const matchedSubs = activeSubs.filter((s) => subMatchesCourse(s, crsAliases, crsTitleNorm));
+      const matchedSubs = activeSubs.filter(
+        s => crsAliases.includes(s.courseId) || (crsTitleNorm && normText(s.courseTitle) === crsTitleNorm)
+      );
       matchedSubs.forEach((matchedSub) => {
-        upsertTarget(matchedSub, crs.id, crs.title, crs.paymentConfig?.whatsappNumber);
+        if (!seenSubCodes.has(matchedSub.code)) {
+          seenSubCodes.add(matchedSub.code);
+          targets.push({
+            courseId: crs.id,
+            courseTitle: crs.title,
+            courseWhatsapp: crs.paymentConfig?.whatsappNumber,
+            subAdmin: matchedSub
+          });
+        }
       });
     });
 
     if (expandedCourseIds.has('course-all')) {
       activeSubs.forEach((matchedSub) => {
-        const subIds = getSubAdminCourseIds(matchedSub);
-        const subTitles = getSubAdminCourseTitles(matchedSub, courses);
-        upsertTarget(
-          matchedSub,
-          subIds[0] || matchedSub.courseId,
-          subTitles.join(' • ') || matchedSub.courseTitle
-        );
+        if (!seenSubCodes.has(matchedSub.code)) {
+          seenSubCodes.add(matchedSub.code);
+          targets.push({
+            courseId: matchedSub.courseId,
+            courseTitle: matchedSub.courseTitle,
+            subAdmin: matchedSub
+          });
+        }
       });
     }
 
+    // Fallback check against activeCourseIds directly if course object wasn't in prop
     expandedCourseIds.forEach((cid) => {
       if (cid === 'course-all') return;
-      const matchedSubs = activeSubs.filter((s) => getSubAdminCourseIds(s).includes(cid));
+      const matchedSubs = activeSubs.filter(s => s.courseId === cid);
       matchedSubs.forEach((matchedSub) => {
-        const matchedTitle =
-          courses.find((c) => c.id === cid)?.title ||
-          getSubAdminCourseTitles(matchedSub, courses)[0] ||
-          matchedSub.courseTitle;
-        upsertTarget(matchedSub, cid, matchedTitle);
+        if (!seenSubCodes.has(matchedSub.code)) {
+          seenSubCodes.add(matchedSub.code);
+          targets.push({
+            courseId: cid,
+            courseTitle: matchedSub.courseTitle,
+            subAdmin: matchedSub
+          });
+        }
       });
     });
 
+    // Additional fallback check against student's activation keys (handles renamed/legacy course titles)
     if (Array.isArray(allActivationKeys)) {
       allActivationKeys.forEach((k: any) => {
         if (!k || k.status === 'expired' || k.status === 'deleted') return;
         const kAliases = k.courseId ? resolveCourseAliases(k.courseId) : [];
         const kTitleNorm = normText(k.courseTitle);
-        const matchedSubs = activeSubs.filter((s) => subMatchesCourse(s, kAliases, kTitleNorm));
+        const matchedSubs = activeSubs.filter(
+          s => kAliases.includes(s.courseId) || (kTitleNorm && normText(s.courseTitle) === kTitleNorm)
+        );
         matchedSubs.forEach((matchedSub) => {
-          upsertTarget(
-            matchedSub,
-            k.courseId || matchedSub.courseId,
-            k.courseTitle || getSubAdminCourseTitles(matchedSub, courses)[0] || matchedSub.courseTitle
-          );
+          if (!seenSubCodes.has(matchedSub.code)) {
+            seenSubCodes.add(matchedSub.code);
+            targets.push({
+              courseId: k.courseId || matchedSub.courseId,
+              courseTitle: k.courseTitle || matchedSub.courseTitle,
+              subAdmin: matchedSub
+            });
+          }
         });
       });
     }
@@ -422,7 +386,6 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
   }, [isAdmin, subAdmins, fallbackActiveSubAdmins, activeCourseIds, courses, allActivationKeys]);
 
   const [selectedStudentSubCode, setSelectedStudentSubCode] = useState<string>('');
-  const [legacyConvIdMap, setLegacyConvIdMap] = useState<Record<string, string>>({});
   const [studentConvMetaMap, setStudentConvMetaMap] = useState<
     Record<string, { lastMessage: string; lastMessageAt: number; lastSender: string; unreadUserCount: number; unreadAdminCount: number }>
   >({});
@@ -432,83 +395,67 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
       if (selectedStudentSubCode) setSelectedStudentSubCode('');
       return;
     }
-    if (selectedStudentSubCode && !studentSubAdminTargets.some((t) => getSubProfileKey(t.subAdmin) === selectedStudentSubCode)) {
+    if (selectedStudentSubCode && !studentSubAdminTargets.some(t => t.subAdmin.code === selectedStudentSubCode)) {
       setSelectedStudentSubCode('');
     }
   }, [isAdmin, studentSubAdminTargets, selectedStudentSubCode]);
 
-  // Fetch conversation summaries once on modal open (single bounded getDocs instead of N separate listeners)
+  // Listen to conversation summaries for each Sub-Admin contact so Student Ask list displays WhatsApp-style previews & unread counts
   useEffect(() => {
-    if (!isOpen || isAdmin || !canUseDirectFirestore || studentSubAdminTargets.length === 0) {
+    if (!isOpen || isAdmin || studentSubAdminTargets.length === 0) {
       setStudentConvMetaMap({});
-      setLegacyConvIdMap({});
       return;
     }
     const uid = effectiveUserId || currentUserId;
-    if (!uid || uid.startsWith('local_') || isFirestoreQuotaCooldownActive()) return;
+    if (!uid) return;
 
-    let cancelled = false;
-    getDocs(query(collection(db, 'support_conversations'), where('userId', '==', uid), limit(15)))
-      .then((snap) => {
-        if (cancelled) return;
-        const metaMap: Record<string, { lastMessage: string; lastMessageAt: number; lastSender: string; unreadUserCount: number; unreadAdminCount: number }> = {};
-        const convIdLookup: Record<string, string> = {};
-
-        snap.forEach((docSnap) => {
-          const d = docSnap.data();
-          const matchedTarget = studentSubAdminTargets.find((t) => {
-            const subKey = getSubProfileKey(t.subAdmin);
-            const subCourseIds = getSubAdminCourseIds(t.subAdmin);
-            if (d.subAdminCode && 'code' in t.subAdmin && d.subAdminCode === t.subAdmin.code) return true;
-            if (d.subAdminProfileId && d.subAdminProfileId === t.subAdmin.id) return true;
-            if (docSnap.id.startsWith(`substudent__${subKey}__`) || docSnap.id.startsWith(`substudent_p__${t.subAdmin.id}__`)) return true;
-            if (d.courseId && (d.courseId === t.courseId || subCourseIds.includes(d.courseId))) return true;
-            return false;
-          });
-
-          if (!matchedTarget) return;
-          const targetKey = getSubProfileKey(matchedTarget.subAdmin);
-          const existing = metaMap[targetKey];
-          const incomingAt = Number(d.lastMessageAt || 0);
-          if (!existing || incomingAt >= existing.lastMessageAt) {
-            convIdLookup[targetKey] = docSnap.id;
-            metaMap[targetKey] = {
-              lastMessage: d.lastMessage || '',
-              lastMessageAt: incomingAt,
-              lastSender: d.lastSender || 'user',
-              unreadUserCount: d.unreadUserCount || 0,
-              unreadAdminCount: d.unreadAdminCount || 0,
+    const unsubs: (() => void)[] = [];
+    studentSubAdminTargets.forEach((target) => {
+      const subCode = target.subAdmin.code;
+      const convDocId = `substudent__${subCode}__${uid}`;
+      const unsub = onSnapshot(
+        doc(db, 'support_conversations', convDocId),
+        (snap) => {
+          setStudentConvMetaMap((prev) => {
+            if (!snap.exists()) {
+              if (!prev[subCode]) return prev;
+              const next = { ...prev };
+              delete next[subCode];
+              return next;
+            }
+            const d = snap.data();
+            return {
+              ...prev,
+              [subCode]: {
+                lastMessage: d.lastMessage || '',
+                lastMessageAt: d.lastMessageAt || 0,
+                lastSender: d.lastSender || 'user',
+                unreadUserCount: d.unreadUserCount || 0,
+                unreadAdminCount: d.unreadAdminCount || 0
+              }
             };
-          }
-        });
-
-        setLegacyConvIdMap(convIdLookup);
-        setStudentConvMetaMap(metaMap);
-      })
-      .catch((err) => {
-        if (isFirestoreQuotaError(err)) markFirestoreQuotaExceeded();
-      });
+          });
+        },
+        () => {}
+      );
+      unsubs.push(unsub);
+    });
 
     return () => {
-      cancelled = true;
+      unsubs.forEach(u => u());
     };
-  }, [isOpen, isAdmin, canUseDirectFirestore, studentSubAdminTargets, effectiveUserId, currentUserId]);
+  }, [isOpen, isAdmin, studentSubAdminTargets, effectiveUserId, currentUserId]);
 
   const activeStudentTarget = useMemo(() => {
     if (!selectedStudentSubCode || studentSubAdminTargets.length === 0) return null;
-    return studentSubAdminTargets.find((t) => getSubProfileKey(t.subAdmin) === selectedStudentSubCode) || null;
+    return studentSubAdminTargets.find(t => t.subAdmin.code === selectedStudentSubCode) || null;
   }, [studentSubAdminTargets, selectedStudentSubCode]);
 
   const studentConvId = useMemo(() => {
     const uid = effectiveUserId || currentUserId;
     if (!uid || !activeStudentTarget) return '';
-    const targetKey = getSubProfileKey(activeStudentTarget.subAdmin);
-    if (legacyConvIdMap[targetKey]) return legacyConvIdMap[targetKey];
-    if ('code' in activeStudentTarget.subAdmin && activeStudentTarget.subAdmin.code) {
-      return `substudent__${activeStudentTarget.subAdmin.code}__${uid}`;
-    }
-    return `substudent_p__${activeStudentTarget.subAdmin.id}__${uid}`;
-  }, [effectiveUserId, currentUserId, activeStudentTarget, legacyConvIdMap]);
+    return `substudent__${activeStudentTarget.subAdmin.code}__${uid}`;
+  }, [effectiveUserId, currentUserId, activeStudentTarget]);
 
   const hasActiveChatOpen = Boolean(
     isOpen && (isAdmin ? selectedAdminConvId : activeStudentTarget)
@@ -554,29 +501,22 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
     }
   }, [studentConvId]);
 
-  // Sync student avatar at most once per conversation/avatar mismatch
+  // Sync student avatar only to an already-existing Sub-Admin conversation in Firestore (prevents partial skeleton docs)
   useEffect(() => {
     const effectivePhoto = studentAvatar || localStorage.getItem('clipzone_student_avatar') || '';
-    if (!isOpen || isAdmin || !canUseDirectFirestore || !studentConvId || !effectivePhoto || effectivePhoto.length > 200000 || studentMessages.length === 0) {
-      return;
+    if (!isAdmin && studentConvId && effectivePhoto && effectivePhoto.length <= 200000 && studentMessages.length > 0) {
+      try {
+        updateDoc(doc(db, 'support_conversations', studentConvId), {
+          userAvatar: effectivePhoto,
+          updatedAt: Date.now()
+        }).catch(() => {});
+      } catch (e) {}
     }
-    if (
-      syncedAvatarRef.current &&
-      syncedAvatarRef.current.convId === studentConvId &&
-      syncedAvatarRef.current.avatar === effectivePhoto
-    ) {
-      return;
-    }
-    syncedAvatarRef.current = { convId: studentConvId, avatar: effectivePhoto };
-    updateDoc(doc(db, 'support_conversations', studentConvId), {
-      userAvatar: effectivePhoto,
-      updatedAt: Date.now()
-    }).catch(() => {});
-  }, [isOpen, isAdmin, canUseDirectFirestore, studentConvId, studentAvatar, studentMessages.length]);
+  }, [isOpen, isAdmin, studentConvId, studentAvatar, studentMessages.length]);
 
   // Listen to student conversation doc for remote cleared timestamp
   useEffect(() => {
-    if (!isOpen || isAdmin || !canUseDirectFirestore || !studentConvId || isFirestoreQuotaCooldownActive()) return;
+    if (!isOpen || isAdmin || !studentConvId) return;
     const convRef = doc(db, 'support_conversations', studentConvId);
     const unsub = onSnapshot(
       convRef,
@@ -589,22 +529,14 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
         }
       },
       (err) => {
-        if (isFirestoreQuotaError(err)) markFirestoreQuotaExceeded();
         console.warn('Could not sync cleared chat state:', err);
       }
     );
     return () => unsub();
-  }, [isOpen, isAdmin, canUseDirectFirestore, studentConvId]);
-
-  useEffect(() => {
-    setStudentMsgLimit(30);
-    setHasMoreStudentMsgs(false);
-  }, [studentConvId]);
+  }, [isOpen, isAdmin, studentConvId]);
 
   // Sync admin clearedAt timestamp whenever selected conversation changes
   useEffect(() => {
-    setAdminMsgLimit(30);
-    setHasMoreAdminMsgs(false);
     if (selectedAdminConvId) {
       const local = Number(localStorage.getItem(`clipzone_chat_cleared_admin_${selectedAdminConvId}`) || 0);
       const conv = adminConversations.find(c => c.id === selectedAdminConvId);
@@ -621,24 +553,19 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
   // 1. STUDENT MODE: Listener strictly for student's assigned Sub-Admin thread
   // ==========================================================================
   useEffect(() => {
-    if (!isOpen || isAdmin || !canUseDirectFirestore || !studentConvId) {
+    if (!isOpen || isAdmin || !studentConvId) {
       if (!isAdmin) setStudentMessages([]);
       return;
     }
-    if (isFirestoreQuotaCooldownActive()) return;
 
     const messagesRef = collection(db, 'support_conversations', studentConvId, 'messages');
-    const q = query(messagesRef, orderBy('timestamp', 'desc'), limit(studentMsgLimit + 1));
+    const q = query(messagesRef, orderBy('timestamp', 'asc'), limit(100));
 
     const unsubscribe = onSnapshot(
       q,
       (snapshot) => {
-        setHasMoreStudentMsgs(snapshot.docs.length > studentMsgLimit);
-        const targetDocs = snapshot.docs.slice(0, studentMsgLimit).reverse();
         const loadedMsgs: SupportMessage[] = [];
-        const seenRefs: any[] = [];
-
-        targetDocs.forEach((docSnap) => {
+        snapshot.forEach((docSnap) => {
           const data = docSnap.data();
           loadedMsgs.push({
             id: docSnap.id,
@@ -657,43 +584,32 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
           });
 
           if (data.sender === 'admin' && !data.isSeen) {
-            seenRefs.push(docSnap.ref);
+            try {
+              updateDoc(docSnap.ref, {
+                isSeen: true,
+                status: 'seen',
+                seenAt: Date.now()
+              }).catch(() => {});
+            } catch (e) {}
           }
         });
 
         setStudentMessages(loadedMsgs);
 
-        const activeSubKey = activeStudentTarget ? getSubProfileKey(activeStudentTarget.subAdmin) : '';
-        const activeConvMeta = activeSubKey ? studentConvMetaMap[activeSubKey] : undefined;
-        const currentUnread = activeConvMeta?.unreadUserCount || 0;
-
-        if (seenRefs.length > 0 || (activeConvMeta && currentUnread > 0)) {
-          const batch = writeBatch(db);
-          const nowSeen = Date.now();
-          seenRefs.slice(0, 400).forEach((ref) => {
-            batch.update(ref, { isSeen: true, status: 'seen', seenAt: nowSeen });
-          });
-          if (activeConvMeta || currentUnread > 0) {
-            batch.update(doc(db, 'support_conversations', studentConvId), { unreadUserCount: 0 });
-          }
-          batch.commit().catch(() => {});
-          if (activeSubKey && activeConvMeta) {
-            setStudentConvMetaMap((prev) =>
-              prev[activeSubKey]
-                ? { ...prev, [activeSubKey]: { ...prev[activeSubKey], unreadUserCount: 0 } }
-                : prev
-            );
-          }
-        }
+        try {
+          const convRef = doc(db, 'support_conversations', studentConvId);
+          updateDoc(convRef, {
+            unreadUserCount: 0
+          }).catch(() => {});
+        } catch (e) {}
       },
       (err) => {
-        if (isFirestoreQuotaError(err)) markFirestoreQuotaExceeded();
         console.warn('Could not sync student support messages live:', err);
       }
     );
 
     return () => unsubscribe();
-  }, [isOpen, isAdmin, canUseDirectFirestore, studentConvId, studentMsgLimit]);
+  }, [isOpen, isAdmin, studentConvId]);
 
   // Filter messages based on WhatsApp-style local cleared timestamp
   const displayedStudentMessages = studentMessages.filter(
@@ -708,7 +624,9 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
   }, [displayedStudentMessages, isOpen, isAdmin]);
 
   // ==========================================================================
-  // 2. ADMIN / SUB-ADMIN MODE: Role-isolated Messenger Listener (Scoped Query + Pagination)
+  // 2. ADMIN / SUB-ADMIN MODE: Role-isolated Messenger Listener
+  //    - Main Admin: All Sub-Admins ONLY (never student chats)
+  //    - Sub-Admin: Official Main Admin (pinned top) + ONLY course students
   // ==========================================================================
   const selectedAdminConvIdRef = useRef<string | null>(selectedAdminConvId);
   useEffect(() => {
@@ -716,55 +634,34 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
   }, [selectedAdminConvId]);
 
   useEffect(() => {
-    setAdminMsgLimit(30);
-    setHasMoreAdminMsgs(false);
-  }, [selectedAdminConvId]);
-
-  useEffect(() => {
-    if (!isOpen || !isAdmin || !canUseDirectFirestore) {
-      if (isAdmin) {
-        setAdminConversations([]);
-        setIsLoadingAdminConvs(false);
-      }
-      return;
-    }
-    if (isFirestoreQuotaCooldownActive()) {
-      setIsLoadingAdminConvs(false);
-      return;
-    }
+    if (!isOpen || !isAdmin) return;
 
     setIsLoadingAdminConvs(true);
     const convsRef = collection(db, 'support_conversations');
+    const q = query(convsRef, limit(500));
     const normTitle = (t?: string) => (t || '').replace(/\s+/g, ' ').trim().toLowerCase();
 
-    if (isMainAdminMode) {
-      const qMain = query(
-        convsRef,
-        where('channelType', '==', 'subadmin_mainadmin'),
-        limit(adminConvLimit + 1)
-      );
-
-      const unsubscribe = onSnapshot(
-        qMain,
-        (snapshot) => {
-          setHasMoreAdminConvs(snapshot.docs.length > adminConvLimit);
-          const docsToUse = snapshot.docs.slice(0, adminConvLimit);
+    const unsubscribe = onSnapshot(
+      q,
+      (snapshot) => {
+        if (isMainAdminMode) {
           const subDocMap = new Map<string, any>();
-          docsToUse.forEach((docSnap) => {
+          snapshot.forEach((docSnap) => {
             const d = docSnap.data();
-            const code = d.subAdminCode || docSnap.id.replace('subadmin_main__', '');
-            subDocMap.set(code, { id: docSnap.id, ...d });
+            if (d.channelType === 'subadmin_mainadmin' || docSnap.id.startsWith('subadmin_main__')) {
+              const code = d.subAdminCode || docSnap.id.replace('subadmin_main__', '');
+              subDocMap.set(code, { id: docSnap.id, ...d });
+            }
           });
 
           const list: SupportConversation[] = [];
           const seen = new Set<string>();
           (subAdmins || []).forEach((sub) => {
-            if (!('code' in sub) || !sub.code) return;
+            if (!sub.code) return;
             seen.add(sub.code);
             const remote = subDocMap.get(sub.code);
-            const subCourseIds = getSubAdminCourseIds(sub);
-            const courseNames = getSubAdminCourseTitles(sub, courses);
-            const courseNameDisplay = courseNames.join(', ');
+            const courseObj = courses.find((c) => c.id === sub.courseId);
+            const courseName = courseObj?.title || sub.courseTitle || '';
             const avatar = sub.avatarUrl || remote?.userAvatar || '';
             list.push({
               id: `subadmin_main__${sub.code}`,
@@ -775,10 +672,10 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
               channelType: 'subadmin_mainadmin',
               subAdminCode: sub.code,
               subAdminName: sub.name,
-              courseId: subCourseIds[0] || sub.courseId,
-              activeCourse: courseNameDisplay,
-              purchasedCourses: courseNames,
-              lastMessage: remote?.lastMessage || 'No messages yet',
+              courseId: sub.courseId,
+              activeCourse: courseName,
+              purchasedCourses: courseName ? [courseName] : [],
+              lastMessage: remote?.lastMessage || 'कुनै म्यासेज छैन',
               lastMessageAt: remote?.lastMessageAt || sub.lastLoginAt || sub.createdAt || Date.now(),
               lastSender: remote?.lastSender || 'system',
               unreadAdminCount: remote?.unreadAdminCount || 0,
@@ -804,7 +701,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
               courseId: remote.courseId || '',
               activeCourse: remote.activeCourse || '',
               purchasedCourses: remote.activeCourse ? [remote.activeCourse] : [],
-              lastMessage: remote.lastMessage || 'No messages yet',
+              lastMessage: remote.lastMessage || 'कुनै म्यासेज छैन',
               lastMessageAt: remote.lastMessageAt || remote.updatedAt || Date.now(),
               lastSender: remote.lastSender || 'user',
               unreadAdminCount: remote.unreadAdminCount || 0,
@@ -824,332 +721,237 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
 
           setAdminConversations(list);
           setIsLoadingAdminConvs(false);
-        },
-        (err) => {
-          if (isFirestoreQuotaError(err)) markFirestoreQuotaExceeded();
-          console.warn('Could not load main admin support conversations:', err);
-          setIsLoadingAdminConvs(false);
+          return;
         }
-      );
 
-      return () => unsubscribe();
-    }
+        if (isSubAdminMode && subAdminSession) {
+          const officialThreadId = `subadmin_main__${subAdminSession.code}`;
+          let officialRemote: any = null;
+          const studentContactMap = new Map<string, SupportConversation>();
 
-    if (isSubAdminMode && subAdminSession) {
-      const officialThreadId = `subadmin_main__${subAdminSession.code}`;
-      const subCourseIds = getSubAdminCourseIds(subAdminSession);
-      const subCourseTitles = getSubAdminCourseTitles(subAdminSession, courses);
-      const subTitleNorms = subCourseTitles.map(normTitle).filter(Boolean);
+          const assignedCourseObj = courses.find(c => c.id === subAdminSession.courseId);
+          const assignedTitleNorm = normTitle(subAdminSession.courseTitle || assignedCourseObj?.title);
 
-      let officialRemote: any = null;
-      let studentDocs: { id: string; data: Record<string, any> }[] = [];
-
-      const isKeyForThisSubCourse = (k: any) => {
-        if (!k) return false;
-        if (k.courseId && subCourseIds.includes(k.courseId)) return true;
-        if (k.courseTitle && subTitleNorms.includes(normTitle(k.courseTitle))) return true;
-        return false;
-      };
-
-      const getStudentKey = (name: string, email: string, uid: string, code?: string) => {
-        const cName = cleanRealName(name).toLowerCase();
-        if (cName) return `name_${cName}`;
-        if (email && email.includes('@')) return `email_${email.toLowerCase()}`;
-        if (code) return `code_${code.toLowerCase()}`;
-        return `uid_${uid}`;
-      };
-
-      const rebuildSubAdminList = () => {
-        const studentContactMap = new Map<string, SupportConversation>();
-
-        studentDocs.forEach(({ id: docId, data: d }) => {
-          const convSubCode = String(d.subAdminCode || '').trim();
-          const belongsToDifferentSub = Boolean(convSubCode && convSubCode !== subAdminSession.code);
-          const isNewPublicProfileConv =
-            Boolean(subAdminSession.publicProfileId && d.subAdminProfileId === subAdminSession.publicProfileId) ||
-            Boolean(subAdminSession.publicProfileId && docId.startsWith(`substudent_p__${subAdminSession.publicProfileId}__`));
-          const belongsToSub =
-            !belongsToDifferentSub &&
-            ((d.channelType === 'student_subadmin' &&
-              (convSubCode === subAdminSession.code ||
-                isNewPublicProfileConv ||
-                (d.courseId && subCourseIds.includes(d.courseId)) ||
-                (d.activeCourse && subTitleNorms.includes(normTitle(d.activeCourse))))) ||
-              docId.startsWith(`substudent__${subAdminSession.code}__`) ||
-              isNewPublicProfileConv);
-
-          if (!belongsToSub) return;
-
-          const rawStudentId =
-            d.userId ||
-            (docId.startsWith(`substudent__${subAdminSession.code}__`)
-              ? docId.replace(`substudent__${subAdminSession.code}__`, '')
-              : subAdminSession.publicProfileId && docId.startsWith(`substudent_p__${subAdminSession.publicProfileId}__`)
-              ? docId.replace(`substudent_p__${subAdminSession.publicProfileId}__`, '')
-              : docId);
-          const convRealName = cleanRealName(d.userName);
-
-          const matchedKey = Array.isArray(allActivationKeys)
-            ? allActivationKeys.find((k: any) => {
-                if (!isKeyForThisSubCourse(k)) return false;
-                if (k.claimedByUid && k.claimedByUid === rawStudentId) return true;
-                if (k.claimedByEmail && d.userEmail && k.claimedByEmail.toLowerCase() === d.userEmail.toLowerCase()) return true;
-                const kName = cleanRealName(k.studentName) || cleanRealName(k.claimedByName);
-                if (kName && convRealName && kName.toLowerCase() === convRealName.toLowerCase()) return true;
-                return false;
-              })
-            : undefined;
-
-          let resolvedName = convRealName;
-          if (!resolvedName && matchedKey) {
-            resolvedName = cleanRealName(matchedKey.claimedByName) || cleanRealName(matchedKey.studentName);
-          }
-          if (!resolvedName && d.userEmail) {
-            const ep = d.userEmail.split('@')[0];
-            resolvedName = ep.charAt(0).toUpperCase() + ep.slice(1);
-          }
-          if (!resolvedName) resolvedName = 'Student';
-
-          const matchedCourseObj = courses.find((c) => c.id === (d.courseId || matchedKey?.courseId));
-          const courseTitle =
-            matchedCourseObj?.title ||
-            d.activeCourse ||
-            matchedKey?.courseTitle ||
-            subCourseTitles[0] ||
-            'Course';
-          const mergedCourseList = Array.from(
-            new Set([
-              ...(Array.isArray(d.purchasedCourses) ? d.purchasedCourses.filter(Boolean) : []),
-              ...(courseTitle ? [courseTitle] : [])
-            ])
-          );
-
-          const keyAvatar = matchedKey?.studentAvatar || '';
-          const convAvatar = d.userAvatar || '';
-          const resolvedAvatar =
-            (matchedKey?.studentAvatarUpdatedAt || 0) >= (d.updatedAt || 0)
-              ? keyAvatar || convAvatar
-              : convAvatar || keyAvatar;
-
-          const convObj: SupportConversation = {
-            id: docId,
-            userId: rawStudentId,
-            userName: resolvedName,
-            userEmail: d.userEmail || matchedKey?.claimedByEmail || '',
-            userPhone: d.userPhone || '',
-            userAvatar: resolvedAvatar,
-            channelType: 'student_subadmin',
-            subAdminCode: subAdminSession.code,
-            subAdminName: subAdminSession.name,
-            courseId: d.courseId || matchedKey?.courseId || subCourseIds[0] || subAdminSession.courseId,
-            activeCourse: mergedCourseList.join(', ') || courseTitle,
-            purchasedCourses: mergedCourseList.length > 0 ? mergedCourseList : [courseTitle],
-            lastMessage: d.lastMessage || '',
-            lastMessageAt: d.lastMessageAt || Date.now(),
-            lastSender: d.lastSender || 'user',
-            unreadAdminCount: d.unreadAdminCount || 0,
-            unreadUserCount: d.unreadUserCount || 0,
-            createdAt: d.createdAt || Date.now(),
-            updatedAt: d.updatedAt || Date.now(),
-            clearedByUserAt: d.clearedByUserAt || 0,
-            clearedByAdminAt: d.clearedByAdminAt || 0
+          const isKeyForThisSubCourse = (k: any) => {
+            if (!k) return false;
+            if (k.courseId && k.courseId === subAdminSession.courseId) return true;
+            if (assignedTitleNorm && normTitle(k.courseTitle) === assignedTitleNorm) return true;
+            return false;
           };
 
-          const dedupKey = getStudentKey(resolvedName, convObj.userEmail || '', rawStudentId, matchedKey?.code);
-          const existing = studentContactMap.get(dedupKey);
-          if (!existing) {
-            studentContactMap.set(dedupKey, convObj);
-          } else {
-            const newerIsCurrent = (convObj.lastMessageAt || 0) >= (existing.lastMessageAt || 0);
-            const bestAvatar = newerIsCurrent
-              ? convObj.userAvatar || existing.userAvatar || ''
-              : existing.userAvatar || convObj.userAvatar || '';
-            const combinedCourses = Array.from(
-              new Set([...(existing.purchasedCourses || []), ...(convObj.purchasedCourses || [])].filter(Boolean))
-            );
-            const merged = newerIsCurrent
-              ? { ...existing, ...convObj, userAvatar: bestAvatar }
-              : { ...convObj, ...existing, userAvatar: bestAvatar };
-            merged.purchasedCourses = combinedCourses;
-            merged.activeCourse = combinedCourses.join(', ') || merged.activeCourse;
-            studentContactMap.set(dedupKey, merged);
-          }
-        });
+          const getStudentKey = (name: string, email: string, uid: string, code?: string) => {
+            const cName = cleanRealName(name).toLowerCase();
+            if (cName) return `name_${cName}`;
+            if (email && email.includes('@')) return `email_${email.toLowerCase()}`;
+            if (code) return `code_${code.toLowerCase()}`;
+            return `uid_${uid}`;
+          };
 
-        if (Array.isArray(allActivationKeys)) {
-          allActivationKeys.forEach((key: any) => {
-            const isUsed = key.status === 'used' || Boolean(key.claimedAt) || Boolean(key.activeDeviceId);
-            if (!isUsed || !isKeyForThisSubCourse(key)) return;
-            const buyerId = key.claimedByUid || (key.claimedByEmail ? `email_${key.claimedByEmail}` : null);
-            if (!buyerId) return;
+          snapshot.forEach((docSnap) => {
+            const d = docSnap.data();
+            if (docSnap.id === officialThreadId || (d.channelType === 'subadmin_mainadmin' && d.subAdminCode === subAdminSession.code)) {
+              officialRemote = { id: docSnap.id, ...d };
+              return;
+            }
 
-            const keyRealName = cleanRealName(key.claimedByName) || cleanRealName(key.studentName) || 'Student';
-            const dedupKey = getStudentKey(keyRealName, key.claimedByEmail || '', buyerId, key.code || key.id);
-            const matchedKeyCourse = courses.find((c) => c.id === key.courseId);
-            const courseTitle = matchedKeyCourse?.title || key.courseTitle || subCourseTitles[0] || 'Course';
-            const canonicalConvId = subAdminSession.publicProfileId
-              ? `substudent_p__${subAdminSession.publicProfileId}__${buyerId}`
-              : `substudent__${subAdminSession.code}__${buyerId}`;
+            const convSubCode = String(d.subAdminCode || '').trim();
+            const belongsToDifferentSub = Boolean(convSubCode && convSubCode !== subAdminSession.code);
+            const belongsToSub =
+              !belongsToDifferentSub &&
+              ((d.channelType === 'student_subadmin' &&
+                (convSubCode === subAdminSession.code ||
+                  d.courseId === subAdminSession.courseId ||
+                  (assignedTitleNorm && normTitle(d.activeCourse) === assignedTitleNorm))) ||
+                docSnap.id.startsWith(`substudent__${subAdminSession.code}__`));
 
+            if (!belongsToSub) return;
+
+            const rawStudentId = d.userId || docSnap.id.replace(`substudent__${subAdminSession.code}__`, '');
+            const convRealName = cleanRealName(d.userName);
+
+            const matchedKey = Array.isArray(allActivationKeys)
+              ? allActivationKeys.find((k: any) => {
+                  if (!isKeyForThisSubCourse(k)) return false;
+                  if (k.claimedByUid && k.claimedByUid === rawStudentId) return true;
+                  if (k.claimedByEmail && d.userEmail && k.claimedByEmail.toLowerCase() === d.userEmail.toLowerCase()) return true;
+                  const kName = cleanRealName(k.studentName) || cleanRealName(k.claimedByName);
+                  if (kName && convRealName && kName.toLowerCase() === convRealName.toLowerCase()) return true;
+                  return false;
+                })
+              : undefined;
+
+            let resolvedName = convRealName;
+            if (!resolvedName && matchedKey) {
+              resolvedName = cleanRealName(matchedKey.claimedByName) || cleanRealName(matchedKey.studentName);
+            }
+            if (!resolvedName && d.userEmail) {
+              const ep = d.userEmail.split('@')[0];
+              resolvedName = ep.charAt(0).toUpperCase() + ep.slice(1);
+            }
+            if (!resolvedName) resolvedName = 'Student';
+
+            const courseTitle = subAdminSession.courseTitle || d.activeCourse || matchedKey?.courseTitle || 'Course';
+
+            // Resolve newest saved student avatar between Firestore conversation doc and activation key
+            const keyAvatar = matchedKey?.studentAvatar || '';
+            const convAvatar = d.userAvatar || '';
+            const resolvedAvatar =
+              (matchedKey?.studentAvatarUpdatedAt || 0) >= (d.updatedAt || 0)
+                ? keyAvatar || convAvatar
+                : convAvatar || keyAvatar;
+
+            const convObj: SupportConversation = {
+              id: docSnap.id,
+              userId: rawStudentId,
+              userName: resolvedName,
+              userEmail: d.userEmail || matchedKey?.claimedByEmail || '',
+              userPhone: d.userPhone || '',
+              userAvatar: resolvedAvatar,
+              channelType: 'student_subadmin',
+              subAdminCode: subAdminSession.code,
+              subAdminName: subAdminSession.name,
+              courseId: subAdminSession.courseId,
+              activeCourse: courseTitle,
+              purchasedCourses: [courseTitle],
+              lastMessage: d.lastMessage || '',
+              lastMessageAt: d.lastMessageAt || Date.now(),
+              lastSender: d.lastSender || 'user',
+              unreadAdminCount: d.unreadAdminCount || 0,
+              unreadUserCount: d.unreadUserCount || 0,
+              createdAt: d.createdAt || Date.now(),
+              updatedAt: d.updatedAt || Date.now(),
+              clearedByUserAt: d.clearedByUserAt || 0,
+              clearedByAdminAt: d.clearedByAdminAt || 0
+            };
+
+            const dedupKey = getStudentKey(resolvedName, convObj.userEmail || '', rawStudentId, matchedKey?.code);
             const existing = studentContactMap.get(dedupKey);
             if (!existing) {
-              studentContactMap.set(dedupKey, {
-                id: canonicalConvId,
-                userId: buyerId,
-                userName: keyRealName,
-                userEmail: key.claimedByEmail || '',
-                userPhone: '',
-                userAvatar: key.studentAvatar || '',
-                channelType: 'student_subadmin',
-                subAdminCode: subAdminSession.code,
-                ...(subAdminSession.publicProfileId ? { subAdminProfileId: subAdminSession.publicProfileId } : {}),
-                subAdminName: subAdminSession.name,
-                courseId: key.courseId || subCourseIds[0] || subAdminSession.courseId,
-                activeCourse: courseTitle,
-                purchasedCourses: [courseTitle],
-                lastMessage: `Activated: ${key.code || key.id}`,
-                lastMessageAt: key.claimedAt || key.createdAt || Date.now(),
-                lastSender: 'system',
-                unreadAdminCount: 0,
-                unreadUserCount: 0,
-                createdAt: key.createdAt || Date.now(),
-                updatedAt: key.claimedAt || Date.now(),
-                clearedByUserAt: 0,
-                clearedByAdminAt: 0
-              });
+              studentContactMap.set(dedupKey, convObj);
             } else {
-              if (!cleanRealName(existing.userName) || existing.userName === 'Student') {
-                existing.userName = keyRealName;
-              }
-              if (key.studentAvatar && (!existing.userAvatar || (key.studentAvatarUpdatedAt || 0) >= (existing.updatedAt || 0))) {
-                existing.userAvatar = key.studentAvatar;
-              }
-              if (courseTitle) {
-                const combined = Array.from(new Set([...(existing.purchasedCourses || []), courseTitle]));
-                existing.purchasedCourses = combined;
-                existing.activeCourse = combined.join(', ');
-              }
+              const newerIsCurrent = (convObj.lastMessageAt || 0) >= (existing.lastMessageAt || 0);
+              const bestAvatar = newerIsCurrent
+                ? convObj.userAvatar || existing.userAvatar || ''
+                : existing.userAvatar || convObj.userAvatar || '';
+              studentContactMap.set(
+                dedupKey,
+                newerIsCurrent
+                  ? { ...existing, ...convObj, userAvatar: bestAvatar }
+                  : { ...convObj, ...existing, userAvatar: bestAvatar }
+              );
             }
           });
-        }
 
-        const officialConv: SupportConversation = {
-          id: officialThreadId,
-          userId: 'MAIN_OFFICIAL_ADMIN',
-          userName: brandName,
-          userEmail: '',
-          userAvatar: officialLogoUrl,
-          channelType: 'subadmin_mainadmin',
-          subAdminCode: subAdminSession.code,
-          subAdminName: subAdminSession.name,
-          courseId: subCourseIds[0] || subAdminSession.courseId,
-          activeCourse: '',
-          purchasedCourses: [],
-          lastMessage: officialRemote?.lastMessage || `Chat with ${brandName}`,
-          lastMessageAt: officialRemote?.lastMessageAt || Date.now(),
-          lastSender: officialRemote?.lastSender || 'system',
-          unreadAdminCount: officialRemote?.unreadAdminCount || 0,
-          unreadUserCount: officialRemote?.unreadUserCount || 0,
-          createdAt: officialRemote?.createdAt || Date.now(),
-          updatedAt: officialRemote?.updatedAt || Date.now(),
-          clearedByUserAt: officialRemote?.clearedByUserAt || 0,
-          clearedByAdminAt: officialRemote?.clearedByAdminAt || 0
-        };
+          if (Array.isArray(allActivationKeys)) {
+            allActivationKeys.forEach((key: any) => {
+              const isUsed = key.status === 'used' || Boolean(key.claimedAt) || Boolean(key.activeDeviceId);
+              if (!isUsed || !isKeyForThisSubCourse(key)) return;
+              const buyerId = key.claimedByUid || (key.claimedByEmail ? `email_${key.claimedByEmail}` : null);
+              if (!buyerId) return;
 
-        const studentsList = Array.from(studentContactMap.values());
-        studentsList.sort((a, b) => (b.lastMessageAt || 0) - (a.lastMessageAt || 0));
-        setAdminConversations([officialConv, ...studentsList]);
-        setIsLoadingAdminConvs(false);
-      };
+              const keyRealName = cleanRealName(key.claimedByName) || cleanRealName(key.studentName) || 'Student';
+              const dedupKey = getStudentKey(keyRealName, key.claimedByEmail || '', buyerId, key.code || key.id);
+              const courseTitle = subAdminSession.courseTitle || key.courseTitle || 'Course';
+              const canonicalConvId = `substudent__${subAdminSession.code}__${buyerId}`;
 
-      const unsubOfficial = onSnapshot(
-        doc(db, 'support_conversations', officialThreadId),
-        (docSnap) => {
-          officialRemote = docSnap.exists() ? { id: docSnap.id, ...docSnap.data() } : null;
-          rebuildSubAdminList();
-        },
-        (err) => {
-          if (isFirestoreQuotaError(err)) markFirestoreQuotaExceeded();
-        }
-      );
+              const existing = studentContactMap.get(dedupKey);
+              if (!existing) {
+                studentContactMap.set(dedupKey, {
+                  id: canonicalConvId,
+                  userId: buyerId,
+                  userName: keyRealName,
+                  userEmail: key.claimedByEmail || '',
+                  userPhone: '',
+                  userAvatar: key.studentAvatar || '',
+                  channelType: 'student_subadmin',
+                  subAdminCode: subAdminSession.code,
+                  subAdminName: subAdminSession.name,
+                  courseId: subAdminSession.courseId,
+                  activeCourse: courseTitle,
+                  purchasedCourses: [courseTitle],
+                  lastMessage: `Activated: ${key.code || key.id}`,
+                  lastMessageAt: key.claimedAt || key.createdAt || Date.now(),
+                  lastSender: 'system',
+                  unreadAdminCount: 0,
+                  unreadUserCount: 0,
+                  createdAt: key.createdAt || Date.now(),
+                  updatedAt: key.claimedAt || Date.now(),
+                  clearedByUserAt: 0,
+                  clearedByAdminAt: 0
+                });
+              } else {
+                if (!cleanRealName(existing.userName) || existing.userName === 'Student') {
+                  existing.userName = keyRealName;
+                }
+                if (key.studentAvatar && (!existing.userAvatar || (key.studentAvatarUpdatedAt || 0) >= (existing.updatedAt || 0))) {
+                  existing.userAvatar = key.studentAvatar;
+                }
+              }
+            });
+          }
 
-      const courseFilterIds = subCourseIds.slice(0, 30);
-      const qStudents =
-        courseFilterIds.length === 1
-          ? query(convsRef, where('courseId', '==', courseFilterIds[0]), limit(adminConvLimit + 1))
-          : courseFilterIds.length > 1
-          ? query(convsRef, where('courseId', 'in', courseFilterIds), limit(adminConvLimit + 1))
-          : query(convsRef, where('subAdminCode', '==', subAdminSession.code), limit(adminConvLimit + 1));
+          const officialConv: SupportConversation = {
+            id: officialThreadId,
+            userId: 'MAIN_OFFICIAL_ADMIN',
+            userName: brandName,
+            userEmail: '',
+            userAvatar: officialLogoUrl,
+            channelType: 'subadmin_mainadmin',
+            subAdminCode: subAdminSession.code,
+            subAdminName: subAdminSession.name,
+            courseId: subAdminSession.courseId,
+            activeCourse: '',
+            purchasedCourses: [],
+            lastMessage: officialRemote?.lastMessage || `${brandName} सँग कुराकानी गर्नुहोस्`,
+            lastMessageAt: officialRemote?.lastMessageAt || Date.now(),
+            lastSender: officialRemote?.lastSender || 'system',
+            unreadAdminCount: officialRemote?.unreadAdminCount || 0,
+            unreadUserCount: officialRemote?.unreadUserCount || 0,
+            createdAt: officialRemote?.createdAt || Date.now(),
+            updatedAt: officialRemote?.updatedAt || Date.now(),
+            clearedByUserAt: officialRemote?.clearedByUserAt || 0,
+            clearedByAdminAt: officialRemote?.clearedByAdminAt || 0
+          };
 
-      const unsubStudents = onSnapshot(
-        qStudents,
-        (snapshot) => {
-          setHasMoreAdminConvs(snapshot.docs.length > adminConvLimit);
-          studentDocs = snapshot.docs.slice(0, adminConvLimit).map((docSnap) => ({
-            id: docSnap.id,
-            data: docSnap.data() as Record<string, any>
-          }));
-          rebuildSubAdminList();
-        },
-        (err) => {
-          if (isFirestoreQuotaError(err)) markFirestoreQuotaExceeded();
-          console.warn('Could not load sub-admin student conversations:', err);
+          const studentsList = Array.from(studentContactMap.values());
+          studentsList.sort((a, b) => (b.lastMessageAt || 0) - (a.lastMessageAt || 0));
+
+          const combined = [officialConv, ...studentsList];
+          setAdminConversations(combined);
           setIsLoadingAdminConvs(false);
+          return;
         }
-      );
 
-      return () => {
-        unsubOfficial();
-        unsubStudents();
-      };
-    }
+        setAdminConversations([]);
+        setIsLoadingAdminConvs(false);
+      },
+      (err) => {
+        console.warn('Could not load admin support conversations:', err);
+        setIsLoadingAdminConvs(false);
+      }
+    );
 
-    setAdminConversations([]);
-    setHasMoreAdminConvs(false);
-    setIsLoadingAdminConvs(false);
-  }, [
-    isOpen,
-    isAdmin,
-    isMainAdminMode,
-    isSubAdminMode,
-    adminConvLimit,
-    subAdminSession?.code,
-    subAdminSession?.publicProfileId,
-    subAdminSession?.courseId,
-    subAdminSession?.courseTitle,
-    subAdminSession?.courseIds?.join(','),
-    subAdmins,
-    courses,
-    allActivationKeys,
-    brandName,
-    officialLogoUrl,
-    canUseDirectFirestore
-  ]);
+    return () => unsubscribe();
+  }, [isOpen, isAdmin, isMainAdminMode, isSubAdminMode, subAdminSession?.code, subAdminSession?.courseId, subAdminSession?.courseTitle, subAdmins, courses, allActivationKeys, brandName, officialLogoUrl]);
 
   // ==========================================================================
   // 3. ADMIN / SUB-ADMIN MODE: Listener for messages in selected conversation
   // ==========================================================================
   useEffect(() => {
-    if (!isOpen || !isAdmin || !canUseDirectFirestore || !selectedAdminConvId) {
+    if (!isOpen || !isAdmin || !selectedAdminConvId) {
       setAdminMessages([]);
-      setHasMoreAdminMsgs(false);
       return;
     }
-    if (isFirestoreQuotaCooldownActive()) return;
 
     const isSubViewingMainAdmin = isSubAdminMode && selectedAdminConvId.startsWith('subadmin_main__');
     const messagesRef = collection(db, 'support_conversations', selectedAdminConvId, 'messages');
-    const q = query(messagesRef, orderBy('timestamp', 'desc'), limit(adminMsgLimit + 1));
+    const q = query(messagesRef, orderBy('timestamp', 'asc'), limit(100));
 
     const unsubscribe = onSnapshot(
       q,
       (snapshot) => {
-        setHasMoreAdminMsgs(snapshot.docs.length > adminMsgLimit);
-        const rawDocs = snapshot.docs.slice(0, adminMsgLimit).reverse();
         const loadedMsgs: SupportMessage[] = [];
-        const seenRefs: any[] = [];
-
-        rawDocs.forEach((docSnap) => {
+        snapshot.forEach((docSnap) => {
           const d = docSnap.data();
           loadedMsgs.push({
             id: docSnap.id,
@@ -1173,36 +975,22 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
             : (d.sender === 'user' && !d.isSeen);
 
           if (shouldMarkSeen) {
-            seenRefs.push(docSnap.ref);
+            try {
+              updateDoc(docSnap.ref, {
+                isSeen: true,
+                status: 'seen',
+                seenAt: Date.now()
+              }).catch(() => {});
+            } catch (e) {}
           }
         });
 
         setAdminMessages(loadedMsgs);
 
-        if (seenRefs.length > 0) {
-          const batch = writeBatch(db);
-          const nowSeen = Date.now();
-          seenRefs.slice(0, 400).forEach((ref) => {
-            batch.update(ref, { isSeen: true, status: 'seen', seenAt: nowSeen });
-          });
-          batch.set(
-            doc(db, 'support_conversations', selectedAdminConvId),
-            isSubViewingMainAdmin ? { unreadUserCount: 0 } : { unreadAdminCount: 0 },
-            { merge: true }
-          );
-          batch.commit().catch(() => {});
-        } else {
-          const activeConv = adminConversations.find((c) => c.id === selectedAdminConvId);
-          const currentUnread = isSubViewingMainAdmin
-            ? (activeConv?.unreadUserCount || 0)
-            : (activeConv?.unreadAdminCount || 0);
-          if (currentUnread > 0) {
-            updateDoc(
-              doc(db, 'support_conversations', selectedAdminConvId),
-              isSubViewingMainAdmin ? { unreadUserCount: 0 } : { unreadAdminCount: 0 }
-            ).catch(() => {});
-          }
-        }
+        try {
+          const convRef = doc(db, 'support_conversations', selectedAdminConvId);
+          updateDoc(convRef, isSubViewingMainAdmin ? { unreadUserCount: 0 } : { unreadAdminCount: 0 }).catch(() => {});
+        } catch (e) {}
       },
       (err) => {
         console.warn('Could not load messages for selected admin conversation:', err);
@@ -1210,7 +998,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
     );
 
     return () => unsubscribe();
-  }, [isOpen, isAdmin, isSubAdminMode, canUseDirectFirestore, selectedAdminConvId, adminMsgLimit]);
+  }, [isOpen, isAdmin, isSubAdminMode, selectedAdminConvId]);
 
   // Filter admin messages based on WhatsApp-style local cleared timestamp
   const displayedAdminMessages = adminMessages.filter(
@@ -1239,7 +1027,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
         });
       } catch (e) {}
     }
-    showToast?.('Chat cleared on your device', 'info');
+    showToast?.('तपाईंको डिभाइसबाट च्याट खाली भयो (Chat cleared on your device)', 'info');
     setShowStudentClearConfirm(false);
     setStudentMenuOpen(false);
   };
@@ -1255,7 +1043,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
         });
       } catch (e) {}
     }
-    showToast?.('All chat history restored', 'success');
+    showToast?.('सम्पूर्ण च्याट इतिहास पुनः देखाइयो (All messages restored)', 'success');
     setStudentMenuOpen(false);
   };
 
@@ -1270,7 +1058,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
         clearedByAdminAt: now
       });
     } catch (e) {}
-    showToast?.('Chat cleared for admin view only', 'info');
+    showToast?.('एडमिन भ्यूबाट च्याट खाली भयो (Chat cleared for admin only)', 'info');
     setShowAdminClearConfirm(false);
     setAdminMenuOpen(false);
   };
@@ -1285,7 +1073,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
         clearedByAdminAt: 0
       });
     } catch (e) {}
-    showToast?.('All chat history restored for admin', 'success');
+    showToast?.('एडमिनका लागि सम्पूर्ण च्याट इतिहास पुनः देखाइयो (All history restored)', 'success');
     setAdminMenuOpen(false);
   };
 
@@ -1314,10 +1102,10 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
       }
       setCopiedMessageId(msg.id);
       setTimeout(() => setCopiedMessageId(null), 2000);
-      showToast?.('Copied to clipboard', 'success');
+      showToast?.('म्यासेज कपी भयो (Copied to clipboard)', 'success');
     } catch (e) {
       console.warn('Copy failed:', e);
-      showToast?.('Failed to copy', 'error');
+      showToast?.('कपी गर्न सकिएन', 'error');
     }
   };
 
@@ -1331,7 +1119,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
       setShowStudentAttachMenu(false);
       studentInputRef.current?.focus();
     } catch (err: any) {
-      showToast?.(err.message || 'Could not process photo', 'error');
+      showToast?.(err.message || 'फोटो प्रोसेस गर्न सकिएन', 'error');
     } finally {
       setIsStudentAttaching(false);
       e.target.value = '';
@@ -1348,7 +1136,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
       setShowStudentAttachMenu(false);
       studentInputRef.current?.focus();
     } catch (err: any) {
-      showToast?.(err.message || 'Could not load document', 'error');
+      showToast?.(err.message || 'कागजात लोड गर्न सकिएन', 'error');
     } finally {
       setIsStudentAttaching(false);
       e.target.value = '';
@@ -1365,7 +1153,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
       setShowAdminAttachMenu(false);
       adminReplyInputRef.current?.focus();
     } catch (err: any) {
-      showToast?.(err.message || 'Could not process photo', 'error');
+      showToast?.(err.message || 'फोटो प्रोसेस गर्न सकिएन', 'error');
     } finally {
       setIsAdminAttaching(false);
       e.target.value = '';
@@ -1382,7 +1170,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
       setShowAdminAttachMenu(false);
       adminReplyInputRef.current?.focus();
     } catch (err: any) {
-      showToast?.(err.message || 'Could not load document', 'error');
+      showToast?.(err.message || 'कागजात लोड गर्न सकिएन', 'error');
     } finally {
       setIsAdminAttaching(false);
       e.target.value = '';
@@ -1394,7 +1182,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
   // --------------------------------------------------------------------------
   const handleStudentSendMessage = async (textToSend?: string) => {
     if (!isAdmin && !hasActivatedCourse) {
-      showToast?.('🔒 Only students with an activated course can send messages.', 'error');
+      showToast?.('🔒 केवल कोर्ष एक्टिभेट गरेका विद्यार्थीहरूले मात्र म्यासेज पठाउन सक्नुहुन्छ।', 'error');
       if (onOpenActivationModal) {
         onClose();
         onOpenActivationModal();
@@ -1403,7 +1191,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
     }
 
     if (!activeStudentTarget || !studentConvId) {
-      showToast?.('Support chat is currently unavailable.', 'error');
+      showToast?.('हाल म्यासेज पठाउन सपोर्ट उपलब्ध छैन।', 'error');
       return;
     }
 
@@ -1436,7 +1224,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
     try {
       assertFirestoreMessageSize(msgPayload);
     } catch (sizeErr: any) {
-      showToast?.(sizeErr?.message || 'File is too large. Please send a smaller file.', 'error');
+      showToast?.(sizeErr?.message || 'फाइल धेरै ठूलो छ। कृपया सानो फाइल पठाउनुहोस्।', 'error');
       return;
     }
 
@@ -1458,15 +1246,11 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
       const convPayload: Record<string, any> = {
         id: studentConvId,
         userId: targetUid,
-        ...(currentUserId ? { ownerUid: currentUserId } : {}),
         userName: finalStudentName,
         userEmail: userEmail || '',
         ...(safeConvAvatar ? { userAvatar: safeConvAvatar } : {}),
         channelType: 'student_subadmin',
-        subAdminProfileId: activeStudentTarget.subAdmin.id,
-        ...('code' in activeStudentTarget.subAdmin && activeStudentTarget.subAdmin.code
-          ? { subAdminCode: activeStudentTarget.subAdmin.code }
-          : {}),
+        subAdminCode: activeStudentTarget.subAdmin.code,
         subAdminName: activeStudentTarget.subAdmin.name || 'Support',
         courseId: activeStudentTarget.courseId || activeStudentTarget.subAdmin.courseId || '',
         activeCourse: resolvedCourseTitle,
@@ -1483,23 +1267,11 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
       batch.set(msgRef, msgPayload);
       batch.set(convRef, convPayload, { merge: true });
 
-      const subKey = getSubProfileKey(activeStudentTarget.subAdmin);
-      setStudentConvMetaMap((prev) => ({
-        ...prev,
-        [subKey]: {
-          lastMessage: summaryText,
-          lastMessageAt: now,
-          lastSender: 'user',
-          unreadUserCount: 0,
-          unreadAdminCount: (prev[subKey]?.unreadAdminCount || 0) + 1,
-        },
-      }));
-
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
         batch.commit().catch((offlineErr) => {
           console.warn('Queued offline student message sync failed:', offlineErr);
         });
-        showToast?.('Offline mode: Message will be sent once internet is connected.', 'info');
+        showToast?.('अफलाइन मोड: इन्टरनेट जोडिएपछि म्यासेज पठाइनेछ।', 'info');
       } else {
         await batch.commit();
       }
@@ -1507,11 +1279,11 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
       console.error('Failed to send student message:', error);
       const errMsg = String(error?.message || '');
       if (errMsg.includes('exceeds') || error?.code === 'invalid-argument' || error?.code === 'resource-exhausted') {
-        showToast?.('File or photo size is too large. Please send a smaller file.', 'error');
+        showToast?.('फाइल वा फोटोको साइज धेरै ठूलो छ। कृपया सानो साइज पठाउनुहोस्।', 'error');
       } else if (error?.code === 'permission-denied') {
-        showToast?.('Database permission error. Please try again.', 'error');
+        showToast?.('डाटाबेस अनुमति समस्या आयो। कृपया पुन: प्रयास गर्नुहोस्।', 'error');
       } else {
-        showToast?.('Failed to send message. Please try again.', 'error');
+        showToast?.('म्यासेज पठाउन सकिएन, कृपया पुन: प्रयास गर्नुहोस्।', 'error');
       }
       setStudentInputText(text);
       setStudentPendingAttachment(attachmentToSend);
@@ -1554,7 +1326,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
     try {
       assertFirestoreMessageSize(msgPayload);
     } catch (sizeErr: any) {
-      showToast?.(sizeErr?.message || 'File is too large. Please send a smaller file.', 'error');
+      showToast?.(sizeErr?.message || 'फाइल धेरै ठूलो छ। कृपया सानो फाइल पठाउनुहोस्।', 'error');
       return;
     }
 
@@ -1586,13 +1358,11 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
       };
 
       if (isSubViewingMainAdmin && subAdminSession) {
-        const subCourseIds = getSubAdminCourseIds(subAdminSession);
-        const subCourseTitles = getSubAdminCourseTitles(subAdminSession, courses);
         convPayload.channelType = 'subadmin_mainadmin';
         convPayload.subAdminCode = subAdminSession.code;
         convPayload.subAdminName = subAdminSession.name;
-        convPayload.courseId = subCourseIds[0] || subAdminSession.courseId || '';
-        convPayload.activeCourse = subCourseTitles.join(', ');
+        convPayload.courseId = subAdminSession.courseId || '';
+        convPayload.activeCourse = subAdminSession.courseTitle || '';
         convPayload.userId = subAdminSession.code;
         convPayload.userName = subAdminSession.name;
         if (subAdminSession.avatarUrl && subAdminSession.avatarUrl.length <= 200000) {
@@ -1612,33 +1382,12 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
         convPayload.unreadAdminCount = 0;
         convPayload.unreadUserCount = increment(1);
       } else if (isSubAdminMode && subAdminSession) {
-        const subCourseIds = getSubAdminCourseIds(subAdminSession);
-        const subCourseTitles = getSubAdminCourseTitles(subAdminSession, courses);
-        const resolvedUserId =
-          targetConv?.userId ||
-          (selectedAdminConvId.includes('__')
-            ? selectedAdminConvId.split('__').pop() || ''
-            : selectedAdminConvId);
         convPayload.channelType = 'student_subadmin';
         convPayload.subAdminCode = subAdminSession.code;
-        if (subAdminSession.publicProfileId) {
-          convPayload.subAdminProfileId = subAdminSession.publicProfileId;
-        }
         convPayload.subAdminName = subAdminSession.name;
-        convPayload.courseId = targetConv?.courseId || subCourseIds[0] || subAdminSession.courseId || '';
-        convPayload.activeCourse = targetConv?.activeCourse || subCourseTitles[0] || '';
-        convPayload.userId = resolvedUserId;
-        if (targetConv?.ownerUid) {
-          convPayload.ownerUid = targetConv.ownerUid;
-        } else if (
-          resolvedUserId &&
-          !resolvedUserId.startsWith('email_') &&
-          !resolvedUserId.startsWith('dev_') &&
-          !resolvedUserId.startsWith('local_') &&
-          !resolvedUserId.startsWith('key_')
-        ) {
-          convPayload.ownerUid = resolvedUserId;
-        }
+        convPayload.courseId = subAdminSession.courseId || '';
+        convPayload.activeCourse = subAdminSession.courseTitle || '';
+        convPayload.userId = targetConv?.userId || selectedAdminConvId.replace(`substudent__${subAdminSession.code}__`, '');
         convPayload.userName = realUserName;
         convPayload.userEmail = targetConv?.userEmail || '';
         if (targetConv?.userAvatar && targetConv.userAvatar.length <= 200000) {
@@ -1646,7 +1395,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
         }
         const safeCourses = (targetConv?.purchasedCourses && targetConv.purchasedCourses.length > 0)
           ? targetConv.purchasedCourses.filter(Boolean)
-          : (subCourseTitles.length > 0 ? [subCourseTitles[0]] : []);
+          : (subAdminSession.courseTitle ? [subAdminSession.courseTitle] : []);
         convPayload.purchasedCourses = safeCourses;
         convPayload.unreadAdminCount = 0;
         convPayload.unreadUserCount = increment(1);
@@ -1660,7 +1409,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
         batch.commit().catch((offlineErr) => {
           console.warn('Queued offline admin reply sync failed:', offlineErr);
         });
-        showToast?.('Offline mode: Reply will be sent once internet is connected.', 'info');
+        showToast?.('अफलाइन मोड: इन्टरनेट जोडिएपछि जवाफ पठाइनेछ।', 'info');
       } else {
         await batch.commit();
       }
@@ -1668,11 +1417,11 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
       console.error('Failed to send reply:', error);
       const errMsg = String(error?.message || '');
       if (errMsg.includes('exceeds') || error?.code === 'invalid-argument' || error?.code === 'resource-exhausted') {
-        showToast?.('File or photo size is too large. Please send a smaller file.', 'error');
+        showToast?.('फाइल वा फोटोको साइज धेरै ठूलो छ। कृपया सानो साइज पठाउनुहोस्।', 'error');
       } else if (error?.code === 'permission-denied') {
-        showToast?.('Database permission error. Please try again.', 'error');
+        showToast?.('डाटाबेस अनुमति समस्या आयो। कृपया पुन: प्रयास गर्नुहोस्।', 'error');
       } else {
-        showToast?.('Failed to send reply. Please try again.', 'error');
+        showToast?.('जवाफ पठाउन सकिएन, कृपया पुन: प्रयास गर्नुहोस्।', 'error');
       }
       setAdminReplyText(text);
       setAdminPendingAttachment(attachmentToSend);
@@ -1843,12 +1592,12 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
                       <div className="py-16 text-center text-[#8696a0] text-xs px-4 space-y-2">
                         <MessageCircle className="w-8 h-8 mx-auto opacity-30 text-[#8696a0]" />
                         <p className="font-semibold text-[#e9edef]">
-                          {isMainAdminMode ? 'No Sub-Admin found' : 'No chats found'}
+                          {isMainAdminMode ? 'कुनै Sub-Admin भेटिएन' : 'कुनै च्याट भेटिएन'}
                         </p>
                         <p className="text-[11px] text-[#8696a0]">
                           {isMainAdminMode
-                            ? 'Sub-Admins will appear here when created or when they send a message.'
-                            : 'Students in your course will appear here when they activate the course or send a message.'}
+                            ? 'Sub-Admin बनाउँदा वा Sub-Admin ले म्यासेज पठाउँदा यहाँ देखिनेछ।'
+                            : 'तपाईंको कोर्षका विद्यार्थीहरूले म्यासेज पठाउँदा वा कोर्ष एक्टिभेट गर्दा यहाँ देखिनेछ।'}
                         </p>
                       </div>
                     ) : (
@@ -1903,7 +1652,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
                                         )}
                                       </span>
                                     )}
-                                    <span className="truncate">{conv.lastMessage || 'No messages yet'}</span>
+                                    <span className="truncate">{conv.lastMessage || 'कुनै म्यासेज छैन'}</span>
                                   </p>
                                 </>
                               ) : isMainViewingSub ? (
@@ -1932,7 +1681,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
                                         )}
                                       </span>
                                     )}
-                                    <span className="truncate">{conv.lastMessage || 'No messages yet'}</span>
+                                    <span className="truncate">{conv.lastMessage || 'कुनै म्यासेज छैन'}</span>
                                   </p>
                                 </>
                               ) : (
@@ -1961,7 +1710,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
                                         )}
                                       </span>
                                     )}
-                                    <span className="truncate">{conv.lastMessage || 'No messages yet'}</span>
+                                    <span className="truncate">{conv.lastMessage || 'कुनै म्यासेज छैन'}</span>
                                   </p>
                                 </>
                               )}
@@ -1969,17 +1718,6 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
                           </button>
                         );
                       })
-                    )}
-                    {hasMoreAdminConvs && (
-                      <div className="p-2.5 flex justify-center">
-                        <button
-                          type="button"
-                          onClick={() => setAdminConvLimit((n) => n + 25)}
-                          className="w-full py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-[#00a884] text-xs font-bold cursor-pointer transition"
-                        >
-                          Load More Chats
-                        </button>
-                      </div>
                     )}
                   </div>
                 </div>
@@ -2066,7 +1804,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
                                     className="w-full px-3.5 py-2.5 text-left hover:bg-[#111b21] flex items-center gap-2.5 text-amber-400 hover:text-amber-300 transition cursor-pointer"
                                   >
                                     <Trash2 className="w-4 h-4 text-amber-400 shrink-0" />
-                                    <span>Clear chat for admin (my view only)</span>
+                                    <span>Clear chat for admin (मेरो भ्यूबाट खाली)</span>
                                   </button>
                                   {adminClearedAt > 0 && adminMessages.length > displayedAdminMessages.length && (
                                     <button
@@ -2075,7 +1813,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
                                       className="w-full px-3.5 py-2.5 text-left hover:bg-[#111b21] flex items-center gap-2.5 text-[#00a884] transition cursor-pointer border-t border-[#222d34]"
                                     >
                                       <RotateCcw className="w-4 h-4 text-[#00a884] shrink-0" />
-                                      <span>Show all history</span>
+                                      <span>Show all history (सबै इतिहास देखाउने)</span>
                                     </button>
                                   )}
                                 </div>
@@ -2089,7 +1827,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
                                 type="button"
                                 onClick={toggleFullScreen}
                                 className="p-1.5 text-[#aebac1] hover:text-white hover:bg-[#111b21] rounded-full transition cursor-pointer"
-                                title={isFullScreen ? "Exit Fullscreen" : "Full Screen"}
+                                title={isFullScreen ? "Exit Fullscreen (सामान्य स्क्रिन)" : "Full Screen (फुलस्क्रिन)"}
                               >
                                 {isFullScreen ? <Minimize2 className="w-4 h-4 text-[#00a884]" /> : <Maximize2 className="w-4 h-4" />}
                               </button>
@@ -2133,29 +1871,18 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
                           </div>
                         )}
 
-                        {hasMoreAdminMsgs && (
-                          <div className="flex justify-center pb-2">
-                            <button
-                              type="button"
-                              onClick={() => setAdminMsgLimit((n) => n + 30)}
-                              className="px-3.5 py-1.5 rounded-full bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-[#00a884] text-xs font-bold cursor-pointer transition"
-                            >
-                              Load Older Messages
-                            </button>
-                          </div>
-                        )}
                         {displayedAdminMessages.length === 0 ? (
                           <div className="py-12 text-center text-[#8696a0] text-xs space-y-2">
                             <MessageCircle className="w-8 h-8 mx-auto opacity-30 text-[#8696a0]" />
                             <p className="font-semibold text-[#e9edef]">
-                              Start chatting with {isSelectedMainAdminChat ? brandName : selectedAdminConv.userName}
+                              {isSelectedMainAdminChat ? brandName : selectedAdminConv.userName} सँग कुराकानी सुरु गर्नुहोस्
                             </p>
                             <p className="text-[11px] text-[#8696a0]">
                               {isSelectedMainAdminChat
-                                ? `Send a direct message, photo, or document to ${brandName} using the box below.`
+                                ? `तलको बक्सबाट ${brandName} लाई सिधै म्यासेज वा फोटो/कागजात पठाउनुहोस्।`
                                 : isMainAdminMode
-                                  ? 'Send a direct reply, photo, or document to the Sub-Admin using the box below.'
-                                  : 'Send a direct reply, photo, or document to the student using the box below.'}
+                                  ? 'तलको बक्सबाट Sub-Admin लाई सिधै जवाफ वा फोटो/कागजात पठाउनुहोस्।'
+                                  : 'तलको बक्सबाट सिधै विद्यार्थीलाई जवाफ पठाउनुहोस् वा फोटो/कागजात पठाउनुहोस्।'}
                             </p>
                           </div>
                         ) : (
@@ -2273,12 +2000,12 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
                                       type="button"
                                       onClick={() => handleCopyMessage(msg)}
                                       className="text-[#8696a0] hover:text-white p-0.5 rounded transition cursor-pointer"
-                                      title="Copy message"
+                                      title="Copy message (कपी गर्नुहोस्)"
                                     >
                                       {isCopied ? (
                                         <span className="text-[#00a884] flex items-center gap-0.5 font-bold">
                                           <Check className="w-3 h-3" />
-                                          <span>Copied</span>
+                                          <span>कपी भयो</span>
                                         </span>
                                       ) : (
                                         <Copy className="w-3 h-3 opacity-60 hover:opacity-100" />
@@ -2289,11 +2016,11 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
 
                                     {isMyMsg && (
                                       isSeen ? (
-                                        <span title="Seen" className="inline-flex items-center text-[#53bdeb]">
+                                        <span title="हेरिसकियो (Seen)" className="inline-flex items-center text-[#53bdeb]">
                                           <CheckCheck className="w-3.5 h-3.5 stroke-[2.5]" />
                                         </span>
                                       ) : (
-                                        <span title="Delivered" className="inline-flex items-center text-[#8696a0]">
+                                        <span title="डेलिभर भयो (Delivered)" className="inline-flex items-center text-[#8696a0]">
                                           <CheckCheck className="w-3.5 h-3.5 stroke-[2]" />
                                         </span>
                                       )
@@ -2310,7 +2037,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
 
                       {/* Admin / Sub-Admin Quick Replies */}
                       <div className="px-3 py-2 bg-zinc-950 border-t border-zinc-800 flex items-center gap-1.5 overflow-x-auto scrollbar-none shrink-0">
-                        <span className="text-[10px] text-zinc-500 uppercase font-bold shrink-0">Quick Reply:</span>
+                        <span className="text-[10px] text-zinc-500 uppercase font-bold shrink-0">द्रुत जवाफ:</span>
                         {(isSelectedMainAdminChat ? SUB_ADMIN_TO_MAIN_PRESETS : ADMIN_QUICK_PRESETS).map((preset, idx) => (
                           <button
                             key={idx}
@@ -2415,7 +2142,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
                                   </div>
                                   <div>
                                     <p className="font-semibold text-white">Photos & Images</p>
-                                    <p className="text-[10px] text-[#8696a0]">Photo / Screenshot</p>
+                                    <p className="text-[10px] text-[#8696a0]">फोटो / स्क्रिनसट</p>
                                   </div>
                                 </button>
                                 <button
@@ -2431,7 +2158,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
                                   </div>
                                   <div>
                                     <p className="font-semibold text-white">Document / PDF</p>
-                                    <p className="text-[10px] text-[#8696a0]">Document / File (&lt;620KB)</p>
+                                    <p className="text-[10px] text-[#8696a0]">कागजात / फाइल (&lt;620KB)</p>
                                   </div>
                                 </button>
                               </div>
@@ -2473,7 +2200,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
                             type="button"
                             onClick={toggleFullScreen}
                             className="p-2 text-[#aebac1] hover:text-white hover:bg-[#202c33] rounded-full transition cursor-pointer"
-                            title={isFullScreen ? "Exit Fullscreen" : "Full Screen"}
+                            title={isFullScreen ? "Exit Fullscreen (सामान्य स्क्रिन)" : "Full Screen (फुलस्क्रिन)"}
                           >
                             {isFullScreen ? <Minimize2 className="w-4 h-4 text-[#00a884]" /> : <Maximize2 className="w-4 h-4" />}
                           </button>
@@ -2492,12 +2219,12 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
                           <MessageCircle className="w-8 h-8" />
                         </div>
                         <h4 className="font-bold text-sm text-[#e9edef] mb-1">
-                          {isMainAdminMode ? 'Select a Sub-Admin' : 'Select a contact'}
+                          {isMainAdminMode ? 'Sub-Admin छनोट गर्नुहोस्' : 'सम्पर्क छनोट गर्नुहोस्'}
                         </h4>
                         <p className="text-xs text-[#8696a0] max-w-xs">
                           {isMainAdminMode
-                            ? 'Choose a Sub-Admin from the left list to start chatting.'
-                            : `Choose a student or ${brandName} from the left list to start a conversation.`}
+                            ? 'च्याट गर्न बायाँपट्टिको सूचीबाट Sub-Admin छान्नुहोस्।'
+                            : `कुराकानी गर्न बायाँपट्टिको सूचीबाट विद्यार्थी वा ${brandName} छान्नुहोस्।`}
                         </p>
                       </div>
                     </div>
@@ -2568,9 +2295,9 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
                           <Lock className="w-7 h-7 text-amber-400" />
                         </div>
                         <div className="space-y-1.5">
-                          <h4 className="font-bold text-base text-[#e9edef]">Activation Required</h4>
+                          <h4 className="font-bold text-base text-[#e9edef]">एक्टिभेसन आवश्यक छ</h4>
                           <p className="text-xs text-[#aebac1] leading-relaxed max-w-sm mx-auto">
-                            Only activated students can send direct support messages.
+                            एक्टिभेट गरेका प्रयोगकर्ताहरूले मात्र सिधै म्यासेज पठाउन सक्नुहुन्छ।
                           </p>
                         </div>
                         {onOpenActivationModal && (
@@ -2590,7 +2317,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
                   ) : isLoadingSubAdmins && studentSubAdminTargets.length === 0 ? (
                     <div className="py-16 text-center text-[#8696a0] text-xs space-y-2">
                       <RefreshCw className="w-6 h-6 animate-spin mx-auto text-[#00a884]" />
-                      <p>Loading support representatives...</p>
+                      <p>सपोर्ट प्रतिनिधिहरू लोड हुँदैछ...</p>
                     </div>
                   ) : studentSubAdminTargets.length === 0 ? (
                     <div className="p-4">
@@ -2599,9 +2326,9 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
                           <MessageCircle className="w-7 h-7" />
                         </div>
                         <div className="space-y-1.5">
-                          <h4 className="font-bold text-base text-[#e9edef]">Chat Currently Unavailable</h4>
+                          <h4 className="font-bold text-base text-[#e9edef]">च्याट हाल उपलब्ध छैन</h4>
                           <p className="text-xs text-[#aebac1] leading-relaxed max-w-sm mx-auto">
-                            Contacts will appear here once a support representative is assigned to this course.
+                            यस कोर्षको लागि सपोर्ट प्रतिनिधि उपलब्ध भएपछि यहाँ सबै सम्पर्क देखिनेछन्।
                           </p>
                         </div>
                       </div>
@@ -2618,8 +2345,8 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
                           );
                         })
                         .sort((a, b) => {
-                          const ma = studentConvMetaMap[getSubProfileKey(a.subAdmin)];
-                          const mb = studentConvMetaMap[getSubProfileKey(b.subAdmin)];
+                          const ma = studentConvMetaMap[a.subAdmin.code];
+                          const mb = studentConvMetaMap[b.subAdmin.code];
                           const ua = (ma?.unreadUserCount || 0) > 0 ? 1 : 0;
                           const ub = (mb?.unreadUserCount || 0) > 0 ? 1 : 0;
                           if (ub !== ua) return ub - ua;
@@ -2630,26 +2357,25 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
                         return (
                           <div className="py-16 text-center text-[#8696a0] text-xs px-4 space-y-1.5">
                             <MessageCircle className="w-8 h-8 mx-auto opacity-30 text-[#8696a0]" />
-                            <p className="font-semibold text-[#e9edef]">No contacts found</p>
+                            <p className="font-semibold text-[#e9edef]">कुनै सम्पर्क भेटिएन</p>
                             <p className="text-[11px]">No instructor matched "{studentSearchQuery}".</p>
                           </div>
                         );
                       }
 
                       return filteredTargets.map((target) => {
-                        const subKey = getSubProfileKey(target.subAdmin);
-                        const meta = studentConvMetaMap[subKey];
+                        const meta = studentConvMetaMap[target.subAdmin.code];
                         const unreadCount = meta?.unreadUserCount || 0;
                         const hasUnread = unreadCount > 0;
-                        const lastMsg = meta?.lastMessage || 'Tap to send a message';
+                        const lastMsg = meta?.lastMessage || 'म्यासेज पठाउन ट्याप गर्नुहोस्';
                         const isLastFromMe = meta?.lastSender === 'user';
                         const isSeenByAdmin = (meta?.unreadAdminCount || 0) === 0;
 
                         return (
                           <button
-                            key={subKey}
+                            key={target.subAdmin.code}
                             type="button"
-                            onClick={() => setSelectedStudentSubCode(subKey)}
+                            onClick={() => setSelectedStudentSubCode(target.subAdmin.code)}
                             className="w-full text-left px-4 py-3.5 hover:bg-zinc-950 active:bg-zinc-900 transition flex items-center gap-3.5 cursor-pointer"
                           >
                             <div className="relative shrink-0">
@@ -2675,7 +2401,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
                                 <h5 className="font-bold text-sm text-[#e9edef] flex items-center gap-1.5 min-w-0">
                                   <span className="truncate">{target.subAdmin.name}</span>
                                   <VerifiedBadge
-                                    variant={isMainAdminProfile(target.subAdmin) ? 'main_admin' : 'sub_admin'}
+                                    variant={target.subAdmin.code === 'MAIN_ADMIN' ? 'main_admin' : 'sub_admin'}
                                     className="w-4 h-4"
                                   />
                                 </h5>
@@ -2757,7 +2483,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
                       </span>
                       <VerifiedBadge
                         variant={
-                          !activeStudentTarget || isMainAdminProfile(activeStudentTarget.subAdmin)
+                          !activeStudentTarget || activeStudentTarget.subAdmin.code === 'MAIN_ADMIN'
                             ? 'main_admin'
                             : 'sub_admin'
                         }
@@ -2798,7 +2524,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
                             className="w-full px-3.5 py-2.5 text-left hover:bg-[#111b21] flex items-center gap-2.5 text-red-400 hover:text-red-300 transition cursor-pointer"
                           >
                             <Trash2 className="w-4 h-4 text-red-400 shrink-0" />
-                            <span>Clear chat</span>
+                            <span>Clear chat (आफ्नो च्याट खाली गर्ने)</span>
                           </button>
                           {studentClearedAt > 0 && studentMessages.length > displayedStudentMessages.length && (
                             <button
@@ -2807,7 +2533,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
                               className="w-full px-3.5 py-2.5 text-left hover:bg-[#111b21] flex items-center gap-2.5 text-[#00a884] transition cursor-pointer border-t border-[#222d34]"
                             >
                               <RotateCcw className="w-4 h-4 text-[#00a884] shrink-0" />
-                              <span>Restore messages</span>
+                              <span>Restore messages (पुरानो इतिहास देखाउने)</span>
                             </button>
                           )}
                         </div>
@@ -2829,9 +2555,9 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
                       <Lock className="w-7 h-7 text-amber-400" />
                     </div>
                     <div className="space-y-1.5">
-                      <h4 className="font-bold text-base text-[#e9edef]">Activation Required</h4>
+                      <h4 className="font-bold text-base text-[#e9edef]">एक्टिभेसन आवश्यक छ</h4>
                       <p className="text-xs text-[#aebac1] leading-relaxed max-w-sm mx-auto">
-                        Only activated students can send direct support messages.
+                        एक्टिभेट गरेका प्रयोगकर्ताहरूले मात्र सिधै म्यासेज पठाउन सक्नुहुन्छ।
                       </p>
                     </div>
                     {onOpenActivationModal && (
@@ -2850,7 +2576,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
                   isLoadingSubAdmins ? (
                     <div className="py-16 text-center text-[#8696a0] text-xs space-y-2">
                       <RefreshCw className="w-6 h-6 animate-spin mx-auto text-[#00a884]" />
-                      <p>Connecting to support channel...</p>
+                      <p>सपोर्ट च्यानल जोडिँदैछ...</p>
                     </div>
                   ) : (
                     <div className="bg-[#151f26]/95 border border-white/10 rounded-2xl p-6 text-center space-y-3 shadow-xl my-6 max-w-md mx-auto">
@@ -2858,9 +2584,9 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
                         <MessageCircle className="w-7 h-7" />
                       </div>
                       <div className="space-y-1.5">
-                        <h4 className="font-bold text-base text-[#e9edef]">Chat Currently Unavailable</h4>
+                        <h4 className="font-bold text-base text-[#e9edef]">च्याट हाल उपलब्ध छैन</h4>
                         <p className="text-xs text-[#aebac1] leading-relaxed max-w-sm mx-auto">
-                          Direct messaging will be available here once a support representative is assigned to this course.
+                          यस कोर्षको लागि सपोर्ट प्रतिनिधि उपलब्ध भएपछि यहाँबाट सिधै म्यासेज पठाउन मिल्नेछ।
                         </p>
                       </div>
                     </div>
@@ -2892,18 +2618,6 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
                       </div>
                     )}
 
-                    {hasMoreStudentMsgs && (
-                      <div className="flex justify-center pb-1">
-                        <button
-                          type="button"
-                          onClick={() => setStudentMsgLimit((n) => n + 30)}
-                          className="px-3.5 py-1 rounded-full bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-[#00a884] text-xs font-bold cursor-pointer transition"
-                        >
-                          Load Older Messages
-                        </button>
-                      </div>
-                    )}
-
                     {/* Messages Render */}
                     {displayedStudentMessages.length === 0 ? (
                       <div className="py-8 text-center space-y-4 max-w-md mx-auto">
@@ -2922,12 +2636,12 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
                           <h4 className="text-[#e9edef] font-bold text-base inline-flex items-center justify-center gap-1.5">
                             <span>{activeStudentTarget.subAdmin.name}</span>
                             <VerifiedBadge
-                              variant={isMainAdminProfile(activeStudentTarget.subAdmin) ? 'main_admin' : 'sub_admin'}
+                              variant={activeStudentTarget.subAdmin.code === 'MAIN_ADMIN' ? 'main_admin' : 'sub_admin'}
                               className="w-4 h-4"
                             />
                           </h4>
                           <p className="text-[#8696a0] text-xs max-w-xs mx-auto leading-relaxed">
-                            Write your question below to send it directly to {activeStudentTarget.subAdmin.name}.
+                            आफ्नो प्रश्न लेखेर {activeStudentTarget.subAdmin.name} लाई सिधै पठाउनुहोस्।
                           </p>
                         </div>
 
@@ -3046,12 +2760,12 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
                                   type="button"
                                   onClick={() => handleCopyMessage(msg)}
                                   className="text-[#8696a0] hover:text-white p-0.5 rounded transition cursor-pointer"
-                                  title="Copy message"
+                                  title="Copy message (कपी गर्नुहोस्)"
                                 >
                                   {isCopied ? (
                                     <span className="text-[#00a884] flex items-center gap-0.5 font-bold">
                                       <Check className="w-3 h-3" />
-                                      <span>Copied</span>
+                                      <span>कपी भयो</span>
                                     </span>
                                   ) : (
                                     <Copy className="w-3 h-3 opacity-60 hover:opacity-100" />
@@ -3066,11 +2780,11 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
                                 */}
                                 {isMe && (
                                   isSeen ? (
-                                    <span title="Seen by Admin" className="inline-flex items-center text-[#53bdeb]">
+                                    <span title="एडमिनले हेरिसक्यो (Seen by Admin)" className="inline-flex items-center text-[#53bdeb]">
                                       <CheckCheck className="w-3.5 h-3.5 stroke-[2.5]" />
                                     </span>
                                   ) : (
-                                    <span title="Delivered" className="inline-flex items-center text-[#8696a0]">
+                                    <span title="डेलिभर भयो (Delivered)" className="inline-flex items-center text-[#8696a0]">
                                       <CheckCheck className="w-3.5 h-3.5 stroke-[2]" />
                                     </span>
                                   )
@@ -3091,8 +2805,8 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
               {/* Quick Suggestion Strip */}
               {(isAdmin || (hasActivatedCourse && Boolean(activeStudentTarget))) && studentMessages.length > 0 && (
                 <div className="px-3 py-1.5 bg-zinc-950 border-t border-zinc-800 flex items-center gap-1.5 overflow-x-auto scrollbar-none shrink-0">
-                  <span className="text-[10px] text-zinc-500 uppercase font-bold shrink-0">Suggestions:</span>
-                  {['Thank you!', 'Got it, thanks!', 'I sent the payment screenshot', 'Where can I view my certificate?'].map((sug, i) => (
+                  <span className="text-[10px] text-zinc-500 uppercase font-bold shrink-0">सुझाव:</span>
+                  {['धन्यवाद!', 'हजुर, बुझेँ।', 'पेमेन्ट स्क्रिनसट पठाएँ', 'प्रमाणपत्र कहाँ हेर्ने?'].map((sug, i) => (
                     <button
                       key={i}
                       onClick={() => handleStudentSendMessage(sug)}
@@ -3183,7 +2897,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
                   <div className="grow flex items-center justify-between bg-[#111b21] border border-amber-500/30 rounded-full px-4 py-2.5 text-xs text-amber-300">
                     <span className="flex items-center gap-2 font-semibold">
                       <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                      <span>Activate a course to send messages</span>
+                      <span>कोर्ष एक्टिभेट गरेपछि मात्र म्यासेज पठाउन मिल्छ</span>
                     </span>
                     {onOpenActivationModal && (
                       <button
@@ -3194,7 +2908,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
                         }}
                         className="bg-[#00a884] hover:bg-[#02906f] text-[#111b21] font-bold text-[11px] px-3 py-1 rounded-full cursor-pointer transition shrink-0 ml-2"
                       >
-                        Enter Code
+                        कोड हाल्नुहोस्
                       </button>
                     )}
                   </div>
@@ -3202,7 +2916,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
                   <div className="grow flex items-center justify-center bg-[#111b21] border border-white/10 rounded-full px-4 py-2.5 text-xs text-[#aebac1]">
                     <span className="flex items-center gap-2 font-semibold">
                       <Lock className="w-3.5 h-3.5 text-[#00a884] shrink-0" />
-                      <span>Messaging will be enabled once support is available</span>
+                      <span>सपोर्ट उपलब्ध भएपछि मात्र म्यासेज पठाउन मिल्छ</span>
                     </span>
                   </div>
                 ) : (
@@ -3251,7 +2965,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
                                 </div>
                                 <div>
                                   <p className="font-semibold text-white">Photos & Images</p>
-                                  <p className="text-[10px] text-[#8696a0]">Photo / Screenshot</p>
+                                  <p className="text-[10px] text-[#8696a0]">फोटो / स्क्रिनसट</p>
                                 </div>
                               </button>
                               <button
@@ -3267,7 +2981,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
                                 </div>
                                 <div>
                                   <p className="font-semibold text-white">Document / PDF</p>
-                                  <p className="text-[10px] text-[#8696a0]">Document / File (&lt;620KB)</p>
+                                  <p className="text-[10px] text-[#8696a0]">कागजात / फाइल (&lt;620KB)</p>
                                 </div>
                               </button>
                             </div>
@@ -3319,7 +3033,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
                 </div>
                 <div>
                   <h4 className="font-bold text-sm text-[#e9edef]">Clear this chat?</h4>
-                  <p className="text-[11px] text-[#8696a0]">Clear messages from your device?</p>
+                  <p className="text-[11px] text-[#8696a0]">यो च्याट आफ्नो डिभाइसबाट खाली गर्ने?</p>
                 </div>
               </div>
 
@@ -3327,7 +3041,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
                 <p className="flex items-start gap-2">
                   <span className="text-[#00a884] font-bold">✓</span>
                   <span>
-                    <strong>Only on this device:</strong> Messages will be cleared from your screen only.
+                    <strong>Only on this device:</strong> Messages will be cleared from your screen only. (तपाईंको स्क्रिनबाट मात्र च्याट हट्नेछ।)
                   </span>
                 </p>
                 <p className="flex items-start gap-2">
@@ -3370,7 +3084,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
                 </div>
                 <div>
                   <h4 className="font-bold text-sm text-[#e9edef]">Clear chat for Admin?</h4>
-                  <p className="text-[11px] text-[#8696a0]">Clear messages from admin view only?</p>
+                  <p className="text-[11px] text-[#8696a0]">एडमिन भ्यूबाट मात्र च्याट खाली गर्ने?</p>
                 </div>
               </div>
 
@@ -3378,13 +3092,13 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
                 <p className="flex items-start gap-2">
                   <span className="text-[#00a884] font-bold">✓</span>
                   <span>
-                    <strong>Admin View Only:</strong> Messages will only be hidden on your admin screen.
+                    <strong>Admin View Only:</strong> Messages will only be hidden on your admin screen. (एडमिनको स्क्रिनबाट मात्र हट्नेछ।)
                   </span>
                 </p>
                 <p className="flex items-start gap-2">
                   <span className="text-[#00a884] font-bold">✓</span>
                   <span>
-                    <strong>Student Preserved:</strong> The student will NOT lose any messages and can still view their entire chat history.
+                    <strong>Student Preserved:</strong> The student will NOT lose any messages and can still view their entire chat history. (विद्यार्थीको च्याट सुरक्षित रहन्छ।)
                   </span>
                 </p>
               </div>
@@ -3433,7 +3147,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
                   title="Download photo"
                 >
                   <Download className="w-3.5 h-3.5" />
-                  <span>Download</span>
+                  <span>डाउनलोड (Download)</span>
                 </button>
                 <button
                   type="button"

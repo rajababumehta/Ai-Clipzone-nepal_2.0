@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import QRCode from 'qrcode';
 import { 
@@ -35,22 +35,16 @@ import {
   Clock,
   UserCheck,
   Camera,
-  Video,
-  Eye,
-  EyeOff
+  Video
 } from 'lucide-react';
 
-import { Course, FAQItem, PaymentQrConfig, SiteSettingsConfig, PushNotificationItem, SubAdminAccount, SubAdminPublicProfile, LiveSession, ActivationKey, CourseRequest } from '../types';
+import { Course, FAQItem, PaymentQrConfig, SiteSettingsConfig, PushNotificationItem, SubAdminAccount, SubAdminPublicProfile, LiveSession } from '../types';
 import { DEFAULT_PAYMENT_CONFIG, DEFAULT_SITE_SETTINGS, FAQS as INITIAL_DEFAULT_FAQS, cleanLegacyLogoUrl } from '../data';
 import { AdminNotificationsTab } from './AdminNotificationsTab';
 import { AdminAskTab } from './AdminAskTab';
 import { AdminSubAdminsTab } from './AdminSubAdminsTab';
 import { LiveSessionsPanel, SaveLiveSessionInput } from './LiveSessionsPanel';
 import { compressImageFile, compressBrandingImageFile } from '../utils/chatMedia';
-import { getSubAdminCourseIds, getSubAdminCourseTitles } from '../utils/subAdminCourses';
-import { doc, updateDoc, DocumentData, QueryDocumentSnapshot } from 'firebase/firestore';
-import { db, auth } from '../firebase';
-import { fetchCourseRequestsPage, fetchCertificatesPage, mergeUniqueById, type ActivationKeyStats } from '../services/lmsDataService';
 
 interface AdminDashboardModalProps {
   isOpen: boolean;
@@ -60,9 +54,9 @@ interface AdminDashboardModalProps {
   subAdminSession?: SubAdminAccount | null;
   onLogoutAdminSession?: () => void | Promise<void>;
   subAdmins?: (SubAdminAccount | SubAdminPublicProfile)[];
-  onCreateSubAdmin?: (name: string, courseIds: string[], customCode?: string, avatarUrl?: string) => Promise<SubAdminAccount | null>;
+  onCreateSubAdmin?: (name: string, courseId: string, customCode?: string, avatarUrl?: string) => Promise<SubAdminAccount | null>;
   onToggleSubAdminStatus?: (subAdmin: SubAdminAccount) => Promise<void>;
-  onUpdateSubAdminCourse?: (subAdmin: SubAdminAccount, courseIds: string[]) => Promise<void>;
+  onUpdateSubAdminCourse?: (subAdmin: SubAdminAccount, courseId: string) => Promise<void>;
   onUpdateSubAdminAvatar?: (subAdmin: SubAdminAccount, avatarUrl: string) => Promise<void>;
   onDeleteSubAdmin?: (code: string) => Promise<void>;
   // Keys management
@@ -90,8 +84,6 @@ interface AdminDashboardModalProps {
   onDeleteCourseClick: (courseId: string) => Promise<void>;
   onBatchDeleteCourses?: (courseIds: string[]) => Promise<void>;
   onSaveCourse?: (course: Course) => Promise<void>;
-  onToggleCourseVisibility?: (course: Course) => Promise<void>;
-  onOpenDirectCourseVideos?: (course: Course) => void;
   onMoveCourse?: (courseId: string, direction: 'up' | 'down') => Promise<void>;
   // Push Notifications
   notifications?: PushNotificationItem[];
@@ -106,22 +98,10 @@ interface AdminDashboardModalProps {
   initialTab?: 'keys' | 'subadmins' | 'qr' | 'faqs' | 'overall' | 'certificate' | 'courses' | 'live' | 'notifications' | 'ask';
   adminUnreadAskCount?: number;
   isGoogleAdminVerified?: boolean;
-  canUseDirectFirestore?: boolean;
   onVerifyGoogleAdmin?: () => Promise<void>;
   hasMoreKeys?: boolean;
   onLoadMoreKeys?: () => Promise<void>;
   isLoadingMoreKeys?: boolean;
-  keyStats?: ActivationKeyStats | null;
-  keyStatusFilter?: 'all' | 'unused' | 'used' | 'expired';
-  keyCourseFilter?: string;
-  onFilterKeys?: (filters: { statusFilter?: 'all' | 'unused' | 'used' | 'expired'; courseId?: string }) => Promise<void> | void;
-  onSearchKeyByCode?: (code: string) => Promise<void> | void;
-  hasMoreNotifications?: boolean;
-  isLoadingMoreNotifications?: boolean;
-  onLoadMoreNotifications?: () => void | Promise<void>;
-  hasMoreLiveSessions?: boolean;
-  isLoadingMoreLiveSessions?: boolean;
-  onLoadMoreLiveSessions?: () => void | Promise<void>;
 }
 
 export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
@@ -157,8 +137,6 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
   onDeleteCourseClick,
   onBatchDeleteCourses,
   onSaveCourse,
-  onToggleCourseVisibility,
-  onOpenDirectCourseVideos,
   onMoveCourse,
   notifications,
   onSendNotification,
@@ -171,22 +149,10 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
   initialTab = 'keys',
   adminUnreadAskCount = 0,
   isGoogleAdminVerified = false,
-  canUseDirectFirestore = true,
   onVerifyGoogleAdmin,
   hasMoreKeys = false,
   onLoadMoreKeys,
-  isLoadingMoreKeys = false,
-  keyStats = null,
-  keyStatusFilter = 'all',
-  keyCourseFilter = 'all',
-  onFilterKeys,
-  onSearchKeyByCode,
-  hasMoreNotifications = false,
-  isLoadingMoreNotifications = false,
-  onLoadMoreNotifications,
-  hasMoreLiveSessions = false,
-  isLoadingMoreLiveSessions = false,
-  onLoadMoreLiveSessions
+  isLoadingMoreKeys = false
 }) => {
   const showToast = useCallback((message: string, type: 'success' | 'error' | 'info' = 'info') => {
     if (typeof showToastProp === 'function') {
@@ -198,26 +164,13 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
 
   const isMainAdmin = adminRole !== 'sub_admin';
   const isSubAdmin = adminRole === 'sub_admin' && Boolean(subAdminSession);
-  const assignedCourseIds = useMemo(
-    () => (isSubAdmin ? getSubAdminCourseIds(subAdminSession) : []),
-    [isSubAdmin, subAdminSession]
-  );
-  const assignedCourses = useMemo(
-    () => (isSubAdmin ? courses.filter((c) => assignedCourseIds.includes(c.id)) : []),
-    [isSubAdmin, courses, assignedCourseIds]
-  );
-  const assignedCourse = assignedCourses[0];
-  const assignedCourseId = assignedCourse?.id || assignedCourseIds[0] || '';
-  const assignedCourseTitles = useMemo(
-    () => (isSubAdmin ? getSubAdminCourseTitles(subAdminSession, courses) : []),
-    [isSubAdmin, subAdminSession, courses]
-  );
-  const assignedCourseIdsKey = assignedCourseIds.join(',');
-  const visibleCourses = isMainAdmin ? courses : assignedCourses;
+  const assignedCourseId = isSubAdmin ? (subAdminSession?.courseId || '') : '';
+  const visibleCourses = isMainAdmin ? courses : courses.filter(c => c.id === assignedCourseId);
   const scopedActivationKeys = isMainAdmin
     ? allActivationKeys
-    : allActivationKeys.filter((k) => assignedCourseIds.includes(k.courseId));
-  const subAdminHasLive = Boolean(isSubAdmin && assignedCourses.some((c) => c.includeLive === true));
+    : allActivationKeys.filter(k => k.courseId === assignedCourseId);
+  const assignedCourse = isSubAdmin ? courses.find(c => c.id === assignedCourseId) : undefined;
+  const subAdminHasLive = Boolean(isSubAdmin && assignedCourse?.includeLive === true);
   const canAccessLiveTab = Boolean(isMainAdmin || subAdminHasLive);
 
   const [activeTab, setActiveTab] = useState<'keys' | 'subadmins' | 'qr' | 'faqs' | 'overall' | 'certificate' | 'courses' | 'live' | 'notifications' | 'ask'>(initialTab);
@@ -296,7 +249,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
       setIsBatchModeCourses(false);
     } catch (e) {
       console.error('Batch delete error:', e);
-      showToast('Error deleting courses', 'error');
+      showToast('कोर्षहरू मेटाउँदा त्रुटि भयो (Error deleting courses)', 'error');
     } finally {
       setIsBatchDeletingCourses(false);
     }
@@ -314,18 +267,14 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
       } else if (!allowedSubTabs.includes(activeTab)) {
         setActiveTab('keys');
       }
-      if (assignedCourseIds.length > 0) {
-        setGenSelectedCourseId((prev) =>
-          prev && assignedCourseIds.includes(prev) ? prev : assignedCourseIds[0]
-        );
-        setSelectedPaymentScope((prev) =>
-          prev && assignedCourseIds.includes(prev) ? prev : assignedCourseIds[0]
-        );
+      if (assignedCourseId) {
+        setGenSelectedCourseId(assignedCourseId);
+        setSelectedPaymentScope(assignedCourseId);
       }
     } else if (initialTab) {
       setActiveTab(initialTab);
     }
-  }, [initialTab, isOpen, isSubAdmin, assignedCourseIdsKey, subAdminHasLive]);
+  }, [initialTab, isOpen, isSubAdmin, assignedCourseId, subAdminHasLive]);
 
   // Keys Tab states
   const [genSelectedCourseId, setGenSelectedCourseId] = useState(assignedCourseId || '');
@@ -333,112 +282,6 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
   const [genStudentName, setGenStudentName] = useState('');
   const [adminSearchKeyQuery, setAdminSearchKeyQuery] = useState('');
   const [isGeneratingKey, setIsGeneratingKey] = useState(false);
-  const [isSearchingExactKey, setIsSearchingExactKey] = useState(false);
-
-  // Paginated Enrollment / Payment Requests (`course_requests`) state (Main Admin on-demand)
-  const [showCourseRequestsPanel, setShowCourseRequestsPanel] = useState(false);
-  const [courseRequests, setCourseRequests] = useState<(CourseRequest & { studentName?: string; paymentMethod?: string; esewaTransactionId?: string; amount?: number; transactionId?: string })[]>([]);
-  const [courseRequestsCursor, setCourseRequestsCursor] = useState<QueryDocumentSnapshot<DocumentData> | null>(null);
-  const [hasMoreCourseRequests, setHasMoreCourseRequests] = useState(false);
-  const [isLoadingCourseRequests, setIsLoadingCourseRequests] = useState(false);
-  const [reqStatusFilter, setReqStatusFilter] = useState<'all' | 'pending' | 'accepted' | 'declined'>('all');
-
-  const loadCourseRequests = useCallback(async (append = false, nextStatus = reqStatusFilter) => {
-    if (!canUseDirectFirestore) {
-      setCourseRequests([]);
-      setHasMoreCourseRequests(false);
-      setIsLoadingCourseRequests(false);
-      return;
-    }
-    setIsLoadingCourseRequests(true);
-    try {
-      const page = await fetchCourseRequestsPage({
-        pageSize: 15,
-        cursor: append ? courseRequestsCursor : null,
-        statusFilter: nextStatus,
-      });
-      setCourseRequests((prev) => (append ? mergeUniqueById(prev, page.items) : page.items));
-      setCourseRequestsCursor(page.nextCursor);
-      setHasMoreCourseRequests(page.hasMore);
-    } catch (err) {
-      console.warn('Could not load course_requests page:', err);
-      showToast('Failed to load enrollment requests', 'error');
-    } finally {
-      setIsLoadingCourseRequests(false);
-    }
-  }, [canUseDirectFirestore, courseRequestsCursor, reqStatusFilter, showToast]);
-
-  const handleUpdateCourseRequestStatus = async (reqId: string, nextStatus: 'accepted' | 'declined') => {
-    const canDirectClientWrite = Boolean(canUseDirectFirestore && auth.currentUser && !auth.currentUser.isAnonymous);
-    if (canDirectClientWrite) {
-      try {
-        await updateDoc(doc(db, 'course_requests', reqId), { status: nextStatus, updatedAt: Date.now() });
-        setCourseRequests((prev) => prev.map((r) => (r.id === reqId ? { ...r, status: nextStatus } : r)));
-        showToast(`Enrollment request marked as ${nextStatus}`, 'success');
-        return;
-      } catch {
-        // Fall through to verified server admin endpoint
-      }
-    }
-    try {
-      const idToken = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : '';
-      const sessionId = typeof localStorage !== 'undefined' ? localStorage.getItem('clipzone_admin_session_id') || '' : '';
-      const deviceId = typeof localStorage !== 'undefined' ? localStorage.getItem('clipzone_device_id') || '' : '';
-      const res = await fetch('/api/admin/mutate', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
-          ...(sessionId ? { 'x-admin-session-id': sessionId } : {}),
-          ...(deviceId ? { 'x-device-id': deviceId } : {}),
-        },
-        body: JSON.stringify({
-          op: 'update',
-          collection: 'course_requests',
-          docId: reqId,
-          data: { status: nextStatus, updatedAt: Date.now() },
-        }),
-      });
-      if (!res.ok) throw new Error('mutate_failed');
-      setCourseRequests((prev) => prev.map((r) => (r.id === reqId ? { ...r, status: nextStatus } : r)));
-      showToast(`Enrollment request marked as ${nextStatus}`, 'success');
-    } catch {
-      showToast('Could not update enrollment request status', 'error');
-    }
-  };
-
-  // Paginated Issued Certificates (`activation_keys` used) state (Main Admin on-demand)
-  const [showIssuedCertsPanel, setShowIssuedCertsPanel] = useState(false);
-  const [issuedCerts, setIssuedCerts] = useState<ActivationKey[]>([]);
-  const [issuedCertsCursor, setIssuedCertsCursor] = useState<QueryDocumentSnapshot<DocumentData> | null>(null);
-  const [hasMoreIssuedCerts, setHasMoreIssuedCerts] = useState(false);
-  const [isLoadingIssuedCerts, setIsLoadingIssuedCerts] = useState(false);
-  const [issuedCertsCourseFilter, setIssuedCertsCourseFilter] = useState<string>('all');
-
-  const loadIssuedCerts = useCallback(async (append = false, courseIdFilter = issuedCertsCourseFilter) => {
-    if (!canUseDirectFirestore) {
-      setIssuedCerts([]);
-      setHasMoreIssuedCerts(false);
-      setIsLoadingIssuedCerts(false);
-      return;
-    }
-    setIsLoadingIssuedCerts(true);
-    try {
-      const page = await fetchCertificatesPage({
-        pageSize: 15,
-        cursor: append ? issuedCertsCursor : null,
-        courseIds: courseIdFilter !== 'all' ? [courseIdFilter] : undefined,
-      });
-      setIssuedCerts((prev) => (append ? mergeUniqueById(prev, page.items) : page.items));
-      setIssuedCertsCursor(page.nextCursor);
-      setHasMoreIssuedCerts(page.hasMore);
-    } catch (err) {
-      console.warn('Could not load certificates page:', err);
-      showToast('Failed to load issued certificates', 'error');
-    } finally {
-      setIsLoadingIssuedCerts(false);
-    }
-  }, [canUseDirectFirestore, issuedCertsCursor, issuedCertsCourseFilter, showToast]);
 
   // QR & Payment Tab states (supports 'global' for Main Admin, or specific courseId)
   const [selectedPaymentScope, setSelectedPaymentScope] = useState<string>(isSubAdmin && assignedCourseId ? assignedCourseId : 'global');
@@ -451,7 +294,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
   const [qrBankBranch, setQrBankBranch] = useState(paymentConfig.bankBranch || '');
   const [qrImageUrl, setQrImageUrl] = useState(paymentConfig.qrImageUrl || '');
   const [qrPaymentInstruction, setQrPaymentInstruction] = useState(
-    paymentConfig.paymentInstruction || 'Payment Instruction: Scan the QR code or transfer to the eSewa ID and send the payment screenshot on WhatsApp.'
+    paymentConfig.paymentInstruction || '📌 भुक्तानी निर्देशन: QR स्क्यान गरी वा eSewa ID मा रकम पठाएर स्क्रीनसट WhatsApp मा पठाउनुहोस्।'
   );
   const [isSavingQr, setIsSavingQr] = useState(false);
   const previewCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -510,12 +353,10 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
       setQrBankBranch(paymentConfig.bankBranch || '');
       setQrImageUrl(paymentConfig.qrImageUrl || '');
       setQrPaymentInstruction(
-        paymentConfig.paymentInstruction || 'Payment Instruction: Scan the QR code or transfer to the eSewa ID and send the payment screenshot on WhatsApp.'
+        paymentConfig.paymentInstruction || '📌 भुक्तानी निर्देशन: QR स्क्यान गरी वा eSewa ID मा रकम पठाएर स्क्रीनसट WhatsApp मा पठाउनुहोस्।'
       );
     } else {
-      const targetId = isSubAdmin
-        ? (assignedCourseIds.includes(scopeId) ? scopeId : (assignedCourseIds[0] || ''))
-        : scopeId;
+      const targetId = isSubAdmin ? assignedCourseId : scopeId;
       const crs = courses.find((c) => c.id === targetId);
       const cp = crs?.paymentConfig;
       if (isSubAdmin) {
@@ -538,19 +379,17 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
         setQrBankBranch(cp?.bankBranch ?? '');
         setQrImageUrl(cp?.qrImageUrl ?? '');
         setQrPaymentInstruction(
-          cp?.paymentInstruction ?? 'Payment Instruction: Scan the QR code or transfer to the eSewa ID and send the payment screenshot on WhatsApp.'
+          cp?.paymentInstruction ?? '📌 भुक्तानी निर्देशन: QR स्क्यान गरी वा eSewa ID मा रकम पठाएर स्क्रीनसट WhatsApp मा पठाउनुहोस्।'
         );
       }
     }
-  }, [isMainAdmin, isSubAdmin, assignedCourseIds, courses, paymentConfig]);
+  }, [isMainAdmin, isSubAdmin, assignedCourseId, courses, paymentConfig]);
 
   // Sync payment fields when props or selected scope changes
   useEffect(() => {
-    const effectiveScope = isSubAdmin
-      ? (assignedCourseIds.includes(selectedPaymentScope) ? selectedPaymentScope : (assignedCourseIds[0] || ''))
-      : selectedPaymentScope;
+    const effectiveScope = isSubAdmin ? assignedCourseId : selectedPaymentScope;
     loadPaymentScopeFields(effectiveScope);
-  }, [isSubAdmin, assignedCourseIds, selectedPaymentScope, paymentConfig, courses, loadPaymentScopeFields]);
+  }, [isSubAdmin, assignedCourseId, selectedPaymentScope, paymentConfig, courses, loadPaymentScopeFields]);
 
   useEffect(() => {
     setLocalFaqs(faqs);
@@ -614,13 +453,11 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
   // Handle Save Payment QR Config (Global for Main Admin, or Per-Course for Main Admin / Sub-Admin)
   const handleSavePayment = async (e: React.FormEvent) => {
     e.preventDefault();
-    const effectiveScope = isSubAdmin
-      ? (assignedCourseIds.includes(selectedPaymentScope) ? selectedPaymentScope : (assignedCourseIds[0] || ''))
-      : selectedPaymentScope;
+    const effectiveScope = isSubAdmin ? assignedCourseId : selectedPaymentScope;
 
     if (isSubAdmin) {
       if (!qrImageUrl.trim()) {
-        showToast('Please upload a Payment QR photo!', 'error');
+        showToast('कृपया Payment QR फोटो अपलोड गर्नुहोस्!', 'error');
         return;
       }
     } else if (!qrImageUrl.trim() && (!qrEsewaId.trim() || !qrAccountName.trim())) {
@@ -678,7 +515,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
               }
         };
         await onSaveCourse(updatedCourse);
-        showToast(`Payment & WhatsApp details saved for "${targetCourse.title}"! 💳`, 'success');
+        showToast(`"${targetCourse.title}" को Payment र WhatsApp विवरण सुरक्षित भयो! 💳`, 'success');
       }
     } catch (err) {
       console.error('Error saving payment config:', err);
@@ -701,7 +538,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
       };
       await onSaveCourse(updatedCourse);
       loadPaymentScopeFields(selectedPaymentScope);
-      showToast(`"${targetCourse.title}" will now use Global Default Payment!`, 'info');
+      showToast(`"${targetCourse.title}" अब Global Default Payment प्रयोग गर्नेछ!`, 'info');
     } catch (err) {
       showToast('Failed to reset course payment settings.', 'error');
     } finally {
@@ -1096,7 +933,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
             ) : (
               <label
                 className="relative w-11 h-11 rounded-2xl bg-purple-600/30 border border-purple-500/40 overflow-hidden text-white flex items-center justify-center font-black text-base shadow-md cursor-pointer group/subhead shrink-0"
-                title="Upload or change your logo / photo"
+                title="आफ्नो लोगो / फोटो अपलोड वा परिवर्तन गर्नुहोस्"
               >
                 {subAdminSession?.avatarUrl ? (
                   <img
@@ -1123,7 +960,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                           const compressed = await compressImageFile(file, 400, 0.85);
                           await onUpdateSubAdminAvatar(subAdminSession, compressed.url);
                         } catch (err: any) {
-                          showToast(err?.message || 'Could not update photo', 'error');
+                          showToast(err?.message || 'फोटो अपडेट गर्न सकिएन', 'error');
                         } finally {
                           e.target.value = '';
                         }
@@ -1150,9 +987,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
               <p className="text-xs text-zinc-400 font-medium mt-0.5">
                 {isMainAdmin
                   ? 'Manage all courses, Sub-Admin codes, student activation keys, payments, FAQs, and global settings.'
-                  : assignedCourses.length > 1
-                  ? `Assigned Courses (${assignedCourses.length}): ${assignedCourseTitles.join(' • ')} — Course Details, Payment/WhatsApp & Student Codes.`
-                  : `Assigned Course Only: "${assignedCourse?.title || subAdminSession?.courseTitle || 'Assigned Course'}" — Course Details, Payment/WhatsApp & Student Codes.`}
+                  : `तोकिएको कोर्ष मात्र: "${assignedCourse?.title || subAdminSession?.courseTitle || 'Assigned Course'}" — Course Details, Payment/WhatsApp & Student Codes.`}
               </p>
             </div>
           </div>
@@ -1242,6 +1077,20 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
 
           {isMainAdmin && (
             <button
+              onClick={() => setActiveTab('faqs')}
+              className={`px-3.5 py-2 rounded-xl text-xs font-black transition flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+                activeTab === 'faqs'
+                  ? 'bg-blue-600 text-white shadow-md font-bold'
+                  : 'bg-zinc-900 hover:bg-zinc-800 text-zinc-300 border border-zinc-800'
+              }`}
+            >
+              <HelpCircle className="w-3.5 h-3.5" />
+              ❓ FAQs Section ({localFaqs.length})
+            </button>
+          )}
+
+          {isMainAdmin && (
+            <button
               onClick={() => setActiveTab('overall')}
               className={`px-3.5 py-2 rounded-xl text-xs font-black transition flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
                 activeTab === 'overall'
@@ -1277,7 +1126,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
             }`}
           >
             <BookOpen className="w-3.5 h-3.5" />
-            {isMainAdmin ? `📚 Course Catalog (${visibleCourses.length})` : `📚 My Courses (${visibleCourses.length})`}
+            {isMainAdmin ? `📚 Course Catalog (${visibleCourses.length})` : '📚 My Course Details'}
           </button>
 
           {canAccessLiveTab && (
@@ -1290,7 +1139,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
               }`}
             >
               <Video className="w-3.5 h-3.5 text-rose-400" />
-              🎥 Live Sessions ({(isMainAdmin ? liveSessions : liveSessions.filter(s => assignedCourseIds.includes(s.courseId))).length})
+              🎥 Live Sessions ({(isMainAdmin ? liveSessions : liveSessions.filter(s => s.courseId === assignedCourseId)).length})
             </button>
           )}
 
@@ -1340,14 +1189,12 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                   <strong className="font-black text-emerald-900">
                     {isMainAdmin
                       ? 'Admin Mode Activated (offline-first & auto-synced)'
-                      : assignedCourses.length > 1
-                      ? `Sub-Admin Course Codes — ${assignedCourses.length} Assigned Courses`
                       : `Sub-Admin Course Codes — "${assignedCourse?.title || subAdminSession?.courseTitle || 'Assigned Course'}"`}
                   </strong>
                   <p className="mt-0.5">
                     {isMainAdmin
                       ? 'Generate unreleased secret activation codes to unlock dynamic courses. Share generated keys with students to enable high-speed learning.'
-                      : 'You can create and manage Student Course Codes exclusively for the courses assigned to you by the Main Admin.'}
+                      : 'तपाईंले केवल मेन एडमिनले तोकेको यही एउटा कोर्षको मात्र Student Course Code बनाउन र व्यवस्थापन गर्न सक्नुहुन्छ।'}
                   </p>
                 </div>
               </div>
@@ -1361,68 +1208,26 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
 
                   <div>
                     <label className="block text-[10px] font-black uppercase text-slate-500 mb-1.5">
-                      Student Full Name *
+                      Student Name (विद्यार्थीको पुरा नाम) *
                     </label>
                     <input 
                       type="text"
                       value={genStudentName}
                       onChange={(e) => setGenStudentName(e.target.value)}
-                      placeholder="e.g. Ramesh Sharma"
+                      placeholder="उदाहरण: Ramesh Sharma"
                       className="w-full bg-white border border-slate-200 focus:border-purple-500 rounded-xl px-3.5 py-2.5 text-xs transition outline-hidden font-bold text-slate-700"
                     />
                   </div>
 
                   <div>
                     <label className="block text-[10px] font-black uppercase text-slate-500 mb-1.5">
-                      {isMainAdmin
-                        ? 'Select Course Catalog *'
-                        : assignedCourses.length > 1
-                        ? `Select Assigned Course (${assignedCourses.length}) *`
-                        : 'Assigned Course (Locked) *'}
+                      {isMainAdmin ? 'Select Course Catalog *' : 'Assigned Course (Locked) *'}
                     </label>
                     {isSubAdmin ? (
-                      assignedCourses.length > 1 ? (
-                        (() => {
-                          const activeGenId = assignedCourseIds.includes(genSelectedCourseId)
-                            ? genSelectedCourseId
-                            : (assignedCourseIds[0] || '');
-                          const activeGenCourse = assignedCourses.find((c) => c.id === activeGenId) || assignedCourse;
-                          return (
-                            <div className="space-y-1.5">
-                              <select
-                                value={activeGenId}
-                                onChange={(e) => setGenSelectedCourseId(e.target.value)}
-                                className="w-full bg-purple-50 border border-purple-200 focus:border-purple-500 rounded-xl px-3.5 py-2.5 text-xs font-black text-purple-900 outline-hidden transition"
-                              >
-                                {assignedCourses.map((course) => (
-                                  <option key={course.id} value={course.id}>
-                                    {course.title}{course.isHidden ? ' (Hidden from Home)' : ''}
-                                  </option>
-                                ))}
-                              </select>
-                              {activeGenCourse?.isHidden && (
-                                <div className="bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 text-[10px] font-bold text-amber-800 flex items-center gap-1.5">
-                                  <EyeOff className="w-3.5 h-3.5 shrink-0 text-amber-600" />
-                                  <span>This course is hidden from the Home screen, but you can still create Student Codes to enroll students.</span>
-                                </div>
-                              )}
-                            </div>
-                          );
-                        })()
-                      ) : (
-                        <div className="space-y-1.5">
-                          <div className="w-full bg-purple-50 border border-purple-200 rounded-xl px-3.5 py-2.5 text-xs font-black text-purple-900 flex items-center justify-between gap-2">
-                            <span className="truncate">🔒 {assignedCourse?.title || subAdminSession?.courseTitle || assignedCourseId}</span>
-                            <span className="text-[9px] bg-purple-200 text-purple-800 px-2 py-0.5 rounded-md uppercase shrink-0">Only This Course</span>
-                          </div>
-                          {assignedCourse?.isHidden && (
-                            <div className="bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 text-[10px] font-bold text-amber-800 flex items-center gap-1.5">
-                              <EyeOff className="w-3.5 h-3.5 shrink-0 text-amber-600" />
-                              <span>This course is hidden from the Home screen, but you can still create Student Codes to enroll students.</span>
-                            </div>
-                          )}
-                        </div>
-                      )
+                      <div className="w-full bg-purple-50 border border-purple-200 rounded-xl px-3.5 py-2.5 text-xs font-black text-purple-900 flex items-center justify-between gap-2">
+                        <span className="truncate">🔒 {assignedCourse?.title || subAdminSession?.courseTitle || assignedCourseId}</span>
+                        <span className="text-[9px] bg-purple-200 text-purple-800 px-2 py-0.5 rounded-md uppercase shrink-0">Only This Course</span>
+                      </div>
                     ) : (
                       <select 
                         value={genSelectedCourseId}
@@ -1431,9 +1236,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                       >
                         <option value="">-- Choose Course --</option>
                         {courses.map(course => (
-                          <option key={course.id} value={course.id}>
-                            {course.title}{course.isHidden ? ' (Hidden from Home)' : ''}
-                          </option>
+                          <option key={course.id} value={course.id}>{course.title}</option>
                         ))}
                       </select>
                     )}
@@ -1485,10 +1288,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                       disabled={isGeneratingKey}
                       onClick={async () => {
                         setIsGeneratingKey(true);
-                        const targetCourseForKey = isSubAdmin
-                          ? (assignedCourseIds.includes(genSelectedCourseId) ? genSelectedCourseId : assignedCourseId)
-                          : genSelectedCourseId;
-                        await onGenerateKey(targetCourseForKey, true, genStudentName, genSelectedDuration);
+                        await onGenerateKey(isSubAdmin ? assignedCourseId : genSelectedCourseId, true, genStudentName, genSelectedDuration);
                         setGenStudentName('');
                         setIsGeneratingKey(false);
                       }}
@@ -1501,10 +1301,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                       disabled={isGeneratingKey}
                       onClick={async () => {
                         setIsGeneratingKey(true);
-                        const targetCourseForKey = isSubAdmin
-                          ? (assignedCourseIds.includes(genSelectedCourseId) ? genSelectedCourseId : assignedCourseId)
-                          : genSelectedCourseId;
-                        await onGenerateKey(targetCourseForKey, false, genStudentName, genSelectedDuration);
+                        await onGenerateKey(isSubAdmin ? assignedCourseId : genSelectedCourseId, false, genStudentName, genSelectedDuration);
                         setGenStudentName('');
                         setIsGeneratingKey(false);
                       }}
@@ -1545,95 +1342,14 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                     </div>
                   </div>
 
-                  {/* Server-side count stats bar (zero-document read cost via getCountFromServer) */}
-                  {keyStats && (
-                    <div className="grid grid-cols-4 gap-2 mb-3">
-                      <div className="bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 text-center">
-                        <p className="text-[9px] font-black uppercase text-slate-400">Total</p>
-                        <p className="text-xs font-black text-slate-800">{keyStats.total}</p>
-                      </div>
-                      <div className="bg-emerald-50 border border-emerald-200 rounded-xl px-2.5 py-1.5 text-center">
-                        <p className="text-[9px] font-black uppercase text-emerald-600">Used</p>
-                        <p className="text-xs font-black text-emerald-700">{keyStats.used}</p>
-                      </div>
-                      <div className="bg-blue-50 border border-blue-200 rounded-xl px-2.5 py-1.5 text-center">
-                        <p className="text-[9px] font-black uppercase text-blue-600">Unused</p>
-                        <p className="text-xs font-black text-blue-700">{keyStats.unused}</p>
-                      </div>
-                      <div className="bg-rose-50 border border-rose-200 rounded-xl px-2.5 py-1.5 text-center">
-                        <p className="text-[9px] font-black uppercase text-rose-600">Expired</p>
-                        <p className="text-xs font-black text-rose-700">{keyStats.expired}</p>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Preserved Server Filters (Status & Course) */}
-                  {onFilterKeys && (
-                    <div className="flex flex-wrap items-center gap-2 mb-3">
-                      <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl">
-                        {(['all', 'unused', 'used', 'expired'] as const).map((st) => (
-                          <button
-                            key={st}
-                            type="button"
-                            onClick={() => onFilterKeys({ statusFilter: st, courseId: keyCourseFilter })}
-                            className={`px-2.5 py-1 rounded-lg text-[10px] font-black uppercase transition cursor-pointer ${
-                              keyStatusFilter === st
-                                ? 'bg-purple-700 text-white shadow-2xs'
-                                : 'text-slate-600 hover:bg-white'
-                            }`}
-                          >
-                            {st}
-                          </button>
-                        ))}
-                      </div>
-                      {isMainAdmin && (
-                        <select
-                          value={keyCourseFilter}
-                          onChange={(e) => onFilterKeys({ statusFilter: keyStatusFilter, courseId: e.target.value })}
-                          className="bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 text-[11px] font-bold text-slate-700 outline-hidden focus:border-purple-500 max-w-[200px]"
-                        >
-                          <option value="all">All Courses</option>
-                          {courses.map((c) => (
-                            <option key={c.id} value={c.id}>
-                              {c.title}
-                            </option>
-                          ))}
-                        </select>
-                      )}
-                    </div>
-                  )}
-
-                  <div className="mb-3 flex items-center gap-2">
+                  <div className="mb-3">
                     <input 
                       type="text"
-                      placeholder="Filter loaded keys or enter exact code (e.g. CLIP-XXXX)..."
+                      placeholder="Search by code, course title, or student name..."
                       value={adminSearchKeyQuery}
                       onChange={(e) => setAdminSearchKeyQuery(e.target.value)}
-                      onKeyDown={async (e) => {
-                        if (e.key === 'Enter' && onSearchKeyByCode && adminSearchKeyQuery.trim()) {
-                          e.preventDefault();
-                          setIsSearchingExactKey(true);
-                          await onSearchKeyByCode(adminSearchKeyQuery.trim());
-                          setIsSearchingExactKey(false);
-                        }
-                      }}
-                      className="flex-1 bg-slate-50 border border-slate-200 focus:border-purple-500 rounded-xl px-3 py-2 text-xs transition outline-hidden font-medium text-slate-700"
+                      className="w-full bg-slate-50 border border-slate-200 focus:border-purple-500 rounded-xl px-3 py-2 text-xs transition outline-hidden font-medium text-slate-700"
                     />
-                    {onSearchKeyByCode && (
-                      <button
-                        type="button"
-                        disabled={isSearchingExactKey}
-                        onClick={async () => {
-                          setIsSearchingExactKey(true);
-                          await onSearchKeyByCode(adminSearchKeyQuery.trim());
-                          setIsSearchingExactKey(false);
-                        }}
-                        className="px-3 py-2 rounded-xl bg-purple-50 hover:bg-purple-100 text-purple-700 border border-purple-200 text-[11px] font-black shrink-0 cursor-pointer disabled:opacity-50"
-                        title="Look up exact key code in database (1 read)"
-                      >
-                        {isSearchingExactKey ? 'Finding...' : 'Exact Lookup'}
-                      </button>
-                    )}
                   </div>
 
                   <div className="overflow-y-auto max-h-[380px] space-y-2.5 pr-1">
@@ -1799,159 +1515,32 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                 </div>
               </div>
 
-              {/* Emergency Session Reset & Paginated Enrollment Requests (Main Admin Only) */}
+              {/* Emergency Session Reset (Main Admin Only) */}
               {isMainAdmin && (
-                <>
-                  <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <h4 className="text-xs font-black uppercase text-slate-800 tracking-wider">
-                          💳 Enrollment & Payment Requests (Cursor Paginated)
-                        </h4>
-                        <p className="text-[11px] text-slate-500 font-medium">
-                          Load student payment/enrollment logs in pages of 15 instead of fetching the full collection.
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const next = !showCourseRequestsPanel;
-                          setShowCourseRequestsPanel(next);
-                          if (next && courseRequests.length === 0) {
-                            void loadCourseRequests(false, reqStatusFilter);
-                          }
-                        }}
-                        className="px-3 py-1.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-100 text-xs font-black text-slate-700 cursor-pointer"
-                      >
-                        {showCourseRequestsPanel ? 'Hide Requests' : 'View Requests'}
-                      </button>
+                <div className="bg-gradient-to-r from-rose-950 via-slate-900 to-red-950 rounded-2xl p-5 border border-rose-500/30 text-white flex flex-col md:flex-row items-start md:items-center justify-between gap-4 shadow-xl">
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2">
+                      <span className="w-7 h-7 rounded-xl bg-rose-500/20 text-rose-400 flex items-center justify-center font-black text-xs border border-rose-500/40 shrink-0">
+                        🚨
+                      </span>
+                      <h4 className="text-sm font-black text-white">
+                        Logout All User Devices (सबै डिभाइस सेसन लगआउट)
+                      </h4>
                     </div>
-
-                    {showCourseRequestsPanel && (
-                      <div className="space-y-3 pt-2 border-t border-slate-200">
-                        <div className="flex items-center justify-between gap-2 flex-wrap">
-                          <div className="flex items-center gap-1 bg-white p-1 rounded-xl border border-slate-200">
-                            {(['all', 'pending', 'accepted', 'declined'] as const).map((st) => (
-                              <button
-                                key={st}
-                                type="button"
-                                onClick={() => {
-                                  setReqStatusFilter(st);
-                                  void loadCourseRequests(false, st);
-                                }}
-                                className={`px-2.5 py-1 rounded-lg text-[10px] font-black uppercase cursor-pointer ${
-                                  reqStatusFilter === st
-                                    ? 'bg-purple-700 text-white'
-                                    : 'text-slate-600 hover:bg-slate-100'
-                                }`}
-                              >
-                                {st}
-                              </button>
-                            ))}
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => void loadCourseRequests(false, reqStatusFilter)}
-                            disabled={isLoadingCourseRequests}
-                            className="text-[11px] font-black text-purple-700 hover:underline flex items-center gap-1 cursor-pointer"
-                          >
-                            <RefreshCw className={`w-3.5 h-3.5 ${isLoadingCourseRequests ? 'animate-spin' : ''}`} /> Refresh
-                          </button>
-                        </div>
-
-                        {courseRequests.length === 0 ? (
-                          <p className="text-xs text-slate-500 text-center py-4 bg-white rounded-xl border border-dashed border-slate-200">
-                            {isLoadingCourseRequests ? 'Loading enrollment requests...' : 'No enrollment requests found for this filter.'}
-                          </p>
-                        ) : (
-                          <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
-                            {courseRequests.map((reqItem: any) => (
-                              <div key={reqItem.id} className="bg-white border border-slate-200 rounded-xl p-3 flex items-center justify-between gap-3 text-xs">
-                                <div className="min-w-0 space-y-0.5">
-                                  <p className="font-black text-slate-900 truncate">
-                                    {reqItem.fullName || reqItem.studentName || reqItem.userEmail || 'Student'} • <span className="text-purple-700">{reqItem.courseTitle || reqItem.courseId}</span>
-                                  </p>
-                                  <p className="text-[10px] text-slate-500 font-semibold">
-                                    {reqItem.phone ? `📞 ${reqItem.phone} ` : ''}
-                                    {reqItem.transactionId || reqItem.esewaTransactionId ? `• Txn: ${reqItem.transactionId || reqItem.esewaTransactionId}` : ''}
-                                    {reqItem.createdAt ? ` • ${new Date(reqItem.createdAt).toLocaleString()}` : ''}
-                                  </p>
-                                </div>
-                                <div className="flex items-center gap-1.5 shrink-0">
-                                  <span className={`px-2 py-0.5 rounded-full text-[9px] font-black uppercase ${
-                                    reqItem.status === 'accepted'
-                                      ? 'bg-emerald-100 text-emerald-700'
-                                      : reqItem.status === 'declined'
-                                      ? 'bg-rose-100 text-rose-700'
-                                      : 'bg-amber-100 text-amber-700'
-                                  }`}>
-                                    {reqItem.status || 'pending'}
-                                  </span>
-                                  {reqItem.status !== 'accepted' && (
-                                    <button
-                                      type="button"
-                                      onClick={() => void handleUpdateCourseRequestStatus(reqItem.id, 'accepted')}
-                                      className="px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-black text-[10px] cursor-pointer"
-                                    >
-                                      Accept
-                                    </button>
-                                  )}
-                                  {reqItem.status !== 'declined' && (
-                                    <button
-                                      type="button"
-                                      onClick={() => void handleUpdateCourseRequestStatus(reqItem.id, 'declined')}
-                                      className="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 font-black text-[10px] cursor-pointer"
-                                    >
-                                      Decline
-                                    </button>
-                                  )}
-                                </div>
-                              </div>
-                            ))}
-                          </div>
-                        )}
-
-                        {hasMoreCourseRequests && (
-                          <div className="flex justify-center">
-                            <button
-                              type="button"
-                              onClick={() => void loadCourseRequests(true, reqStatusFilter)}
-                              disabled={isLoadingCourseRequests}
-                              className="px-4 py-1.5 rounded-xl bg-purple-50 hover:bg-purple-100 text-purple-700 border border-purple-200 text-xs font-black cursor-pointer disabled:opacity-50"
-                            >
-                              {isLoadingCourseRequests ? 'Loading More...' : 'Load More Requests'}
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    )}
+                    <p className="text-xs text-rose-200/80 font-medium">
+                      वेबसाइटमा समस्या आउँदा वा नयाँ अपडेट पछि सबै युजर/विद्यार्थीहरुका Active Devices र Sessions एकैपटक स्वतः लगआउट गराउनुहोस्।
+                    </p>
                   </div>
 
-                  <div className="bg-gradient-to-r from-rose-950 via-slate-900 to-red-950 rounded-2xl p-5 border border-rose-500/30 text-white flex flex-col md:flex-row items-start md:items-center justify-between gap-4 shadow-xl">
-                    <div className="space-y-1">
-                      <div className="flex items-center gap-2">
-                        <span className="w-7 h-7 rounded-xl bg-rose-500/20 text-rose-400 flex items-center justify-center font-black text-xs border border-rose-500/40 shrink-0">
-                          🚨
-                        </span>
-                        <h4 className="text-sm font-black text-white">
-                          Logout All User Devices
-                        </h4>
-                      </div>
-                      <p className="text-xs text-rose-200/80 font-medium">
-                        Force-logout all student and user active devices and sessions at once during issues or major updates.
-                      </p>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={onOpenLogoutConfirm}
-                      className="bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-500 hover:to-red-500 text-white font-black px-5 py-3 rounded-xl text-xs uppercase tracking-wider transition shadow-lg cursor-pointer shrink-0 active:scale-95 border border-rose-400/30 flex items-center gap-2"
-                    >
-                      <LogOut className="w-4 h-4" />
-                      Logout All User Devices 🚀
-                    </button>
-                  </div>
-                </>
+                  <button
+                    type="button"
+                    onClick={onOpenLogoutConfirm}
+                    className="bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-500 hover:to-red-500 text-white font-black px-5 py-3 rounded-xl text-xs uppercase tracking-wider transition shadow-lg cursor-pointer shrink-0 active:scale-95 border border-rose-400/30 flex items-center gap-2"
+                  >
+                    <LogOut className="w-4 h-4" />
+                    Logout All User Devices 🚀
+                  </button>
+                </div>
               )}
             </div>
           )}
@@ -1984,28 +1573,22 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                   <strong className="font-black text-indigo-950">
                     {isMainAdmin
                       ? 'Dynamic Payment, QR & Per-Course WhatsApp Configuration'
-                      : (() => {
-                          const activePayCourseId = assignedCourseIds.includes(selectedPaymentScope)
-                            ? selectedPaymentScope
-                            : (assignedCourseIds[0] || '');
-                          const activePayCourse = assignedCourses.find((c) => c.id === activePayCourseId) || assignedCourse;
-                          return `Course Payment & WhatsApp Settings — "${activePayCourse?.title || subAdminSession?.courseTitle || 'Assigned Course'}"`;
-                        })()}
+                      : `Course Payment & WhatsApp Settings — "${assignedCourse?.title || subAdminSession?.courseTitle || 'Assigned Course'}"`}
                   </strong>
                   <p className="mt-0.5 text-indigo-800">
                     {isMainAdmin
-                      ? 'Update Global Default or per-course eSewa ID, account holder name, WhatsApp number, QR Code, and WhatsApp message here.'
-                      : 'Upload your course Payment QR photo and set your WhatsApp number and purchase message directly.'}
+                      ? 'Global Default वा कुनै पनि कोर्षको व्यक्तिगत eSewa ID, खातावालाको नाम, WhatsApp नम्बर, QR Code र WhatsApp म्यासेज यहाँबाट फेर्न सक्नुहुन्छ।'
+                      : 'तपाईंले सिधै आफ्नो कोर्षको Payment QR फोटो अपलोड र WhatsApp नम्बर/म्यासेज सेट गर्न सक्नुहुन्छ।'}
                   </p>
                 </div>
               </div>
 
-              {/* Payment Scope Selector (Main Admin can pick Global or any Course; Sub-Admin scoped to Assigned Courses) */}
+              {/* Payment Scope Selector (Main Admin can pick Global or any Course; Sub-Admin locked to Assigned Course) */}
               {isMainAdmin ? (
                 <div className="bg-zinc-950 text-white p-4 rounded-2xl border border-zinc-800 space-y-2.5 shadow-md">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                     <label className="block text-[11px] font-black uppercase text-blue-400 tracking-wider">
-                      🎯 Select Payment & WhatsApp Target (Global or Specific Course):
+                      🎯 Select Payment & WhatsApp Target (Global वा कुन कोर्षको लागि?):
                     </label>
                     {selectedPaymentScope !== 'global' && (
                       <button
@@ -2060,48 +1643,6 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                     })}
                   </div>
                 </div>
-              ) : assignedCourses.length > 1 ? (
-                <div className="bg-purple-950/70 text-purple-100 p-4 rounded-2xl border border-purple-500/40 space-y-2.5 shadow-md">
-                  <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <label className="text-[11px] font-black uppercase text-purple-200 tracking-wider">
-                      🎯 Select Assigned Course for Payment & WhatsApp ({assignedCourses.length}):
-                    </label>
-                    <span className="text-[10px] bg-purple-600 text-white px-2.5 py-0.5 rounded-full font-black uppercase">
-                      Assigned Courses Only
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-2 flex-wrap">
-                    {assignedCourses.map((c) => {
-                      const activePayId = assignedCourseIds.includes(selectedPaymentScope)
-                        ? selectedPaymentScope
-                        : assignedCourseIds[0];
-                      const isSelected = activePayId === c.id;
-                      const hasCustom = Boolean(c.paymentConfig?.whatsappNumber || c.paymentConfig?.qrImageUrl);
-                      return (
-                        <button
-                          key={c.id}
-                          type="button"
-                          onClick={() => {
-                            setSelectedPaymentScope(c.id);
-                            loadPaymentScopeFields(c.id);
-                          }}
-                          className={`px-3.5 py-2 rounded-xl text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
-                            isSelected
-                              ? 'bg-purple-600 text-white shadow-md font-black ring-2 ring-purple-300'
-                              : 'bg-purple-900/60 hover:bg-purple-800/80 text-purple-200 border border-purple-700/70'
-                          }`}
-                        >
-                          <span>💳 {c.title.slice(0, 28)}{c.title.length > 28 ? '...' : ''}</span>
-                          {hasCustom && (
-                            <span className="text-[9px] bg-emerald-500/25 text-emerald-200 font-mono px-1.5 py-0.2 rounded border border-emerald-400/40">
-                              Saved
-                            </span>
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
               ) : (
                 <div className="bg-purple-950/60 text-purple-100 p-3.5 rounded-2xl border border-purple-500/40 flex items-center justify-between gap-2 text-xs">
                   <span className="font-black">
@@ -2127,7 +1668,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                             type="text"
                             value={qrEsewaId}
                             onChange={(e) => setQrEsewaId(e.target.value)}
-                            placeholder="e.g. 9763323268"
+                            placeholder="उदा: 9763323268"
                             className="w-full bg-slate-50 border border-slate-200 focus:border-purple-500 focus:bg-white rounded-xl px-3.5 py-2.5 text-xs transition outline-hidden font-bold text-slate-800"
                           />
                         </div>
@@ -2140,7 +1681,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                             type="text"
                             value={qrAccountName}
                             onChange={(e) => setQrAccountName(e.target.value)}
-                            placeholder="e.g. Ayush Chaurasiya"
+                            placeholder="उदा: Ayush Chaurasiya"
                             className="w-full bg-slate-50 border border-slate-200 focus:border-purple-500 focus:bg-white rounded-xl px-3.5 py-2.5 text-xs transition outline-hidden font-bold text-slate-800"
                           />
                         </div>
@@ -2152,12 +1693,12 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                     <div className="space-y-4">
                       <div>
                         <label className="block text-[10px] font-black uppercase text-purple-700 mb-1.5">
-                          Direct Payment QR Upload *
+                          Direct Payment QR Upload (सिधै QR फोटो अपलोड गर्नुहोस्) *
                         </label>
                         <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 p-4 rounded-2xl border-2 border-dashed border-purple-300 bg-purple-50/40">
                           <label className="flex-1 bg-purple-700 hover:bg-purple-800 text-white font-bold px-4 py-3 rounded-xl text-xs flex items-center justify-center gap-2 cursor-pointer transition shadow-sm">
                             <Upload className="w-4 h-4" />
-                            <span>{qrImageUrl ? 'Change QR Image' : 'Upload Payment QR Image'}</span>
+                            <span>{qrImageUrl ? 'Change QR Image (QR परिवर्तन गर्नुहोस्)' : 'Upload Payment QR Image'}</span>
                             <input 
                               type="file" 
                               accept="image/*" 
@@ -2182,14 +1723,14 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
 
                       <div>
                         <label className="block text-[10px] font-black uppercase text-slate-500 mb-1.5">
-                          WhatsApp Number (Used for Submit / WhatsApp) *
+                          WhatsApp Number (विद्यार्थीले Submit / WhatsApp थिच्दा जाने नम्बर) *
                         </label>
                         <input 
                           type="text"
                           required
                           value={qrWhatsappNumber}
                           onChange={(e) => setQrWhatsappNumber(e.target.value)}
-                          placeholder="e.g. 9763323268 or 9779763323268"
+                          placeholder="उदा: 9763323268 वा 9779763323268"
                           className="w-full bg-slate-50 border border-slate-200 focus:border-purple-500 focus:bg-white rounded-xl px-3.5 py-2.5 text-xs transition outline-hidden font-bold text-slate-800"
                         />
                       </div>
@@ -2199,30 +1740,30 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                         <div>
                           <label className="block text-[10px] font-black uppercase text-slate-500 mb-1.5 flex items-center justify-between">
-                            <span>WhatsApp Number (Buy via WhatsApp / Support) *</span>
+                            <span>WhatsApp Number (WhatsApp बाट किन्नुहोस् / Support) *</span>
                           </label>
                           <input 
                             type="text"
                             required
                             value={qrWhatsappNumber}
                             onChange={(e) => setQrWhatsappNumber(e.target.value)}
-                            placeholder="e.g. 9763323268 or 9779763323268"
+                            placeholder="उदा: 9763323268 वा 9779763323268"
                             className="w-full bg-slate-50 border border-slate-200 focus:border-purple-500 focus:bg-white rounded-xl px-3.5 py-2.5 text-xs transition outline-hidden font-bold text-slate-800"
                           />
                           <span className="text-[9.5px] text-slate-400 mt-1 block font-medium">
-                            This number is used for the &quot;WhatsApp&quot; and &quot;Submit&quot; buttons.
+                            यो नम्बर "WhatsApp" र "Submit" बटनमा प्रयोग हुन्छ।
                           </span>
                         </div>
 
                         <div>
                           <label className="block text-[10px] font-black uppercase text-slate-500 mb-1.5">
-                            Bank Name (Optional Bank Transfer)
+                            Bank Name (वैकल्पिक बैंक ट्रान्सफर)
                           </label>
                           <input 
                             type="text"
                             value={qrBankName}
                             onChange={(e) => setQrBankName(e.target.value)}
-                            placeholder="e.g. Global IME Bank / Nabil Bank"
+                            placeholder="उदा: Global IME Bank / Nabil Bank"
                             className="w-full bg-slate-50 border border-slate-200 focus:border-purple-500 focus:bg-white rounded-xl px-3.5 py-2.5 text-xs transition outline-hidden font-bold text-slate-800"
                           />
                         </div>
@@ -2231,26 +1772,26 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                         <div>
                           <label className="block text-[10px] font-black uppercase text-slate-500 mb-1.5">
-                            Bank Account Number (Optional)
+                            Bank Account Number (वैकल्पिक)
                           </label>
                           <input 
                             type="text"
                             value={qrBankAccountNo}
                             onChange={(e) => setQrBankAccountNo(e.target.value)}
-                            placeholder="e.g. 01234567890123"
+                            placeholder="उदा: 01234567890123"
                             className="w-full bg-slate-50 border border-slate-200 focus:border-purple-500 focus:bg-white rounded-xl px-3.5 py-2.5 text-xs transition outline-hidden font-bold text-slate-800"
                           />
                         </div>
 
                         <div>
                           <label className="block text-[10px] font-black uppercase text-slate-500 mb-1.5">
-                            Bank Branch (Optional)
+                            Bank Branch (वैकल्पिक)
                           </label>
                           <input 
                             type="text"
                             value={qrBankBranch}
                             onChange={(e) => setQrBankBranch(e.target.value)}
-                            placeholder="e.g. Kathmandu Branch"
+                            placeholder="उदा: Kathmandu Branch"
                             className="w-full bg-slate-50 border border-slate-200 focus:border-purple-500 focus:bg-white rounded-xl px-3.5 py-2.5 text-xs transition outline-hidden font-bold text-slate-800"
                           />
                         </div>
@@ -2258,14 +1799,14 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
 
                       <div>
                         <label className="block text-[10px] font-black uppercase text-slate-500 mb-1.5">
-                          Custom QR Code Image URL (or Upload File Below)
+                          Custom QR Code Image URL (वा तल फाइल अपलोड गर्नुहोस्)
                         </label>
                         <div className="flex gap-2">
                           <input 
                             type="text"
                             value={qrImageUrl}
                             onChange={(e) => setQrImageUrl(e.target.value)}
-                            placeholder="Leave empty to auto-generate eSewa QR code"
+                            placeholder="खाली छाडेमा स्वतः eSewa QR कोड जेनेरेट हुनेछ"
                             className="grow bg-slate-50 border border-slate-200 focus:border-purple-500 focus:bg-white rounded-xl px-3.5 py-2 text-xs transition outline-hidden font-medium text-slate-800"
                           />
                           <label className="bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold px-3 py-2 rounded-xl text-xs flex items-center gap-1 cursor-pointer transition shrink-0 border border-slate-200">
@@ -2296,7 +1837,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
 
                   <div>
                     <label className="block text-[10px] font-black uppercase text-slate-500 mb-1.5">
-                      Payment Instruction Note
+                      Payment Instruction Note (भुक्तानी निर्देशन सन्देश)
                     </label>
                     <textarea 
                       rows={2}
@@ -2309,13 +1850,13 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                   {(isSubAdmin || selectedPaymentScope !== 'global') && (
                     <div>
                       <label className="block text-[10px] font-black uppercase text-purple-700 mb-1.5">
-                        WhatsApp Purchase Message (Pre-filled for Students)
+                        WhatsApp Purchase Message (विद्यार्थीले पठाउने म्यासेज)
                       </label>
                       <textarea 
                         rows={2}
                         value={qrWhatsappMessage}
                         onChange={(e) => setQrWhatsappMessage(e.target.value)}
-                        placeholder={`e.g. I want to buy ${assignedCourse?.title || 'this course'}`}
+                        placeholder={`उदा: I want to buy ${assignedCourse?.title || 'this course'}`}
                         className="w-full bg-purple-50/50 border border-purple-200 focus:border-purple-500 focus:bg-white rounded-xl px-3.5 py-2 text-xs transition outline-hidden font-bold text-slate-800"
                       />
                     </div>
@@ -2338,7 +1879,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                     ) : isSubAdmin ? (
                       <div className="w-full h-44 rounded-xl border border-dashed border-slate-300 bg-slate-50 flex flex-col items-center justify-center p-4 text-slate-500 text-xs font-semibold gap-2">
                         <QrIcon className="w-8 h-8 text-slate-400" />
-                        <span>No QR uploaded yet</span>
+                        <span>QR अपलोड गरिएको छैन</span>
                       </div>
                     ) : (
                       <canvas ref={previewCanvasRef} className="mx-auto rounded-lg shadow-xs" />
@@ -2360,7 +1901,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                   </div>
 
                   <p className="text-[10px] text-slate-400 mt-3 font-medium px-2">
-                    Students will see this exact QR code when they tap &quot;Enroll &amp; Activate Course&quot;.
+                    विद्यार्थीहरूले "Enroll & Activate Course" थिच्दा ठ्याक्कै यही QR कोड देख्नेछन्।
                   </p>
                 </div>
               </div>
@@ -2412,7 +1953,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                 <div>
                   <strong className="font-black text-white">Dynamic FAQ Management System</strong>
                   <p className="mt-0.5 text-zinc-400">
-                    Add, edit, reorder, or delete FAQs here. After making changes, click <strong>&quot;Save FAQs to Cloud&quot;</strong> below.
+                    यहाँबाट FAQ (बारम्बार सोधिने प्रश्नहरू) थप्न, सम्पादन गर्न, क्रम मिलाउन वा हटाउन सक्नुहुन्छ। परिमार्जन गरिसकेपछि तल रहेको <strong>"Save FAQs to Cloud"</strong> बटन थिच्नुहोस्।
                   </p>
                 </div>
               </div>
@@ -2425,7 +1966,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                 <div>
                   <input 
                     type="text"
-                    placeholder="Enter question (e.g. How long does it take to receive a certificate?)..."
+                    placeholder="प्रश्न लेख्नुहोस् (उदा: Course सुरु गरेपछि कति समयमा सर्टिफिकेट पाइन्छ?)..."
                     value={newQuestion}
                     onChange={(e) => setNewQuestion(e.target.value)}
                     className="w-full bg-white border border-slate-200 focus:border-purple-500 rounded-xl px-3.5 py-2.5 text-xs transition outline-hidden font-bold text-slate-800"
@@ -2434,7 +1975,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                 <div>
                   <textarea 
                     rows={2}
-                    placeholder="Write the detailed answer here..."
+                    placeholder="विस्तृत उत्तर यहाँ लेख्नुहोस्..."
                     value={newAnswer}
                     onChange={(e) => setNewAnswer(e.target.value)}
                     className="w-full bg-white border border-slate-200 focus:border-purple-500 rounded-xl px-3.5 py-2 text-xs transition outline-hidden font-medium text-slate-800"
@@ -2598,7 +2139,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                 <div>
                   <strong className="font-black text-purple-900">Institute Branding & Global Website Settings</strong>
                   <p className="mt-0.5 text-purple-800">
-                    Customize the Institute Name, Institute Logo URL, Headline, Subtitle, Notice Announcement Banner, and Support Contact details across the entire platform.
+                    यहाँबाट सम्पूर्ण वेबसाइट र प्लेटफर्मभरिको Institute को नाम (HamroLms Institute Name), Institute Logo URL, ब्यानर शीर्षक (Headline), सबटाइटल, Notice Announcement Banner, र सपोर्ट सम्पर्क विवरणहरू प्रत्यक्ष रूपमा फेर्न सक्नुहुन्छ।
                   </p>
                 </div>
               </div>
@@ -2620,11 +2161,11 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                       required
                       value={instituteName}
                       onChange={(e) => setInstituteName(e.target.value)}
-                      placeholder="e.g. HamroLms"
+                      placeholder="उदा: HamroLms"
                       className="w-full bg-white border border-slate-200 focus:border-purple-500 rounded-xl px-3.5 py-2.5 text-xs transition outline-hidden font-bold text-slate-800"
                     />
                     <p className="text-[10px] text-slate-400 mt-1">
-                      This name appears across the site header, footer, login screens, and certificates.
+                      यो नाम सम्पूर्ण साइट हेडर, फुटर, लगइन, र सर्टिफिकेटहरूमा देखा पर्नेछ।
                     </p>
                   </div>
 
@@ -2686,28 +2227,28 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
               <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
                 <div>
                   <label className="block text-[10px] font-black uppercase text-slate-500 mb-1.5">
-                    Website Top Headline *
+                    Website Top Headline (मुख्य ब्यानर शीर्षक) *
                   </label>
                   <input 
                     type="text"
                     required
                     value={siteTitle}
                     onChange={(e) => setSiteTitle(e.target.value)}
-                    placeholder="e.g. TOP AI COURSE NEPAL"
+                    placeholder="उदा: TOP AI COURSE NEPAL 🇳🇵"
                     className="w-full bg-slate-50 border border-slate-200 focus:border-purple-500 focus:bg-white rounded-xl px-3.5 py-2.5 text-xs transition outline-hidden font-bold text-slate-800"
                   />
                 </div>
 
                 <div>
                   <label className="block text-[10px] font-black uppercase text-slate-500 mb-1.5">
-                    Website Tagline / Subtitle *
+                    Website Tagline / Subtitle (उप-शीर्षक) *
                   </label>
                   <input 
                     type="text"
                     required
                     value={siteTagline}
                     onChange={(e) => setSiteTagline(e.target.value)}
-                    placeholder="e.g. Nepal's #1 AI Video Editing & Learning Platform"
+                    placeholder="उदा: Nepal's #1 AI Video Editing & Learning Platform"
                     className="w-full bg-slate-50 border border-slate-200 focus:border-purple-500 focus:bg-white rounded-xl px-3.5 py-2.5 text-xs transition outline-hidden font-bold text-slate-800"
                   />
                 </div>
@@ -2731,7 +2272,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                     type="text"
                     value={noticeBannerText}
                     onChange={(e) => setNoticeBannerText(e.target.value)}
-                    placeholder="e.g. New AI Tools & YouTube Blueprint Masterclasses Live! 50% Early Bird Discount."
+                    placeholder="उदा: 🎉 New AI Tools & YouTube Blueprint Masterclasses Live! 50% Early Bird Discount."
                     className="w-full bg-slate-50 border border-slate-200 focus:border-purple-500 focus:bg-white rounded-xl px-3.5 py-2.5 text-xs transition outline-hidden font-bold text-slate-800"
                   />
                 </div>
@@ -2745,7 +2286,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                     required
                     value={supportEmail}
                     onChange={(e) => setSupportEmail(e.target.value)}
-                    placeholder="e.g. support.hamrolms@gmail.com"
+                    placeholder="उदा: support.hamrolms@gmail.com"
                     className="w-full bg-slate-50 border border-slate-200 focus:border-purple-500 focus:bg-white rounded-xl px-3.5 py-2.5 text-xs transition outline-hidden font-bold text-slate-800"
                   />
                 </div>
@@ -2759,24 +2300,24 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                     required
                     value={supportPhone}
                     onChange={(e) => setSupportPhone(e.target.value)}
-                    placeholder="e.g. 9763323268"
+                    placeholder="उदा: 9763323268"
                     className="w-full bg-slate-50 border border-slate-200 focus:border-purple-500 focus:bg-white rounded-xl px-3.5 py-2.5 text-xs transition outline-hidden font-bold text-slate-800"
                   />
                 </div>
 
                 <div>
                   <label className="block text-[10px] font-black uppercase text-slate-500 mb-1.5">
-                    Android APK File Download Direct Link (Optional)
+                    Android APK File Download Direct Link (वैकल्पिक सिधै APK URL)
                   </label>
                   <input 
                     type="text"
                     value={apkDownloadUrl}
                     onChange={(e) => setApkDownloadUrl(e.target.value)}
-                    placeholder="e.g. https://your-server.com/hamrolms.apk (leave blank to use PWA Instant Installer)"
+                    placeholder="उदा: https://your-server.com/hamrolms.apk (खाली भएमा PWA Instant Installer स्वतः प्रयोग हुन्छ)"
                     className="w-full bg-slate-50 border border-slate-200 focus:border-purple-500 focus:bg-white rounded-xl px-3.5 py-2.5 text-xs transition outline-hidden font-bold text-slate-800"
                   />
                   <p className="text-[10px] text-slate-400 mt-1">
-                    If you have a direct `.apk` download link, enter it here.
+                    यदि तपाईंसँग सिधै `.apk` फाइलको Direct Download Link छ भने यहाँ राख्न सक्नुहुन्छ।
                   </p>
                 </div>
               </div>
@@ -2887,7 +2428,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                     )}
                   </div>
                   <p className="mt-1 text-zinc-400 text-xs">
-                    Customize the shared <b>Global Template</b> or individual <b>per-course Certificates</b> (Title, Institute Logo, Theme Color, Signatures, Course Name, Stamp).
+                    यहाँबाट सम्पूर्ण कोर्सको साझा <b>Global Template</b> अथवा <b>प्रत्येक कोर्षको आफ्नै व्यक्तिगत Certificate</b> (Title, Institute Logo, Theme Color, Signatures, Course Name, Stamp) पूर्ण रूपमा परिमार्जन गर्न सकिन्छ।
                   </p>
                 </div>
               </div>
@@ -2896,7 +2437,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
               <div className="bg-zinc-950 text-white p-4 rounded-2xl border border-zinc-800 space-y-2.5 shadow-md">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                   <label className="block text-[11px] font-black uppercase text-blue-400 tracking-wider">
-                    🎯 Select Certificate Target (Global or Specific Course):
+                    🎯 Select Certificate Target (कुन कोर्षको सर्टिफिकेट मिलाउने?):
                   </label>
                   {selectedCertScope !== 'global' && (
                     <button
@@ -3181,8 +2722,8 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                   />
                   <p className="text-[10px] text-slate-400 mt-1 font-medium">
                     {selectedCertScope === 'global'
-                      ? '* If left blank in the Global template, each student\'s enrolled course title will be used automatically.'
-                      : '* You can customize the course title printed on this course\'s certificate here.'}
+                      ? '* Global template मा यो खाली छोडेमा प्रत्येक विद्यार्थीको सम्बन्धित कोर्षको नाम स्वतः प्रयोग हुनेछ।'
+                      : `* यस कोर्षको सर्टिफिकेटमा देखिने नाम यहाँबाट परिवर्तन गर्न सक्नुहुन्छ।`}
                   </p>
                 </div>
 
@@ -3254,7 +2795,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                       type="text"
                       value={certificateDirectorName}
                       onChange={(e) => setCertificateDirectorName(e.target.value)}
-                      placeholder="e.g. Director"
+                      placeholder="उदा: Director"
                       className="w-full bg-white border border-slate-200 focus:border-purple-500 rounded-xl px-3 py-2 text-xs transition outline-hidden font-bold text-slate-800"
                     />
                   </div>
@@ -3313,7 +2854,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                       </div>
                     ) : (
                       <p className="text-[10px] text-slate-400 mt-1 italic">
-                        * If no signature image is set, a stylized digital script signature will be generated automatically.
+                        * यदि signature image खाली राखियो भने सुरुवाती stylised digital script प्रयोग हुनेछ।
                       </p>
                     )}
                   </div>
@@ -3335,7 +2876,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                       type="text"
                       value={certificateCeoName}
                       onChange={(e) => setCertificateCeoName(e.target.value)}
-                      placeholder="e.g. Founder/CEO (HamroLms)"
+                      placeholder="उदा: Founder/CEO (HamroLms)"
                       className="w-full bg-white border border-slate-200 focus:border-purple-500 rounded-xl px-3 py-2 text-xs transition outline-hidden font-bold text-slate-800"
                     />
                   </div>
@@ -3394,7 +2935,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                       </div>
                     ) : (
                       <p className="text-[10px] text-slate-400 mt-1 italic">
-                        * If no signature image is set, a stylized digital script signature will be generated automatically.
+                        * यदि signature image खाली राखियो भने सुरुवाती stylised digital script प्रयोग हुनेछ।
                       </p>
                     )}
                   </div>
@@ -3487,99 +3028,6 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                   Reset Form to Defaults
                 </button>
               </div>
-
-              {/* Paginated Issued Certificates Registry (15/page via startAfter + limit) */}
-              <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h4 className="text-xs font-black uppercase text-slate-800 tracking-wider">
-                      🎓 Issued Student Certificates (Cursor Paginated)
-                    </h4>
-                    <p className="text-[11px] text-slate-500 font-medium">
-                      Browse claimed enrollments eligible for certificates in pages of 15 records.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const next = !showIssuedCertsPanel;
-                      setShowIssuedCertsPanel(next);
-                      if (next && issuedCerts.length === 0) {
-                        void loadIssuedCerts(false, issuedCertsCourseFilter);
-                      }
-                    }}
-                    className="px-3 py-1.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-100 text-xs font-black text-slate-700 cursor-pointer"
-                  >
-                    {showIssuedCertsPanel ? 'Hide Registry' : 'View Issued Certificates'}
-                  </button>
-                </div>
-
-                {showIssuedCertsPanel && (
-                  <div className="space-y-3 pt-2 border-t border-slate-200">
-                    <div className="flex items-center justify-between gap-2 flex-wrap">
-                      <select
-                        value={issuedCertsCourseFilter}
-                        onChange={(e) => {
-                          const cid = e.target.value;
-                          setIssuedCertsCourseFilter(cid);
-                          void loadIssuedCerts(false, cid);
-                        }}
-                        className="bg-white border border-slate-200 rounded-xl px-3 py-1.5 text-xs font-bold text-slate-700 outline-hidden"
-                      >
-                        <option value="all">All Courses</option>
-                        {courses.map((c) => (
-                          <option key={c.id} value={c.id}>{c.title}</option>
-                        ))}
-                      </select>
-                      <button
-                        type="button"
-                        onClick={() => void loadIssuedCerts(false, issuedCertsCourseFilter)}
-                        disabled={isLoadingIssuedCerts}
-                        className="text-[11px] font-black text-purple-700 hover:underline flex items-center gap-1 cursor-pointer"
-                      >
-                        <RefreshCw className={`w-3.5 h-3.5 ${isLoadingIssuedCerts ? 'animate-spin' : ''}`} /> Refresh
-                      </button>
-                    </div>
-
-                    {issuedCerts.length === 0 ? (
-                      <p className="text-xs text-slate-500 text-center py-4 bg-white rounded-xl border border-dashed border-slate-200">
-                        {isLoadingIssuedCerts ? 'Loading issued certificates...' : 'No claimed student records found.'}
-                      </p>
-                    ) : (
-                      <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
-                        {issuedCerts.map((cert) => (
-                          <div key={cert.id} className="bg-white border border-slate-200 rounded-xl p-2.5 flex items-center justify-between gap-3 text-xs">
-                            <div className="min-w-0">
-                              <p className="font-black text-slate-900 truncate">
-                                {cert.claimedByName || cert.studentName || cert.claimedByEmail || 'Student'} • <span className="font-mono text-purple-700">{cert.code || cert.id}</span>
-                              </p>
-                              <p className="text-[10px] text-slate-500 font-semibold truncate">
-                                {cert.courseTitle || cert.courseId} {cert.claimedAt ? `• Issued ${new Date(cert.claimedAt).toLocaleDateString()}` : ''}
-                              </p>
-                            </div>
-                            <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 text-[9px] font-black uppercase shrink-0">
-                              Verified
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-
-                    {hasMoreIssuedCerts && (
-                      <div className="flex justify-center">
-                        <button
-                          type="button"
-                          onClick={() => void loadIssuedCerts(true, issuedCertsCourseFilter)}
-                          disabled={isLoadingIssuedCerts}
-                          className="px-4 py-1.5 rounded-xl bg-purple-50 hover:bg-purple-100 text-purple-700 border border-purple-200 text-xs font-black cursor-pointer disabled:opacity-50"
-                        >
-                          {isLoadingIssuedCerts ? 'Loading More...' : 'Load More Certificates'}
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
             </form>
           )}
 
@@ -3591,13 +3039,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-slate-50 p-4 rounded-2xl border border-slate-200">
                 <div>
                   <h4 className="text-sm font-black text-slate-900 flex items-center gap-2">
-                    <span>
-                      {isMainAdmin
-                        ? '📚 Dynamic Course Catalog'
-                        : visibleCourses.length > 1
-                        ? '🔒 My Assigned Courses'
-                        : '🔒 My Assigned Course Only'}
-                    </span>
+                    <span>{isMainAdmin ? '📚 Dynamic Course Catalog' : '🔒 My Assigned Course Only'}</span>
                     <span className="bg-purple-100 text-purple-700 text-xs px-2 py-0.5 rounded-full font-bold">
                       {visibleCourses?.length || 0}
                     </span>
@@ -3605,7 +3047,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                   <p className="text-xs text-slate-500 font-medium mt-0.5">
                     {isMainAdmin
                       ? 'Add new courses with custom chapters, Drive/YouTube videos, price tags, and thumbnail graphics.'
-                      : 'You can edit the details, videos, PDFs, and WhatsApp message for the courses assigned to you by the Main Admin.'}
+                      : 'तपाईंले केवल मेन एडमिनले तोकेको यही एउटा कोर्षको विवरण, भिडियो, PDF र WhatsApp म्यासेज मात्र परिवर्तन गर्न सक्नुहुन्छ।'}
                   </p>
                 </div>
                 {isMainAdmin && (
@@ -3772,11 +3214,6 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                               📜 Certificate
                             </span>
                           ) : null}
-                          {course.isHidden && (
-                            <span className="text-amber-800 bg-amber-100 text-[10px] font-black px-1.5 py-0.5 rounded border border-amber-300 flex items-center gap-1">
-                              <EyeOff className="w-3 h-3" /> Hidden from Home
-                            </span>
-                          )}
                         </div>
                         <h5 className="text-xs font-black text-slate-900 truncate">
                           {course.title}
@@ -3801,7 +3238,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                                   }
                                 }}
                                 className="bg-emerald-50 hover:bg-emerald-100 disabled:opacity-35 disabled:cursor-not-allowed text-emerald-700 border border-emerald-200 font-bold p-1.5 rounded-lg text-[10px] transition cursor-pointer flex items-center"
-                                title="Move Up"
+                                title="माथि सार्नुहोस् (Move Up)"
                                 aria-label="Move course up"
                               >
                                 <ArrowUp className={`w-3.5 h-3.5 ${isMoving ? 'animate-pulse' : ''}`} />
@@ -3819,25 +3256,12 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                                   }
                                 }}
                                 className="bg-emerald-50 hover:bg-emerald-100 disabled:opacity-35 disabled:cursor-not-allowed text-emerald-700 border border-emerald-200 font-bold p-1.5 rounded-lg text-[10px] transition cursor-pointer flex items-center"
-                                title="Move Down"
+                                title="तल सार्नुहोस् (Move Down)"
                                 aria-label="Move course down"
                               >
                                 <ArrowDown className={`w-3.5 h-3.5 ${isMoving ? 'animate-pulse' : ''}`} />
                               </button>
                             </div>
-                          )}
-                          {onOpenDirectCourseVideos && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                onClose();
-                                onOpenDirectCourseVideos(course);
-                              }}
-                              className="bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 font-bold px-2.5 py-1 rounded-lg text-[10px] transition cursor-pointer flex items-center gap-1"
-                              title="Open Course section to add video lectures directly without Course Edit modal"
-                            >
-                              <Plus className="w-3 h-3" /> Add Video
-                            </button>
                           )}
                           <button
                             type="button"
@@ -3849,28 +3273,6 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                           >
                             <Edit3 className="w-3 h-3" /> Edit Course Details
                           </button>
-                          {isMainAdmin && onToggleCourseVisibility && (
-                            <button
-                              type="button"
-                              onClick={() => onToggleCourseVisibility(course)}
-                              className={`font-bold px-2.5 py-1 rounded-lg text-[10px] transition cursor-pointer flex items-center gap-1 border ${
-                                course.isHidden
-                                  ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border-emerald-200'
-                                  : 'bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-200'
-                              }`}
-                              title={course.isHidden ? 'Show this course on Home screen' : 'Hide this course from Home screen (Sub-Admin can still create codes)'}
-                            >
-                              {course.isHidden ? (
-                                <>
-                                  <Eye className="w-3 h-3" /> Show on Home
-                                </>
-                              ) : (
-                                <>
-                                  <EyeOff className="w-3 h-3" /> Hide from Home
-                                </>
-                              )}
-                            </button>
-                          )}
                           {isMainAdmin && (
                             <button
                               type="button"
@@ -3911,9 +3313,6 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
               onDeleteSession={onDeleteLiveSession}
               onUpdateStatus={onUpdateLiveSessionStatus}
               showToast={showToast}
-              hasMore={hasMoreLiveSessions}
-              isLoadingMore={isLoadingMoreLiveSessions}
-              onLoadMore={onLoadMoreLiveSessions}
             />
           )}
 
@@ -3928,9 +3327,6 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
               showToast={showToast}
               instituteName={siteSettings.instituteName || 'HamroLms'}
               instituteLogoUrl={siteSettings.instituteLogoUrl || ''}
-              hasMore={hasMoreNotifications}
-              isLoadingMore={isLoadingMoreNotifications}
-              onLoadMore={onLoadMoreNotifications}
             />
           )}
 
@@ -3949,7 +3345,6 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                 (s): s is SubAdminAccount => 'code' in s && typeof s.code === 'string'
               )}
               courses={courses}
-              canUseDirectFirestore={canUseDirectFirestore}
             />
           )}
 
@@ -3988,7 +3383,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                       Permanently Remove User Course Code?
                     </h3>
                     <p className="text-xs text-rose-600 font-bold">
-                      This code and student access will be permanently removed (Cannot be undone)
+                      यो कोड र विद्यार्थीको पहुँच स्थायी रूपमा हटाइनेछ (Cannot be undone)
                     </p>
                   </div>
                 </div>
@@ -4027,7 +3422,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                     onClick={() => setKeyToDelete(null)}
                     className="px-4 py-2.5 rounded-xl border border-slate-200 text-slate-700 font-bold text-xs hover:bg-slate-100 transition cursor-pointer"
                   >
-                    Cancel
+                    Cancel (रद्द गर्नुहोस्)
                   </button>
                   <button
                     type="button"
@@ -4050,7 +3445,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                     ) : (
                       <Trash2 className="w-3.5 h-3.5" />
                     )}
-                    Confirm Permanent Delete
+                    Confirm Permanent Delete (स्थायी हटाउनुहोस्)
                   </button>
                 </div>
               </motion.div>
@@ -4076,20 +3471,20 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                       Confirm Course Deletion
                     </h3>
                     <p className="text-xs text-rose-600 font-bold">
-                      Please confirm before deleting this course
+                      कोर्ष मेटाउनु अघि कृपया पुष्टि गर्नुहोस्
                     </p>
                   </div>
                 </div>
 
                 <div className="p-3.5 bg-rose-50 border border-rose-200 rounded-2xl space-y-1.5 text-xs text-rose-900">
                   <p className="font-extrabold text-slate-900">
-                    Target Course to Delete:
+                    मेटाउन लागेको कोर्ष (Target Course):
                   </p>
                   <p className="font-black text-sm text-rose-700 bg-white px-3 py-2 rounded-xl border border-rose-200">
                     {courseToDeleteAdmin.title}
                   </p>
                   <p className="text-[11px] text-rose-700 pt-1 leading-relaxed font-medium">
-                    This course and all associated videos and PDF materials will be removed. Type <span className="font-black text-rose-900 underline">DELETE</span> below to prevent accidental deletion.
+                    यो कोर्ष र यससँग सम्बन्धित सबै भिडियो तथा पिडिएफ सामग्रीहरू हटाइनेछ। दुर्घटनावश मेटाउनबाट बच्न तल <span className="font-black text-rose-900 underline">DELETE</span> टाइप गर्नुहोस्।
                   </p>
                 </div>
 
@@ -4118,7 +3513,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                     }}
                     className="px-4 py-2.5 rounded-xl border border-slate-200 text-slate-700 font-bold text-xs hover:bg-slate-100 transition cursor-pointer"
                   >
-                    Cancel
+                    Cancel (रद्द गर्नुहोस्)
                   </button>
                   <button
                     type="button"
@@ -4143,7 +3538,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                     ) : (
                       <Trash2 className="w-3.5 h-3.5" />
                     )}
-                    {isAdminDeletingCourse ? 'Deleting...' : 'Confirm Delete'}
+                    {isAdminDeletingCourse ? 'Deleting...' : 'Confirm Delete (मेटाउनुहोस्)'}
                   </button>
                 </div>
               </motion.div>
@@ -4170,14 +3565,14 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                       Confirm Bulk Course Deletion
                     </h3>
                     <p className="text-xs text-rose-600 font-bold">
-                      Confirm deleting {selectedCourseIds.length} selected courses at once
+                      एकैपटक {selectedCourseIds.length} वटा कोर्षहरू मेटाउन पुष्टि गर्नुहोस्
                     </p>
                   </div>
                 </div>
 
                 <div className="p-3.5 bg-rose-50 border border-rose-200 rounded-2xl space-y-2 text-xs text-rose-900">
                   <p className="font-extrabold text-slate-900 flex items-center justify-between">
-                    <span>Courses to Delete ({selectedCourseIds.length} Selected):</span>
+                    <span>मेटाउन लागिएका कोर्षहरू ({selectedCourseIds.length} Selected):</span>
                   </p>
                   <div className="max-h-36 overflow-y-auto space-y-1.5 pr-1">
                     {courses
@@ -4193,7 +3588,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                       ))}
                   </div>
                   <p className="text-[11px] text-rose-700 pt-1 leading-relaxed font-medium">
-                    ⚠️ All of these courses, their videos/PDF materials, and related activation keys will be permanently deleted. Type <span className="font-black text-rose-900 underline">DELETE</span> below to confirm.
+                    ⚠️ यी सबै कोर्षहरू, तिनका भिडियो/पिडिएफ सामग्रीहरू तथा सम्बन्धित एक्टिभेसन किहरू स्थायी रूपमा हटाइनेछ। दुर्घटनावश मेटाउनबाट बच्न तल <span className="font-black text-rose-900 underline">DELETE</span> टाइप गर्नुहोस्।
                   </p>
                 </div>
 
@@ -4222,7 +3617,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                     }}
                     className="px-4 py-2.5 rounded-xl border border-slate-200 text-slate-700 font-bold text-xs hover:bg-slate-100 transition cursor-pointer"
                   >
-                    Cancel
+                    Cancel (रद्द गर्नुहोस्)
                   </button>
                   <button
                     type="button"
@@ -4260,16 +3655,16 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                   </div>
                   <div>
                     <h3 className="text-base font-black text-white">Delete All Student Course Codes?</h3>
-                    <p className="text-xs text-rose-400 font-bold uppercase tracking-wider">Permanent Bulk Deletion</p>
+                    <p className="text-xs text-rose-400 font-bold uppercase tracking-wider">स्थायी रूपमा सबै कोड मेटाउने</p>
                   </div>
                 </div>
 
                 <div className="bg-rose-950/40 border border-rose-500/30 rounded-2xl p-4 text-xs text-rose-200/90 space-y-2">
                   <p className="font-medium leading-relaxed">
-                    This action is permanent. All existing <strong className="text-white font-black">student course codes ({allActivationKeys?.length || 0})</strong> in the database will be deleted permanently.
+                    यो कार्य स्थायी छ। डाटाबेसमा रहेका सबै पुराना <strong className="text-white font-black">विद्यार्थी कोर्ष कोडहरू ({allActivationKeys?.length || 0})</strong> पूर्ण रूपमा मेटिनेछन्।
                   </p>
                   <p className="text-[11px] text-zinc-400">
-                    Type <strong className="text-rose-400 font-black">DELETE</strong> below to confirm:
+                    पुष्टि गर्न तल <strong className="text-rose-400 font-black">DELETE</strong> टाइप गर्नुहोस्:
                   </p>
                   <input
                     type="text"
@@ -4290,7 +3685,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                     }}
                     className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-xs transition cursor-pointer"
                   >
-                    Cancel
+                    रद्द गर्नुहोस् (Cancel)
                   </button>
                   <button
                     type="button"
@@ -4315,7 +3710,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                     ) : (
                       <Trash2 className="w-3.5 h-3.5" />
                     )}
-                    {isDeletingAllKeys ? 'Deleting All...' : 'Delete All'}
+                    {isDeletingAllKeys ? 'Deleting All...' : 'सबै मेटाउनुहोस् (Delete All)'}
                   </button>
                 </div>
               </motion.div>
@@ -4359,10 +3754,10 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                     </h3>
                     <p className="text-xs font-bold text-rose-300 mt-0.5">
                       {securityConfirmAction.type === 'admin_logout'
-                        ? 'For security, type CONFIRM to log out of Admin/Sub-Admin.'
+                        ? 'सुरक्षाको लागि Admin/Sub-Admin लगआउट गर्न CONFIRM टाइप गर्नुहोस्।'
                         : securityConfirmAction.type === 'expire_key'
-                        ? 'The student\'s course access will expire immediately.'
-                        : 'The student\'s device session will be logged out immediately.'}
+                        ? 'विद्यार्थीको कोर्ष पहुँच तुरुन्तै बन्द (Expire) हुनेछ।'
+                        : 'विद्यार्थीको डिभाइस सेसन तुरुन्तै लगआउट (Logout) हुनेछ।'}
                     </p>
                   </div>
                 </div>
@@ -4391,14 +3786,14 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                 ) : (
                   <div className="bg-black/40 border border-slate-700/80 rounded-xl p-3.5 text-xs text-slate-300 font-medium leading-relaxed">
                     {isMainAdmin
-                      ? 'You will be logged out of the Main Admin Panel. Your Admin Secret Code will be required to sign in again.'
-                      : `You will be logged out of Sub-Admin (${subAdminSession?.name || 'Staff'}). Your Sub-Admin Code will be required to sign in again.`}
+                      ? 'Main Admin Panel बाट लगआउट हुनेछ। पुनः प्रवेश गर्न Admin Secret Code आवश्यक पर्नेछ।'
+                      : `Sub-Admin (${subAdminSession?.name || 'Staff'}) खाता लगआउट हुनेछ। पुनः प्रवेश गर्न Sub-Admin Code आवश्यक पर्नेछ।`}
                   </div>
                 )}
 
                 <div className="bg-slate-800/70 border border-slate-700 rounded-xl p-3 space-y-2">
                   <label className="block text-[11px] font-extrabold text-slate-200">
-                    Type <span className="text-rose-400 font-mono font-black">CONFIRM</span> below to proceed:
+                    पक्का गर्न तल <span className="text-rose-400 font-mono font-black">CONFIRM</span> टाइप गर्नुहोस्:
                   </label>
                   <input
                     type="text"
@@ -4420,7 +3815,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                     }}
                     className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-xs transition cursor-pointer"
                   >
-                    Cancel
+                    रद्द गर्नुहोस् (Cancel)
                   </button>
                   <button
                     type="button"

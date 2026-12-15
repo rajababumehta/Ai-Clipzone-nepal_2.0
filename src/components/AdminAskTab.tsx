@@ -32,23 +32,16 @@ import {
   updateDoc,
   deleteDoc,
   query,
-  where,
   orderBy,
   increment,
   getDocs,
   limit,
   writeBatch
 } from 'firebase/firestore';
-import {
-  db,
-  isFirestoreQuotaCooldownActive,
-  isFirestoreQuotaError,
-  markFirestoreQuotaExceeded,
-} from '../firebase';
+import { db } from '../firebase';
 import { VerifiedBadge } from './VerifiedBadge';
 import { cleanLegacyLogoUrl } from '../data';
 import { Course, SubAdminAccount, SupportConversation, SupportMessage } from '../types';
-import { getSubAdminCourseIds, getSubAdminCourseTitles } from '../utils/subAdminCourses';
 
 interface AdminAskTabProps {
   showToast: (msg: string, type?: 'success' | 'info' | 'error') => void;
@@ -59,21 +52,20 @@ interface AdminAskTabProps {
   subAdminSession?: SubAdminAccount | null;
   subAdmins?: SubAdminAccount[];
   courses?: Course[];
-  canUseDirectFirestore?: boolean;
 }
 
 const ADMIN_QUICK_PRESETS = [
-  'Hello! How can I help you today?',
-  'Your payment has been verified. Thank you!',
-  'Your Activation Key is ready.',
-  'Please send your payment screenshot or transaction ID.',
-  'The issue has been resolved. Please try opening the video again.'
+  'नमस्ते! तपाईंलाई के सहयोग चाहिन्छ?',
+  'तपाईंको भुक्तानी भेरिफाई भयो, धन्यवाद!',
+  'तपाईंको Activation Key तयार छ।',
+  'कृपया आफ्नो पेमेन्ट स्क्रिनसट वा ट्रान्ज्याक्सन आईडी पठाउनुहोस्।',
+  'समस्या समाधान भएको छ, कृपया पुनः भिडियो खोलेर हेर्नुहोस्।'
 ];
 
 const SUB_ADMIN_TO_MAIN_PRESETS = [
-  'Hello! I need assistance regarding the course.',
-  'Please share details about the course update or settings.',
-  'Thank you!'
+  'नमस्ते! मलाई कोर्ष सम्बन्धी सहयोग चाहिन्छ।',
+  'कोर्ष अपडेट / सेटिङ बारे जानकारी दिनुहोस्।',
+  'धन्यवाद!'
 ];
 
 const cleanRealName = (name?: string | null): string => {
@@ -116,8 +108,7 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
   adminRole = 'main_admin',
   subAdminSession = null,
   subAdmins = [],
-  courses = [],
-  canUseDirectFirestore = true
+  courses = []
 }) => {
   const isMainAdmin = adminRole === 'main_admin';
   const isSubAdmin = adminRole === 'sub_admin' && Boolean(subAdminSession?.code);
@@ -145,32 +136,27 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
   const [isAttaching, setIsAttaching] = useState(false);
   const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
   const [lightboxImage, setLightboxImage] = useState<{ url: string; name: string } | null>(null);
-  const [convLimit, setConvLimit] = useState(25);
-  const [hasMoreConvs, setHasMoreConvs] = useState(false);
-  const [msgLimit, setMsgLimit] = useState(30);
-  const [hasMoreMsgs, setHasMoreMsgs] = useState(false);
 
-  // 1. Real-time role-isolated listener (zero cross-role or unbounded scans)
+  // 1. Real-time role-isolated listener
   useEffect(() => {
-    if (!canUseDirectFirestore || isFirestoreQuotaCooldownActive()) {
-      setConversations([]);
-      setHasMoreConvs(false);
-      setIsLoadingConvs(false);
-      return;
-    }
     setIsLoadingConvs(true);
     const convsRef = collection(db, 'support_conversations');
+    const q = query(convsRef, limit(500));
 
-    if (isMainAdmin) {
-      const q = query(convsRef, where('channelType', '==', 'subadmin_mainadmin'), limit(50));
-      const unsubscribe = onSnapshot(
-        q,
-        (snapshot) => {
+    const unsubscribe = onSnapshot(
+      q,
+      (snapshot) => {
+        if (isMainAdmin) {
+          // =================================================================
+          // MAIN ADMIN: Show ALL Sub-Admins by Name + Course above Name + Logo
+          // =================================================================
           const subAdminDocMap = new Map<string, any>();
           snapshot.forEach((docSnap) => {
             const d = docSnap.data();
-            const code = d.subAdminCode || docSnap.id.replace('subadmin_main__', '');
-            subAdminDocMap.set(code, { id: docSnap.id, ...d });
+            if (d.channelType === 'subadmin_mainadmin' || docSnap.id.startsWith('subadmin_main__')) {
+              const code = d.subAdminCode || docSnap.id.replace('subadmin_main__', '');
+              subAdminDocMap.set(code, { id: docSnap.id, ...d });
+            }
           });
 
           const mainContacts: SupportConversation[] = [];
@@ -181,9 +167,8 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
             seenCodes.add(sub.code);
             const convId = `subadmin_main__${sub.code}`;
             const remote = subAdminDocMap.get(sub.code);
-            const subCourseIds = getSubAdminCourseIds(sub);
-            const courseNames = getSubAdminCourseTitles(sub, courses);
-            const courseNameDisplay = courseNames.join(', ');
+            const courseObj = courses.find((c) => c.id === sub.courseId);
+            const courseName = courseObj?.title || sub.courseTitle || '';
             const avatar = sub.avatarUrl || remote?.userAvatar || '';
             mainContacts.push({
               id: convId,
@@ -194,10 +179,10 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
               channelType: 'subadmin_mainadmin',
               subAdminCode: sub.code,
               subAdminName: sub.name,
-              courseId: subCourseIds[0] || sub.courseId,
-              activeCourse: courseNameDisplay,
-              purchasedCourses: courseNames,
-              lastMessage: remote?.lastMessage || 'No messages yet',
+              courseId: sub.courseId,
+              activeCourse: courseName,
+              purchasedCourses: courseName ? [courseName] : [],
+              lastMessage: remote?.lastMessage || 'कुनै म्यासेज छैन',
               lastMessageAt: remote?.lastMessageAt || sub.lastLoginAt || sub.createdAt || Date.now(),
               lastSender: remote?.lastSender || 'system',
               unreadAdminCount: remote?.unreadAdminCount || 0,
@@ -221,7 +206,7 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
               courseId: remote.courseId || '',
               activeCourse: remote.activeCourse || '',
               purchasedCourses: remote.activeCourse ? [remote.activeCourse] : [],
-              lastMessage: remote.lastMessage || 'No messages yet',
+              lastMessage: remote.lastMessage || 'कुनै म्यासेज छैन',
               lastMessageAt: remote.lastMessageAt || remote.updatedAt || Date.now(),
               lastSender: remote.lastSender || 'user',
               unreadAdminCount: remote.unreadAdminCount || 0,
@@ -237,335 +222,229 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
             return (b.lastMessageAt || 0) - (a.lastMessageAt || 0);
           });
 
-          setHasMoreConvs(false);
           setConversations(mainContacts);
           setIsLoadingConvs(false);
           if (!selectedConvId && mainContacts.length > 0) {
             setSelectedConvId(mainContacts[0].id);
           }
-        },
-        (err) => {
-          if (isFirestoreQuotaError(err)) markFirestoreQuotaExceeded();
-          console.warn('Could not load Main Admin conversations:', err);
-          setIsLoadingConvs(false);
+          return;
         }
-      );
-      return () => unsubscribe();
-    }
 
-    if (isSubAdmin && subAdminSession) {
-      const officialThreadId = `subadmin_main__${subAdminSession.code}`;
-      const subCourseIds = getSubAdminCourseIds(subAdminSession);
-      const subCourseTitles = getSubAdminCourseTitles(subAdminSession, courses);
-      const subTitleNorms = subCourseTitles.map(normTitle).filter(Boolean);
+        if (isSubAdmin && subAdminSession) {
+          // =================================================================
+          // SUB-ADMIN: HamroLms (Official Logo & Name Only) + Course Students
+          // =================================================================
+          const officialThreadId = `subadmin_main__${subAdminSession.code}`;
+          let officialRemote: any = null;
+          const studentContactMap = new Map<string, SupportConversation>();
 
-      let officialRemote: any = null;
-      let studentDocs: { id: string; data: Record<string, any> }[] = [];
+          const assignedCourseObj = courses.find((c) => c.id === subAdminSession.courseId);
+          const assignedTitleNorm = normTitle(subAdminSession.courseTitle || assignedCourseObj?.title);
 
-      const rebuildSubAdminContacts = () => {
-        const studentContactMap = new Map<string, SupportConversation>();
-
-        const isKeyForThisSubCourse = (k: any) => {
-          if (!k) return false;
-          if (k.courseId && subCourseIds.includes(k.courseId)) return true;
-          if (k.courseTitle && subTitleNorms.includes(normTitle(k.courseTitle))) return true;
-          return false;
-        };
-
-        const getStudentKey = (name: string, email: string, uid: string, code?: string) => {
-          const cName = cleanRealName(name).toLowerCase();
-          if (cName) return `name_${cName}`;
-          if (email && email.includes('@')) return `email_${email.toLowerCase()}`;
-          if (code) return `code_${code.toLowerCase()}`;
-          return `uid_${uid}`;
-        };
-
-        studentDocs.forEach(({ id: docId, data: d }) => {
-          if (
-            docId === officialThreadId ||
-            (d.channelType === 'subadmin_mainadmin' && d.subAdminCode === subAdminSession.code)
-          ) {
-            officialRemote = { id: docId, ...d };
-            return;
-          }
-
-          const convSubCode = String(d.subAdminCode || '').trim();
-          const belongsToDifferentSub = Boolean(convSubCode && convSubCode !== subAdminSession.code);
-          const belongsToSub =
-            !belongsToDifferentSub &&
-            ((d.channelType === 'student_subadmin' &&
-              (convSubCode === subAdminSession.code ||
-                (d.courseId && subCourseIds.includes(d.courseId)) ||
-                (d.activeCourse && subTitleNorms.includes(normTitle(d.activeCourse))))) ||
-              docId.startsWith(`substudent__${subAdminSession.code}__`) ||
-              docId.startsWith('substudent_p__'));
-
-          if (!belongsToSub) return;
-
-          const idTail = docId.includes('__') ? docId.split('__').pop() || '' : '';
-          const rawStudentId = d.userId || idTail || docId;
-          const convRealName = cleanRealName(d.userName);
-
-          const keyMatch = Array.isArray(allActivationKeys)
-            ? allActivationKeys.find((k: any) => {
-                if (!isKeyForThisSubCourse(k)) return false;
-                if (k.claimedByUid && k.claimedByUid === rawStudentId) return true;
-                if (k.claimedByEmail && d.userEmail && k.claimedByEmail.toLowerCase() === d.userEmail.toLowerCase()) return true;
-                const kName = cleanRealName(k.studentName) || cleanRealName(k.claimedByName);
-                if (kName && convRealName && kName.toLowerCase() === convRealName.toLowerCase()) return true;
-                return false;
-              })
-            : undefined;
-
-          let resolvedName = convRealName;
-          if (!resolvedName && keyMatch) {
-            resolvedName = cleanRealName(keyMatch.studentName) || cleanRealName(keyMatch.claimedByName);
-          }
-          if (!resolvedName && d.userEmail) {
-            const ep = d.userEmail.split('@')[0];
-            resolvedName = ep.charAt(0).toUpperCase() + ep.slice(1);
-          }
-          if (!resolvedName) resolvedName = 'Student';
-
-          const matchedCourse = courses.find((c) => c.id === (d.courseId || keyMatch?.courseId));
-          const courseTitle =
-            matchedCourse?.title ||
-            d.activeCourse ||
-            keyMatch?.courseTitle ||
-            subCourseTitles[0] ||
-            'Course';
-          const mergedCourses = Array.from(
-            new Set([
-              ...(Array.isArray(d.purchasedCourses) ? d.purchasedCourses.filter(Boolean) : []),
-              ...(courseTitle ? [courseTitle] : [])
-            ])
-          );
-
-          const keyAvatar = keyMatch?.studentAvatar || '';
-          const convAvatar = d.userAvatar || '';
-          const resolvedAvatar =
-            keyMatch?.studentAvatarUpdatedAt &&
-            (!d.updatedAt || keyMatch.studentAvatarUpdatedAt >= d.updatedAt)
-              ? keyAvatar || convAvatar
-              : convAvatar || keyAvatar;
-
-          const sKey = getStudentKey(
-            resolvedName,
-            d.userEmail || keyMatch?.claimedByEmail || '',
-            rawStudentId,
-            keyMatch?.code || keyMatch?.id
-          );
-
-          const existing = studentContactMap.get(sKey);
-          const candidate: SupportConversation = {
-            id: docId,
-            userId: rawStudentId,
-            userName: resolvedName,
-            userEmail: d.userEmail || keyMatch?.claimedByEmail || '',
-            userAvatar: resolvedAvatar,
-            channelType: 'student_subadmin',
-            subAdminCode: subAdminSession.code,
-            subAdminName: subAdminSession.name,
-            courseId: d.courseId || subCourseIds[0] || subAdminSession.courseId,
-            activeCourse: courseTitle,
-            purchasedCourses: mergedCourses,
-            lastMessage: d.lastMessage || 'No messages yet',
-            lastMessageAt: d.lastMessageAt || d.updatedAt || Date.now(),
-            lastSender: d.lastSender || 'user',
-            unreadAdminCount: d.unreadAdminCount || 0,
-            unreadUserCount: d.unreadUserCount || 0,
-            createdAt: d.createdAt || Date.now(),
-            updatedAt: d.updatedAt || Date.now()
+          const isKeyForThisSubCourse = (k: any) => {
+            if (!k) return false;
+            if (k.courseId && k.courseId === subAdminSession.courseId) return true;
+            if (assignedTitleNorm && normTitle(k.courseTitle) === assignedTitleNorm) return true;
+            return false;
           };
 
-          if (!existing) {
-            studentContactMap.set(sKey, candidate);
-          } else {
-            const keepNew = (candidate.lastMessageAt || 0) >= (existing.lastMessageAt || 0);
-            const combinedUnread = (existing.unreadAdminCount || 0) + (candidate.unreadAdminCount || 0);
-            const combinedCourses = Array.from(
-              new Set([...(existing.purchasedCourses || []), ...(candidate.purchasedCourses || [])])
-            );
-            studentContactMap.set(sKey, {
-              ...(keepNew ? candidate : existing),
-              userAvatar: candidate.userAvatar || existing.userAvatar,
-              unreadAdminCount: combinedUnread,
-              purchasedCourses: combinedCourses,
-              activeCourse: combinedCourses[0] || candidate.activeCourse || existing.activeCourse
-            });
-          }
-        });
+          const getStudentKey = (name: string, email: string, uid: string, code?: string) => {
+            const cName = cleanRealName(name).toLowerCase();
+            if (cName) return `name_${cName}`;
+            if (email && email.includes('@')) return `email_${email.toLowerCase()}`;
+            if (code) return `code_${code.toLowerCase()}`;
+            return `uid_${uid}`;
+          };
 
-        if (Array.isArray(allActivationKeys)) {
-          allActivationKeys.forEach((k: any) => {
-            if (!isKeyForThisSubCourse(k) || k.status !== 'used') return;
-            const rawUid = k.claimedByUid || `key_${k.code || k.id}`;
-            const realKeyName = cleanRealName(k.studentName) || cleanRealName(k.claimedByName);
-            const emailName = k.claimedByEmail ? k.claimedByEmail.split('@')[0] : '';
-            const studentNameDisplay =
-              realKeyName ||
-              (emailName ? emailName.charAt(0).toUpperCase() + emailName.slice(1) : 'Verified Student');
+          snapshot.forEach((docSnap) => {
+            const d = docSnap.data();
+            if (
+              docSnap.id === officialThreadId ||
+              (d.channelType === 'subadmin_mainadmin' && d.subAdminCode === subAdminSession.code)
+            ) {
+              officialRemote = { id: docSnap.id, ...d };
+              return;
+            }
 
-            const sKey = getStudentKey(
-              realKeyName || '',
-              k.claimedByEmail || '',
-              rawUid,
-              k.code || k.id
-            );
+            const belongsToSub =
+              (d.channelType === 'student_subadmin' &&
+                (d.subAdminCode === subAdminSession.code ||
+                  d.courseId === subAdminSession.courseId ||
+                  (assignedTitleNorm && normTitle(d.activeCourse) === assignedTitleNorm))) ||
+              docSnap.id.startsWith(`substudent__${subAdminSession.code}__`);
 
-            const matchedKeyCourse = courses.find((c) => c.id === k.courseId);
-            const kCourseTitle =
-              matchedKeyCourse?.title || k.courseTitle || subCourseTitles[0] || 'Course';
-            const existing = studentContactMap.get(sKey);
+            if (!belongsToSub) return;
+
+            const rawStudentId = d.userId || docSnap.id.replace(`substudent__${subAdminSession.code}__`, '');
+            const convRealName = cleanRealName(d.userName);
+
+            const keyMatch = Array.isArray(allActivationKeys)
+              ? allActivationKeys.find((k: any) => {
+                  if (!isKeyForThisSubCourse(k)) return false;
+                  if (k.claimedByUid && k.claimedByUid === rawStudentId) return true;
+                  if (k.claimedByEmail && d.userEmail && k.claimedByEmail.toLowerCase() === d.userEmail.toLowerCase()) return true;
+                  const kName = cleanRealName(k.studentName) || cleanRealName(k.claimedByName);
+                  if (kName && convRealName && kName.toLowerCase() === convRealName.toLowerCase()) return true;
+                  return false;
+                })
+              : undefined;
+
+            let resolvedName = convRealName;
+            if (!resolvedName && keyMatch) {
+              resolvedName = cleanRealName(keyMatch.studentName) || cleanRealName(keyMatch.claimedByName);
+            }
+            if (!resolvedName && d.userEmail) {
+              const ep = d.userEmail.split('@')[0];
+              resolvedName = ep.charAt(0).toUpperCase() + ep.slice(1);
+            }
+            if (!resolvedName) resolvedName = 'Student';
+
+            const courseTitle = subAdminSession.courseTitle || d.activeCourse || keyMatch?.courseTitle || 'Course';
+
+            // Pick newest non-empty student avatar between conversation doc and DB activation key
+            const keyAvatar = keyMatch?.studentAvatar || '';
+            const convAvatar = d.userAvatar || '';
+            const resolvedAvatar =
+              (keyMatch?.studentAvatarUpdatedAt || 0) >= (d.updatedAt || 0)
+                ? keyAvatar || convAvatar
+                : convAvatar || keyAvatar;
+
+            const convObj: SupportConversation = {
+              id: docSnap.id,
+              userId: rawStudentId,
+              userName: resolvedName,
+              userEmail: d.userEmail || keyMatch?.claimedByEmail || '',
+              userPhone: d.userPhone || '',
+              userAvatar: resolvedAvatar,
+              channelType: 'student_subadmin',
+              subAdminCode: subAdminSession.code,
+              subAdminName: subAdminSession.name,
+              courseId: subAdminSession.courseId,
+              activeCourse: courseTitle,
+              purchasedCourses: [courseTitle],
+              lastMessage: d.lastMessage || '',
+              lastMessageAt: d.lastMessageAt || d.updatedAt || Date.now(),
+              lastSender: d.lastSender || 'user',
+              unreadAdminCount: d.unreadAdminCount || 0,
+              unreadUserCount: d.unreadUserCount || 0,
+              createdAt: d.createdAt || Date.now(),
+              updatedAt: d.updatedAt || Date.now()
+            };
+
+            const dedupKey = getStudentKey(resolvedName, convObj.userEmail || '', rawStudentId, keyMatch?.code);
+            const existing = studentContactMap.get(dedupKey);
             if (!existing) {
-              const canonicalConvId = subAdminSession.publicProfileId
-                ? `substudent_p__${subAdminSession.publicProfileId}__${rawUid}`
-                : `substudent__${subAdminSession.code}__${rawUid}`;
-              studentContactMap.set(sKey, {
-                id: canonicalConvId,
-                userId: rawUid,
-                userName: studentNameDisplay,
-                userEmail: k.claimedByEmail || '',
-                userAvatar: k.studentAvatar || '',
-                channelType: 'student_subadmin',
-                subAdminCode: subAdminSession.code,
-                ...(subAdminSession.publicProfileId ? { subAdminProfileId: subAdminSession.publicProfileId } : {}),
-                subAdminName: subAdminSession.name,
-                courseId: k.courseId || subCourseIds[0] || subAdminSession.courseId,
-                activeCourse: kCourseTitle,
-                purchasedCourses: [kCourseTitle],
-                lastMessage: 'Enrolled student — Tap to chat',
-                lastMessageAt: k.claimedAt || k.createdAt || 0,
-                lastSender: 'system',
-                unreadAdminCount: 0,
-                unreadUserCount: 0,
-                createdAt: k.claimedAt || Date.now(),
-                updatedAt: k.claimedAt || Date.now()
-              });
+              studentContactMap.set(dedupKey, convObj);
             } else {
-              const merged = Array.from(new Set([...(existing.purchasedCourses || []), kCourseTitle]));
-              existing.purchasedCourses = merged;
-              if (!existing.userAvatar && k.studentAvatar) {
-                existing.userAvatar = k.studentAvatar;
-              }
+              const newerIsCurrent = (convObj.lastMessageAt || 0) >= (existing.lastMessageAt || 0);
+              const bestAvatar = newerIsCurrent
+                ? convObj.userAvatar || existing.userAvatar || ''
+                : existing.userAvatar || convObj.userAvatar || '';
+              studentContactMap.set(
+                dedupKey,
+                newerIsCurrent
+                  ? { ...existing, ...convObj, userAvatar: bestAvatar }
+                  : { ...convObj, ...existing, userAvatar: bestAvatar }
+              );
             }
           });
-        }
 
-        const officialConv: SupportConversation = {
-          id: officialThreadId,
-          userId: subAdminSession.code,
-          userName: brandName,
-          userEmail: '',
-          userAvatar: officialLogoUrl,
-          channelType: 'subadmin_mainadmin',
-          subAdminCode: subAdminSession.code,
-          subAdminName: subAdminSession.name,
-          courseId: subCourseIds[0] || subAdminSession.courseId,
-          activeCourse: subCourseTitles.join(', '),
-          purchasedCourses: subCourseTitles,
-          lastMessage: officialRemote?.lastMessage || `Direct support with ${brandName}`,
-          lastMessageAt: officialRemote?.lastMessageAt || Date.now(),
-          lastSender: officialRemote?.lastSender || 'system',
-          unreadAdminCount: officialRemote?.unreadAdminCount || 0,
-          unreadUserCount: officialRemote?.unreadUserCount || 0,
-          createdAt: officialRemote?.createdAt || Date.now(),
-          updatedAt: officialRemote?.updatedAt || Date.now()
-        };
+          if (Array.isArray(allActivationKeys)) {
+            allActivationKeys.forEach((key: any) => {
+              const isUsed = key.status === 'used' || Boolean(key.claimedAt) || Boolean(key.activeDeviceId);
+              if (!isUsed || !isKeyForThisSubCourse(key)) return;
+              const buyerId = key.claimedByUid || (key.claimedByEmail ? `email_${key.claimedByEmail}` : null);
+              if (!buyerId) return;
 
-        const students = Array.from(studentContactMap.values()).sort((a, b) => {
-          const uDiff = (b.unreadAdminCount > 0 ? 1 : 0) - (a.unreadAdminCount > 0 ? 1 : 0);
-          if (uDiff !== 0) return uDiff;
-          return (b.lastMessageAt || 0) - (a.lastMessageAt || 0);
-        });
+              const realName = cleanRealName(key.studentName) || cleanRealName(key.claimedByName) || 'Student';
+              const dedupKey = getStudentKey(realName, key.claimedByEmail || '', buyerId, key.code || key.id);
+              const courseTitle = subAdminSession.courseTitle || key.courseTitle || 'Course';
+              const canonicalConvId = `substudent__${subAdminSession.code}__${buyerId}`;
 
-        const finalConvs = [officialConv, ...students];
-        setConversations(finalConvs);
-        setIsLoadingConvs(false);
-        if (!selectedConvId) {
-          setSelectedConvId(officialThreadId);
-        }
-      };
-
-      const unsubOfficial = onSnapshot(
-        doc(convsRef, officialThreadId),
-        (docSnap) => {
-          officialRemote = docSnap.exists() ? { id: docSnap.id, ...docSnap.data() } : null;
-          rebuildSubAdminContacts();
-        },
-        (err) => {
-          if (isFirestoreQuotaError(err)) markFirestoreQuotaExceeded();
-          rebuildSubAdminContacts();
-        }
-      );
-
-      let unsubStudents: (() => void) | null = null;
-      if (subCourseIds.length > 0) {
-        const studentQ = query(
-          convsRef,
-          where('courseId', 'in', subCourseIds.slice(0, 30)),
-          limit(convLimit + 1)
-        );
-        unsubStudents = onSnapshot(
-          studentQ,
-          (snapshot) => {
-            setHasMoreConvs(snapshot.docs.length > convLimit);
-            studentDocs = snapshot.docs.slice(0, convLimit).map((d) => ({
-              id: d.id,
-              data: d.data() as Record<string, any>,
-            }));
-            rebuildSubAdminContacts();
-          },
-          (err) => {
-            if (isFirestoreQuotaError(err)) markFirestoreQuotaExceeded();
-            console.warn('Could not load student conversations:', err);
-            setIsLoadingConvs(false);
+              const existing = studentContactMap.get(dedupKey);
+              if (!existing) {
+                studentContactMap.set(dedupKey, {
+                  id: canonicalConvId,
+                  userId: buyerId,
+                  userName: realName,
+                  userEmail: key.claimedByEmail || '',
+                  userPhone: '',
+                  userAvatar: key.studentAvatar || '',
+                  channelType: 'student_subadmin',
+                  subAdminCode: subAdminSession.code,
+                  subAdminName: subAdminSession.name,
+                  courseId: subAdminSession.courseId,
+                  activeCourse: courseTitle,
+                  purchasedCourses: [courseTitle],
+                  lastMessage: `Activated: ${key.code || key.id}`,
+                  lastMessageAt: key.claimedAt || key.createdAt || Date.now(),
+                  lastSender: 'system',
+                  unreadAdminCount: 0,
+                  unreadUserCount: 0,
+                  createdAt: key.createdAt || Date.now(),
+                  updatedAt: key.claimedAt || Date.now()
+                });
+              } else {
+                if (!cleanRealName(existing.userName) || existing.userName === 'Student') {
+                  existing.userName = realName;
+                }
+                if (key.studentAvatar && (!existing.userAvatar || (key.studentAvatarUpdatedAt || 0) >= (existing.updatedAt || 0))) {
+                  existing.userAvatar = key.studentAvatar;
+                }
+              }
+            });
           }
-        );
-      } else {
-        setHasMoreConvs(false);
-        rebuildSubAdminContacts();
+
+          const officialConv: SupportConversation = {
+            id: officialThreadId,
+            userId: 'MAIN_OFFICIAL_ADMIN',
+            userName: brandName,
+            userEmail: '',
+            userAvatar: officialLogoUrl,
+            channelType: 'subadmin_mainadmin',
+            subAdminCode: subAdminSession.code,
+            subAdminName: subAdminSession.name,
+            courseId: subAdminSession.courseId,
+            activeCourse: '',
+            purchasedCourses: [],
+            lastMessage: officialRemote?.lastMessage || `${brandName} सँग कुराकानी गर्नुहोस्`,
+            lastMessageAt: officialRemote?.lastMessageAt || Date.now(),
+            lastSender: officialRemote?.lastSender || 'system',
+            unreadAdminCount: officialRemote?.unreadAdminCount || 0,
+            unreadUserCount: officialRemote?.unreadUserCount || 0,
+            createdAt: officialRemote?.createdAt || Date.now(),
+            updatedAt: officialRemote?.updatedAt || Date.now()
+          };
+
+          const studentsList = Array.from(studentContactMap.values());
+          studentsList.sort((a, b) => (b.lastMessageAt || 0) - (a.lastMessageAt || 0));
+
+          const combined = [officialConv, ...studentsList];
+          setConversations(combined);
+          setIsLoadingConvs(false);
+
+          if (!selectedConvId) {
+            setSelectedConvId(officialConv.id);
+          }
+          return;
+        }
+
+        setConversations([]);
+        setIsLoadingConvs(false);
+      },
+      (err) => {
+        console.warn('Could not load support conversations:', err);
+        setIsLoadingConvs(false);
       }
+    );
 
-      return () => {
-        unsubOfficial();
-        if (unsubStudents) unsubStudents();
-      };
-    }
+    return () => unsubscribe();
+  }, [isMainAdmin, isSubAdmin, subAdminSession?.code, subAdminSession?.courseId, subAdminSession?.courseTitle, subAdmins, allActivationKeys, courses, brandName, officialLogoUrl]);
 
-    setIsLoadingConvs(false);
-    return undefined;
-  }, [
-    isMainAdmin,
-    isSubAdmin,
-    subAdminSession?.code,
-    subAdminSession?.courseId,
-    subAdminSession?.courseTitle,
-    subAdminSession?.courseIds?.join(','),
-    subAdmins,
-    courses,
-    allActivationKeys,
-    brandName,
-    officialLogoUrl,
-    convLimit,
-    canUseDirectFirestore
-  ]);
-
-  // Reset message page size when switching conversations
+  // 2. Real-time listener for messages in selected conversation
   useEffect(() => {
-    setMsgLimit(30);
-    setHasMoreMsgs(false);
-  }, [selectedConvId]);
-
-  // 2. Real-time listener for latest messages in selected conversation (desc limit reversed cleanly)
-  useEffect(() => {
-    if (!selectedConvId || !canUseDirectFirestore) {
+    if (!selectedConvId) {
       setMessages([]);
-      setIsLoadingMsgs(false);
-      return;
-    }
-    if (isFirestoreQuotaCooldownActive()) {
-      setIsLoadingMsgs(false);
       return;
     }
 
@@ -573,17 +452,13 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
 
     setIsLoadingMsgs(true);
     const messagesRef = collection(db, 'support_conversations', selectedConvId, 'messages');
-    const q = query(messagesRef, orderBy('timestamp', 'desc'), limit(msgLimit + 1));
+    const q = query(messagesRef, orderBy('timestamp', 'asc'), limit(100));
 
     const unsubscribe = onSnapshot(
       q,
       (snapshot) => {
-        setHasMoreMsgs(snapshot.docs.length > msgLimit);
-        const targetDocs = snapshot.docs.slice(0, msgLimit).reverse();
         const loadedMsgs: SupportMessage[] = [];
-        const seenRefs: any[] = [];
-
-        targetDocs.forEach((docSnap) => {
+        snapshot.forEach((docSnap) => {
           const d = docSnap.data();
           loadedMsgs.push({
             id: docSnap.id,
@@ -607,39 +482,31 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
             : d.sender === 'user' && !d.isSeen;
 
           if (shouldMarkSeen) {
-            seenRefs.push(docSnap.ref);
+            try {
+              updateDoc(docSnap.ref, {
+                isSeen: true,
+                status: 'seen',
+                seenAt: Date.now()
+              }).catch(() => {});
+            } catch (e) {}
           }
         });
         setMessages(loadedMsgs);
         setIsLoadingMsgs(false);
 
-        const activeConvMeta = conversations.find((c) => c.id === selectedConvId);
-        const currentUnread = isSubViewingMainAdmin
-          ? (activeConvMeta?.unreadUserCount || 0)
-          : (activeConvMeta?.unreadAdminCount || 0);
-
-        if (seenRefs.length > 0 || currentUnread > 0) {
-          const batch = writeBatch(db);
-          const nowSeen = Date.now();
-          seenRefs.slice(0, 400).forEach((ref) => {
-            batch.update(ref, { isSeen: true, status: 'seen', seenAt: nowSeen });
-          });
-          batch.update(
-            doc(db, 'support_conversations', selectedConvId),
-            isSubViewingMainAdmin ? { unreadUserCount: 0 } : { unreadAdminCount: 0 }
-          );
-          batch.commit().catch(() => {});
-        }
+        try {
+          const convRef = doc(db, 'support_conversations', selectedConvId);
+          updateDoc(convRef, isSubViewingMainAdmin ? { unreadUserCount: 0 } : { unreadAdminCount: 0 }).catch(() => {});
+        } catch (e) {}
       },
       (err) => {
-        if (isFirestoreQuotaError(err)) markFirestoreQuotaExceeded();
         console.warn('Could not load conversation messages:', err);
         setIsLoadingMsgs(false);
       }
     );
 
     return () => unsubscribe();
-  }, [selectedConvId, isSubAdmin, msgLimit, canUseDirectFirestore]);
+  }, [selectedConvId, isSubAdmin]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -671,10 +538,10 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
       }
       setCopiedMessageId(msg.id);
       setTimeout(() => setCopiedMessageId(null), 2000);
-      showToast('Message copied to clipboard', 'success');
+      showToast('म्यासेज कपी भयो (Copied)', 'success');
     } catch (e) {
       console.warn('Copy failed:', e);
-      showToast('Failed to copy message', 'error');
+      showToast('कपी गर्न सकिएन', 'error');
     }
   };
 
@@ -688,7 +555,7 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
       setShowAttachMenu(false);
       replyInputRef.current?.focus();
     } catch (err: any) {
-      showToast(err.message || 'Could not process photo', 'error');
+      showToast(err.message || 'फोटो प्रोसेस गर्न सकिएन', 'error');
     } finally {
       setIsAttaching(false);
       e.target.value = '';
@@ -705,7 +572,7 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
       setShowAttachMenu(false);
       replyInputRef.current?.focus();
     } catch (err: any) {
-      showToast(err.message || 'Could not load document', 'error');
+      showToast(err.message || 'कागजात लोड गर्न सकिएन', 'error');
     } finally {
       setIsAttaching(false);
       e.target.value = '';
@@ -715,10 +582,6 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
   const handleSendReply = async (textToSend?: string) => {
     const text = (textToSend !== undefined ? textToSend : replyText).trim();
     if ((!text && !adminPendingAttachment) || isSending || !selectedConvId) return;
-    if (!canUseDirectFirestore) {
-      showToast('Please sign in with Google (Main Admin) or a verified Firebase session to send live chat replies.', 'error');
-      return;
-    }
 
     const now = Date.now();
     const targetConv = conversations.find((c) => c.id === selectedConvId);
@@ -752,7 +615,7 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
     try {
       assertFirestoreMessageSize(msgPayload);
     } catch (sizeErr: any) {
-      showToast(sizeErr?.message || 'File is too large. Please send a smaller file.', 'error');
+      showToast(sizeErr?.message || 'फाइल धेरै ठूलो छ। कृपया सानो फाइल पठाउनुहोस्।', 'error');
       return;
     }
 
@@ -778,13 +641,11 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
       };
 
       if (isSubViewingMainAdmin && subAdminSession) {
-        const subCourseIds = getSubAdminCourseIds(subAdminSession);
-        const subCourseTitles = getSubAdminCourseTitles(subAdminSession, courses);
         convPayload.channelType = 'subadmin_mainadmin';
         convPayload.subAdminCode = subAdminSession.code;
         convPayload.subAdminName = subAdminSession.name;
-        convPayload.courseId = subCourseIds[0] || subAdminSession.courseId || '';
-        convPayload.activeCourse = subCourseTitles.join(', ');
+        convPayload.courseId = subAdminSession.courseId || '';
+        convPayload.activeCourse = subAdminSession.courseTitle || '';
         convPayload.userId = subAdminSession.code;
         convPayload.userName = subAdminSession.name;
         if (subAdminSession.avatarUrl && subAdminSession.avatarUrl.length <= 200000) {
@@ -804,30 +665,13 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
         convPayload.unreadAdminCount = 0;
         convPayload.unreadUserCount = increment(1);
       } else if (isSubAdmin && subAdminSession) {
-        const subCourseIds = getSubAdminCourseIds(subAdminSession);
-        const subCourseTitles = getSubAdminCourseTitles(subAdminSession, courses);
-        const resolvedUserId =
-          targetConv?.userId || (selectedConvId.includes('__') ? selectedConvId.split('__').pop() || '' : selectedConvId);
         convPayload.channelType = 'student_subadmin';
         convPayload.subAdminCode = subAdminSession.code;
-        if (subAdminSession.publicProfileId) {
-          convPayload.subAdminProfileId = subAdminSession.publicProfileId;
-        }
         convPayload.subAdminName = subAdminSession.name;
-        convPayload.courseId = targetConv?.courseId || subCourseIds[0] || subAdminSession.courseId || '';
-        convPayload.activeCourse = targetConv?.activeCourse || subCourseTitles[0] || '';
-        convPayload.userId = resolvedUserId;
-        if (targetConv?.ownerUid) {
-          convPayload.ownerUid = targetConv.ownerUid;
-        } else if (
-          resolvedUserId &&
-          !resolvedUserId.startsWith('email_') &&
-          !resolvedUserId.startsWith('dev_') &&
-          !resolvedUserId.startsWith('local_') &&
-          !resolvedUserId.startsWith('key_')
-        ) {
-          convPayload.ownerUid = resolvedUserId;
-        }
+        convPayload.courseId = subAdminSession.courseId || '';
+        convPayload.activeCourse = subAdminSession.courseTitle || '';
+        convPayload.userId =
+          targetConv?.userId || selectedConvId.replace(`substudent__${subAdminSession.code}__`, '');
         convPayload.userName =
           targetConv?.userName && targetConv.userName !== 'Student Learner'
             ? targetConv.userName
@@ -850,20 +694,20 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
         batch.commit().catch((offlineErr) => {
           console.warn('Queued offline admin reply sync failed:', offlineErr);
         });
-        showToast('Offline mode: Message will be sent once internet is connected.', 'info');
+        showToast('अफलाइन मोड: इन्टरनेट जोडिएपछि म्यासेज पठाइनेछ।', 'info');
       } else {
         await batch.commit();
-        showToast(isSubViewingMainAdmin ? `Message sent to ${brandName}!` : 'Reply sent!', 'success');
+        showToast(isSubViewingMainAdmin ? `${brandName} लाई म्यासेज पठाइयो!` : 'जवाफ पठाइयो!', 'success');
       }
     } catch (err: any) {
       console.error('Failed to send reply:', err);
       const errMsg = String(err?.message || '');
       if (errMsg.includes('exceeds') || err?.code === 'invalid-argument' || err?.code === 'resource-exhausted') {
-        showToast('File or photo size is too large. Please send a smaller file.', 'error');
+        showToast('फाइल वा फोटोको साइज धेरै ठूलो छ। कृपया सानो साइज पठाउनुहोस्।', 'error');
       } else if (err?.code === 'permission-denied') {
-        showToast('Database permission error. Please try again.', 'error');
+        showToast('डाटाबेस अनुमति समस्या आयो। कृपया पुन: प्रयास गर्नुहोस्।', 'error');
       } else {
-        showToast('Failed to send message. Please try again.', 'error');
+        showToast('म्यासेज पठाउन सकिएन, कृपया पुन: प्रयास गर्नुहोस्।', 'error');
       }
       setReplyText(text);
       setAdminPendingAttachment(attachmentToSend);
@@ -874,26 +718,20 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
 
   const handleDeleteConversation = async () => {
     if (!convToDelete) return;
-    if (!canUseDirectFirestore) {
-      showToast('Please sign in with Google (Main Admin) to delete chats.', 'error');
-      return;
-    }
     try {
       const msgsRef = collection(db, 'support_conversations', convToDelete.id, 'messages');
-      const snap = await getDocs(query(msgsRef, limit(450)));
-      const batch = writeBatch(db);
-      snap.docs.forEach((d) => batch.delete(d.ref));
-      batch.delete(doc(db, 'support_conversations', convToDelete.id));
-      await batch.commit();
+      const snap = await getDocs(msgsRef);
+      await Promise.all(snap.docs.map((d) => deleteDoc(d.ref)));
+      await deleteDoc(doc(db, 'support_conversations', convToDelete.id));
 
       if (selectedConvId === convToDelete.id) {
         setSelectedConvId(null);
       }
       setConvToDelete(null);
-      showToast('Conversation deleted successfully.', 'info');
+      showToast('च्याट सफलतापूर्वक हटाइयो।', 'info');
     } catch (err) {
       console.error('Failed to delete conversation:', err);
-      showToast('Could not delete conversation.', 'error');
+      showToast('च्याट हटाउन सकिएन।', 'error');
     }
   };
 
@@ -934,7 +772,6 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
         <img
           src={src || officialLogoUrl}
           alt={conv.userName}
-          referrerPolicy="no-referrer"
           onClick={
             clickable && src
               ? () => setLightboxImage({ url: src || officialLogoUrl, name: conv.userName })
@@ -942,9 +779,8 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
           }
           onError={(e) => {
             const img = e.currentTarget as HTMLImageElement;
-            if (isSubMainRow && !img.dataset.fbApplied) {
-              img.dataset.fbApplied = '1';
-              img.src = '/logo.webp';
+            if (isSubMainRow && !img.src.includes('/logo.png')) {
+              img.src = '/logo.png';
             } else {
               img.style.display = 'none';
             }
@@ -1001,11 +837,11 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
             ) : filteredConversations.length === 0 ? (
               <div className="py-16 text-center text-zinc-500 text-xs px-4">
                 <MessageSquare className="w-8 h-8 mx-auto mb-2 opacity-30 text-zinc-400" />
-                <p className="font-semibold text-zinc-300">No chats found</p>
+                <p className="font-semibold text-zinc-300">कुनै च्याट भेटिएन</p>
                 <p className="mt-1 text-[11px] text-zinc-500">
                   {isMainAdmin
-                    ? 'Sub-Admins will appear here once created.'
-                    : 'Students who activate the course and send messages will appear here.'}
+                    ? 'Sub-Admin बनाएपछि यहाँ देखिनेछ।'
+                    : 'कोर्ष सक्रिय गरेका विद्यार्थीले म्यासेज पठाउँदा यहाँ देखिनेछ।'}
                 </p>
               </div>
             ) : (
@@ -1053,7 +889,7 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
                           </div>
                           <p className={`text-xs truncate ${hasUnread ? 'text-zinc-100 font-semibold' : 'text-zinc-400'}`}>
                             {isMeLast ? <span className="text-blue-400 font-semibold mr-1">You:</span> : null}
-                            {conv.lastMessage || 'No messages yet'}
+                            {conv.lastMessage || 'कुनै म्यासेज छैन'}
                           </p>
                         </>
                       ) : isMainViewingSub ? (
@@ -1075,7 +911,7 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
                           </div>
                           <p className={`text-xs truncate ${hasUnread ? 'text-zinc-100 font-semibold' : 'text-zinc-400'}`}>
                             {isMeLast ? <span className="text-blue-400 font-semibold mr-1">You:</span> : null}
-                            {conv.lastMessage || 'No messages yet'}
+                            {conv.lastMessage || 'कुनै म्यासेज छैन'}
                           </p>
                         </>
                       ) : (
@@ -1097,7 +933,7 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
                           )}
                           <p className={`text-xs truncate ${hasUnread ? 'text-zinc-100 font-semibold' : 'text-zinc-400'}`}>
                             {isMeLast ? <span className="text-blue-400 font-semibold mr-1">You:</span> : null}
-                            {conv.lastMessage || 'No messages yet'}
+                            {conv.lastMessage || 'कुनै म्यासेज छैन'}
                           </p>
                         </>
                       )}
@@ -1105,17 +941,6 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
                   </button>
                 );
               })
-            )}
-            {hasMoreConvs && (
-              <div className="p-2.5 flex justify-center">
-                <button
-                  type="button"
-                  onClick={() => setConvLimit((n) => n + 25)}
-                  className="w-full py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-blue-400 text-xs font-bold cursor-pointer transition"
-                >
-                  Load More Chats
-                </button>
-              </div>
             )}
           </div>
         </div>
@@ -1187,22 +1012,10 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
                 ) : messages.length === 0 ? (
                   <div className="py-12 text-center text-zinc-500 text-xs">
                     <MessageSquare className="w-8 h-8 mx-auto mb-2 opacity-30" />
-                    No messages in this chat yet. Send a message below to get started.
+                    यो च्याटमा हालसम्म कुनै म्यासेज छैन। तलबाट सिधै सन्देश पठाउनुहोस्।
                   </div>
                 ) : (
-                  <>
-                    {hasMoreMsgs && (
-                      <div className="flex justify-center pb-2">
-                        <button
-                          type="button"
-                          onClick={() => setMsgLimit((n) => n + 30)}
-                          className="px-3.5 py-1.5 rounded-full bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-blue-400 text-xs font-bold cursor-pointer transition"
-                        >
-                          Load Older Messages
-                        </button>
-                      </div>
-                    )}
-                    {messages.map((msg) => {
+                  messages.map((msg) => {
                     const isMyMsg = isSelectedMainAdminChat ? msg.sender === 'user' : msg.sender === 'admin';
                     const timeStr = new Date(msg.timestamp).toLocaleTimeString([], {
                       hour: '2-digit',
@@ -1356,8 +1169,7 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
                         </div>
                       </div>
                     );
-                  })}
-                  </>
+                  })
                 )}
                 <div ref={messagesEndRef} />
               </div>
@@ -1463,7 +1275,7 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
                           </div>
                           <div>
                             <p className="font-semibold text-white">Photos & Images</p>
-                            <p className="text-[10px] text-zinc-400">Photo / Screenshot</p>
+                            <p className="text-[10px] text-zinc-400">फोटो / स्क्रिनसट</p>
                           </div>
                         </button>
                         <button
@@ -1479,7 +1291,7 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
                           </div>
                           <div>
                             <p className="font-semibold text-white">Document / PDF</p>
-                            <p className="text-[10px] text-zinc-400">Document / File (&lt;620KB)</p>
+                            <p className="text-[10px] text-zinc-400">कागजात / फाइल (&lt;620KB)</p>
                           </div>
                         </button>
                       </div>
@@ -1516,9 +1328,9 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
               <div className="w-14 h-14 rounded-2xl bg-zinc-900 border border-zinc-800 flex items-center justify-center mb-3 text-blue-400/60">
                 <MessageSquare className="w-7 h-7" />
               </div>
-              <h4 className="text-sm font-bold text-zinc-200 mb-1">Select a chat</h4>
+              <h4 className="text-sm font-bold text-zinc-200 mb-1">च्याट छनोट गर्नुहोस्</h4>
               <p className="text-xs text-zinc-500 max-w-sm">
-                Choose a contact from the left panel to send a message right away.
+                बायाँतर्फको सूचीबाट सम्पर्क छानेर तुरुन्त सन्देश पठाउनुहोस्।
               </p>
             </div>
           )}
@@ -1534,13 +1346,13 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
                 <AlertCircle className="w-5 h-5" />
               </div>
               <div>
-                <h4 className="font-bold text-white text-sm">Delete this conversation?</h4>
+                <h4 className="font-bold text-white text-sm">च्याट हटाउन निश्चित हुनुहुन्छ?</h4>
                 <p className="text-[11px] text-zinc-400">{convToDelete.userName}</p>
               </div>
             </div>
 
             <p className="text-xs text-zinc-400 leading-relaxed">
-              This conversation and all of its messages will be permanently deleted from the cloud.
+              यो च्याट वार्तालाप र यसका सम्पूर्ण म्यासेजहरू क्लाउडबाट स्थायी रूपमा हटाइनेछ।
             </p>
 
             <div className="flex items-center justify-end gap-2 pt-2">
