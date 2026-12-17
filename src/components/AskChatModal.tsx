@@ -265,7 +265,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
       return;
     }
     setIsLoadingSubAdmins(true);
-    const activeSubsQuery = query(collection(db, 'sub_admin_profiles'), where('status', '==', 'active'));
+    const activeSubsQuery = query(collection(db, 'sub_admin_profiles'), where('status', '==', 'active'), limit(100));
     const unsub = onSnapshot(
       activeSubsQuery,
       (snapshot) => {

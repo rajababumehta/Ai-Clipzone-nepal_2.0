@@ -591,7 +591,7 @@ export default function App() {
     if (poolSubs.length === 0) {
       try {
         const subSnap = await getDocs(
-          query(collection(db, 'sub_admin_profiles'), where('status', '==', 'active'))
+          query(collection(db, 'sub_admin_profiles'), where('status', '==', 'active'), limit(100))
         );
         const fetched: SubAdminPublicProfile[] = [];
         subSnap.forEach((d) => {
@@ -868,10 +868,10 @@ export default function App() {
     try {
       let querySnapshot;
       try {
-        querySnapshot = await getDocsFromServer(collection(db, 'courses'));
+        querySnapshot = await getDocsFromServer(query(collection(db, 'courses'), limit(200)));
       } catch (serverErr) {
         // Fallback to getDocs (which may resolve from IndexedDB cache when offline)
-        querySnapshot = await getDocs(collection(db, 'courses'));
+        querySnapshot = await getDocs(query(collection(db, 'courses'), limit(200)));
       }
 
       if (!querySnapshot.empty) {
@@ -950,7 +950,7 @@ export default function App() {
     // Immediately fetch fresh courses from server on mount
     refreshCoursesFromServer(false);
 
-    const unsubscribe = onSnapshot(collection(db, 'courses'), (querySnapshot) => {
+    const unsubscribe = onSnapshot(query(collection(db, 'courses'), limit(200)), (querySnapshot) => {
       if (!isActive) return;
       try {
         if (!querySnapshot.empty) {
@@ -1037,7 +1037,7 @@ export default function App() {
 
   // Realtime listener for live_sessions collection
   useEffect(() => {
-    const liveQuery = query(collection(db, 'live_sessions'), orderBy('createdAt', 'desc'));
+    const liveQuery = query(collection(db, 'live_sessions'), orderBy('createdAt', 'desc'), limit(200));
     const unsubscribe = onSnapshot(liveQuery, (snapshot) => {
       try {
         const list: LiveSession[] = [];
@@ -2094,7 +2094,8 @@ export default function App() {
         try {
           const q = query(
             collection(db, 'activation_keys'),
-            where('claimedByUid', '==', currentUid)
+            where('claimedByUid', '==', currentUid),
+            limit(200)
           );
           const qSnap = await getDocs(q);
           qSnap.forEach((docSnap) => {
@@ -2208,8 +2209,8 @@ export default function App() {
 
     try {
       const keysRef = mainAdminActive
-        ? collection(db, 'activation_keys')
-        : query(collection(db, 'activation_keys'), where('courseId', '==', subCourseId));
+        ? query(collection(db, 'activation_keys'), limit(1000))
+        : query(collection(db, 'activation_keys'), where('courseId', '==', subCourseId), limit(500));
 
       const querySnapshot = await getDocs(keysRef);
 
@@ -2248,8 +2249,8 @@ export default function App() {
     fetchAdminKeys();
 
     const keysQuery = mainAdminActive
-      ? collection(db, 'activation_keys')
-      : query(collection(db, 'activation_keys'), where('courseId', '==', subCourseId));
+      ? query(collection(db, 'activation_keys'), limit(1000))
+      : query(collection(db, 'activation_keys'), where('courseId', '==', subCourseId), limit(500));
 
     const unsubKeys = onSnapshot(keysQuery, (snapshot) => {
       const keys: any[] = [];
@@ -2267,7 +2268,7 @@ export default function App() {
 
     let unsubSubAdmins: (() => void) | null = null;
     if (mainAdminActive) {
-      unsubSubAdmins = onSnapshot(collection(db, 'sub_admins'), (snapshot) => {
+      unsubSubAdmins = onSnapshot(query(collection(db, 'sub_admins'), limit(200)), (snapshot) => {
         const list: SubAdminAccount[] = [];
         snapshot.forEach((docSnap) => {
           list.push({ id: docSnap.id, ...(docSnap.data() as Omit<SubAdminAccount, 'id'>) });
@@ -2331,7 +2332,7 @@ export default function App() {
       return;
     }
     try {
-      const activeSubsQuery = query(collection(db, 'sub_admin_profiles'), where('status', '==', 'active'));
+      const activeSubsQuery = query(collection(db, 'sub_admin_profiles'), where('status', '==', 'active'), limit(100));
       const unsub = onSnapshot(activeSubsQuery, (snapshot) => {
         const list: SubAdminPublicProfile[] = [];
         snapshot.forEach((docSnap) => {
@@ -2738,7 +2739,7 @@ export default function App() {
         );
         if (!matchedSub && unlockedCourseId && unlockedCourseId !== 'course-all') {
           try {
-            const subSnap = await getDocs(query(collection(db, 'sub_admin_profiles'), where('status', '==', 'active')));
+            const subSnap = await getDocs(query(collection(db, 'sub_admin_profiles'), where('status', '==', 'active'), limit(100)));
             subSnap.forEach((d) => {
               if (matchedSub) return;
               const sData = { id: d.id, ...(d.data() as Omit<SubAdminPublicProfile, 'id'>) };
@@ -3438,7 +3439,7 @@ export default function App() {
       
       // Cleanup any secondary matching documents
       try {
-        const qSnap = await getDocs(query(collection(db, 'activation_keys'), where('code', '==', code)));
+        const qSnap = await getDocs(query(collection(db, 'activation_keys'), where('code', '==', code), limit(10)));
         for (const d of qSnap.docs) {
           if (d.id !== code) {
             await deleteDoc(doc(db, 'activation_keys', d.id));
@@ -3490,7 +3491,7 @@ export default function App() {
     }
     setIsAdminLoadingKeys(true);
     try {
-      const snap = await getDocs(collection(db, 'activation_keys'));
+      const snap = await getDocs(query(collection(db, 'activation_keys'), limit(1000)));
       const batchSize = 300;
       const docs = snap.docs;
       for (let i = 0; i < docs.length; i += batchSize) {
@@ -3653,7 +3654,7 @@ export default function App() {
 
       // 1. Reset active devices and claimed user status on all activation keys in Firestore
       try {
-        const keysSnap = await getDocs(collection(db, 'activation_keys'));
+        const keysSnap = await getDocs(query(collection(db, 'activation_keys'), limit(1000)));
         for (const kDoc of keysSnap.docs) {
           const kData = kDoc.data();
           if (kData.activeDeviceId || kData.claimedByUid) {
@@ -4524,7 +4525,8 @@ export default function App() {
     try {
       const subConvsQuery = query(
         collection(db, 'support_conversations'),
-        where('channelType', '==', 'subadmin_mainadmin')
+        where('channelType', '==', 'subadmin_mainadmin'),
+        limit(200)
       );
       const unsub = onSnapshot(subConvsQuery, (snapshot) => {
         let totalUnread = 0;
@@ -4565,7 +4567,8 @@ export default function App() {
 
     const studentConvsQuery = query(
       collection(db, 'support_conversations'),
-      where('subAdminProfileId', '==', subProfileId)
+      where('subAdminProfileId', '==', subProfileId),
+      limit(500)
     );
     const unsubStudents = onSnapshot(studentConvsQuery, (snapshot) => {
       let sum = 0;
@@ -5028,7 +5031,7 @@ export default function App() {
       
       // 6. Delete any secret activation keys created for this course
       try {
-        const keysQuery = query(collection(db, 'activation_keys'), where('courseId', '==', courseId));
+        const keysQuery = query(collection(db, 'activation_keys'), where('courseId', '==', courseId), limit(500));
         const keysSnap = await getDocs(keysQuery);
         for (const kDoc of keysSnap.docs) {
           await deleteDoc(doc(db, 'activation_keys', kDoc.id));
@@ -5039,7 +5042,7 @@ export default function App() {
 
       // 6b. Delete live sessions associated with this course
       try {
-        const liveQ = query(collection(db, 'live_sessions'), where('courseId', '==', courseId));
+        const liveQ = query(collection(db, 'live_sessions'), where('courseId', '==', courseId), limit(200));
         const liveSnap = await getDocs(liveQ);
         for (const lDoc of liveSnap.docs) {
           await deleteDoc(doc(db, 'live_sessions', lDoc.id));
@@ -5162,7 +5165,7 @@ export default function App() {
       // 6. Delete any secret activation keys and live sessions created for these courses
       for (const id of courseIds) {
         try {
-          const keysQuery = query(collection(db, 'activation_keys'), where('courseId', '==', id));
+          const keysQuery = query(collection(db, 'activation_keys'), where('courseId', '==', id), limit(500));
           const keysSnap = await getDocs(keysQuery);
           for (const kDoc of keysSnap.docs) {
             await deleteDoc(doc(db, 'activation_keys', kDoc.id));
@@ -5171,7 +5174,7 @@ export default function App() {
           console.warn('Keys cleanup error on batch delete:', keyErr);
         }
         try {
-          const liveQ = query(collection(db, 'live_sessions'), where('courseId', '==', id));
+          const liveQ = query(collection(db, 'live_sessions'), where('courseId', '==', id), limit(200));
           const liveSnap = await getDocs(liveQ);
           for (const lDoc of liveSnap.docs) {
             await deleteDoc(doc(db, 'live_sessions', lDoc.id));

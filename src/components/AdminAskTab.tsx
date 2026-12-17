@@ -782,7 +782,7 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
     if (!convToDelete) return;
     try {
       const msgsRef = collection(db, 'support_conversations', convToDelete.id, 'messages');
-      const snap = await getDocs(msgsRef);
+      const snap = await getDocs(query(msgsRef, limit(500)));
       await Promise.all(snap.docs.map((d) => deleteDoc(d.ref)));
       await deleteDoc(doc(db, 'support_conversations', convToDelete.id));
 

@@ -216,6 +216,18 @@
       },
       "required": ["id", "title", "body", "createdAt"]
     },
+    "NotificationDelivery": {
+      "title": "NotificationDelivery",
+      "description": "Delivery audit log for sent notifications and live reminders",
+      "type": "object",
+      "properties": {
+        "deliveryKey": { "type": "string", "maxLength": 160 },
+        "reminderType": { "type": "string", "maxLength": 64 },
+        "liveClassId": { "type": "string", "maxLength": 128 },
+        "courseId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "number" }
+      }
+    },
     "PaymentQrConfig": {
       "title": "PaymentQrConfig",
       "description": "System payment QR code, eSewa ID, bank and payment checkout configuration",
@@ -388,6 +400,10 @@
     "notifications/{notificationId}": {
       "schema": "PushNotification",
       "description": "Collection of student announcements and live class alerts"
+    },
+    "notificationDeliveries/{deliveryId}": {
+      "schema": "NotificationDelivery",
+      "description": "Notification delivery log records"
     },
     "system/payment_qr": {
       "schema": "PaymentQrConfig",

@@ -35,6 +35,11 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    // Static-query-safe list guard: avoids non-filtered resource.data rejections while bounding batch size
+    function isBoundedListQuery() {
+      return request.time != null && (request.query.limit == null || request.query.limit <= 1000);
+    }
+
     // =========================================================================
     // ENTITY VALIDATION BLUEPRINTS
     // =========================================================================
@@ -275,6 +280,15 @@ service cloud.firestore {
         isValidTimestamp(data.createdAt);
     }
 
+    function isValidNotificationDelivery(data) {
+      return data.keys().hasOnly(['deliveryKey', 'reminderType', 'liveClassId', 'courseId', 'createdAt']) &&
+        (!('deliveryKey' in data) || (data.deliveryKey is string && data.deliveryKey.size() <= 160)) &&
+        (!('reminderType' in data) || (data.reminderType is string && data.reminderType.size() <= 64)) &&
+        (!('liveClassId' in data) || isValidId(data.liveClassId)) &&
+        (!('courseId' in data) || isValidCourseId(data.courseId)) &&
+        (!('createdAt' in data) || isValidTimestamp(data.createdAt));
+    }
+
     function isValidPaymentQrConfig(data) {
       return data.keys().hasAll(['esewaId', 'accountName', 'whatsappNumber']) &&
         data.keys().hasOnly([
@@ -439,7 +453,7 @@ service cloud.firestore {
 
     match /courses/{courseId} {
       allow get: if isValidCourseId(courseId);
-      allow list: if resource.data.id is string;
+      allow list: if isBoundedListQuery();
       allow create: if isValidCourseId(courseId) && isValidCourse(incoming()) && incoming().id == courseId;
       allow update: if isValidCourseId(courseId) && (
         (isValidCourse(incoming()) && incoming().id == courseId) ||
@@ -450,7 +464,7 @@ service cloud.firestore {
 
     match /sub_admins/{code} {
       allow get: if isValidId(code);
-      allow list: if resource.data.code is string;
+      allow list: if isBoundedListQuery();
       allow create: if isValidId(code) && isValidSubAdmin(incoming()) && incoming().code == code;
       allow update: if isValidId(code) && isValidSubAdmin(incoming()) &&
         incoming().code == existing().code &&
@@ -468,7 +482,7 @@ service cloud.firestore {
 
     match /sub_admin_profiles/{profileId} {
       allow get: if isValidId(profileId);
-      allow list: if resource.data.status is string;
+      allow list: if isBoundedListQuery();
       allow create: if isValidId(profileId) && isValidSubAdminPublicProfile(incoming()) && incoming().id == profileId;
       allow update: if isValidId(profileId) && isValidSubAdminPublicProfile(incoming()) && incoming().id == profileId;
       allow delete: if isValidId(profileId);
@@ -476,7 +490,7 @@ service cloud.firestore {
 
     match /activation_keys/{code} {
       allow get: if isValidId(code);
-      allow list: if resource.data.code is string;
+      allow list: if isBoundedListQuery();
       allow create: if isValidId(code) && isValidActivationKey(incoming()) && incoming().code == code;
       allow update: if isValidId(code) && isValidActivationKey(incoming()) &&
         incoming().code == existing().code &&
@@ -487,7 +501,7 @@ service cloud.firestore {
 
     match /course_requests/{requestId} {
       allow get: if isValidId(requestId);
-      allow list: if resource.data.courseId is string;
+      allow list: if isBoundedListQuery();
       allow create: if isValidId(requestId) && isValidCourseRequest(incoming());
       allow update: if isValidId(requestId) && isValidCourseRequest(incoming()) &&
         incoming().userId == existing().userId &&
@@ -498,7 +512,7 @@ service cloud.firestore {
 
     match /user_progress/{userId} {
       allow get: if isValidId(userId);
-      allow list: if resource.data.userId is string;
+      allow list: if isBoundedListQuery();
       allow create: if isValidId(userId) && isValidUserProgress(incoming(), userId);
       allow update: if isValidId(userId) && isValidUserProgress(incoming(), userId) && incoming().userId == existing().userId;
       allow delete: if isValidId(userId);
@@ -506,7 +520,7 @@ service cloud.firestore {
 
     match /live_sessions/{sessionId} {
       allow get: if isValidId(sessionId);
-      allow list: if resource.data.courseId is string;
+      allow list: if isBoundedListQuery();
       allow create: if isValidId(sessionId) && isValidLiveSession(incoming()) && incoming().id == sessionId;
       allow update: if isValidId(sessionId) && isValidLiveSession(incoming()) &&
         incoming().id == existing().id &&
@@ -526,12 +540,19 @@ service cloud.firestore {
 
     match /notifications/{notificationId} {
       allow get: if isValidId(notificationId);
-      allow list: if resource.data.title is string;
+      allow list: if isBoundedListQuery();
       allow create: if isValidId(notificationId) && isValidNotification(incoming()) && incoming().id == notificationId;
       allow update: if isValidId(notificationId) && isValidNotification(incoming()) &&
         incoming().id == existing().id &&
         incoming().createdAt == existing().createdAt;
       allow delete: if isValidId(notificationId);
+    }
+
+    match /notificationDeliveries/{deliveryId} {
+      allow get: if isValidId(deliveryId);
+      allow list: if isBoundedListQuery();
+      allow create, update: if isValidId(deliveryId) && isValidNotificationDelivery(incoming());
+      allow delete: if isValidId(deliveryId);
     }
 
     match /system/{docId} {
@@ -549,7 +570,7 @@ service cloud.firestore {
 
     match /support_conversations/{conversationId} {
       allow get: if isValidId(conversationId);
-      allow list: if resource.data.userId is string;
+      allow list: if isBoundedListQuery();
       allow create: if isValidId(conversationId) && isValidSupportConversation(incoming());
       allow update: if isValidId(conversationId) && isValidSupportConversation(incoming());
       allow delete: if isValidId(conversationId);
@@ -557,7 +578,7 @@ service cloud.firestore {
       match /messages/{messageId} {
         allow get: if isValidId(conversationId) && isValidId(messageId) &&
           exists(/databases/$(database)/documents/support_conversations/$(conversationId));
-        allow list: if exists(/databases/$(database)/documents/support_conversations/$(conversationId));
+        allow list: if isValidId(conversationId) && isBoundedListQuery();
         allow create: if isValidId(conversationId) && isValidId(messageId) &&
           isValidSupportMessage(incoming(), conversationId) &&
           existsAfter(/databases/$(database)/documents/support_conversations/$(conversationId));

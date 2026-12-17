@@ -24,18 +24,20 @@ test('firestore.rules forbids wildcard open access and admin email prefix regexe
   assert.equal(rulesContent.includes('^admin.*'), false);
   assert.match(rulesContent, /function isValidActivationKey\(data\)/);
   assert.match(rulesContent, /function isValidCourse\(data\)/);
+  assert.match(rulesContent, /function isBoundedListQuery\(\)/);
 });
 
-test('sensitive collections disable wildcard list access and require valid schema fields', () => {
+test('sensitive collections disable wildcard list access and admin/course collections support bounded list queries', () => {
   assert.match(rulesContent, /match \/admins\/\{uid\}[\s\S]*allow list:\s*if false;/);
   assert.match(rulesContent, /match \/sub_admins_by_uid\/\{uid\}[\s\S]*allow list:\s*if false;/);
   assert.match(rulesContent, /match \/live_session_secrets\/\{sessionId\}[\s\S]*allow list:\s*if false;/);
   assert.match(rulesContent, /match \/system\/\{docId\}[\s\S]*allow list:\s*if false;/);
-  assert.match(rulesContent, /match \/sub_admins\/\{code\}[\s\S]*allow list:\s*if resource\.data\.code is string;/);
-  assert.match(rulesContent, /match \/user_progress\/\{userId\}[\s\S]*allow list:\s*if resource\.data\.userId is string;/);
+  assert.match(rulesContent, /match \/activation_keys\/\{code\}[\s\S]*allow list:\s*if isBoundedListQuery\(\);/);
+  assert.match(rulesContent, /match \/sub_admins\/\{code\}[\s\S]*allow list:\s*if isBoundedListQuery\(\);/);
+  assert.match(rulesContent, /match \/support_conversations\/\{conversationId\}[\s\S]*allow list:\s*if isBoundedListQuery\(\);/);
 });
 
-test('messages subcollection enforces Master Gate exists/existsAfter parent check', () => {
+test('messages subcollection enforces Master Gate exists/existsAfter parent checks on doc access and creation', () => {
   assert.match(rulesContent, /match \/messages\/\{messageId\}/);
   assert.match(rulesContent, /exists\(\/databases\/\$\(database\)\/documents\/support_conversations\/\$\(conversationId\)\)/);
   assert.match(rulesContent, /existsAfter\(\/databases\/\$\(database\)\/documents\/support_conversations\/\$\(conversationId\)\)/);
@@ -43,7 +45,7 @@ test('messages subcollection enforces Master Gate exists/existsAfter parent chec
 
 test('every collection declared in firebase-blueprint.json has a matching rule block', () => {
   const firestorePaths = Object.keys(blueprint.firestore || {});
-  assert.ok(firestorePaths.length >= 15);
+  assert.ok(firestorePaths.length >= 16);
   const requiredTopLevelCollections = [
     'admins',
     'test',
@@ -57,6 +59,7 @@ test('every collection declared in firebase-blueprint.json has a matching rule b
     'live_sessions',
     'live_session_secrets',
     'notifications',
+    'notificationDeliveries',
     'system',
     'support_conversations',
   ];
