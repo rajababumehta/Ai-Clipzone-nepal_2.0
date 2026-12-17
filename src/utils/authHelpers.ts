@@ -1,25 +1,66 @@
-import { User } from 'firebase/auth';
 import type { SubAdminAccount, SubAdminPublicProfile } from '../types';
 
-export const MAIN_ADMIN_EMAILS = [
-  'ai.clipzone.edu@gmail.com',
-  'rajababum426@gmail.com',
-] as const;
-
-export function isMainAdminEmail(email?: string | null): boolean {
-  if (!email) return false;
-  const normalized = email.trim().toLowerCase();
-  return MAIN_ADMIN_EMAILS.includes(normalized as (typeof MAIN_ADMIN_EMAILS)[number]);
+export function normalizeCourseCode(rawInput?: string | null): string {
+  if (!rawInput) return '';
+  const text = rawInput.trim().toUpperCase();
+  const keyMatch = text.match(/\b(CLIP-[A-Z0-9]+|SUB-[A-Z0-9]+|FREE-[A-Z0-9-]+)\b/);
+  if (keyMatch) return keyMatch[1];
+  return text.replace(/[^A-Z0-9_-]/g, '');
 }
 
-export function isVerifiedGoogleUser(user: User | null | undefined): boolean {
-  if (!user || user.isAnonymous) return false;
-  return Boolean(user.uid && user.email && user.emailVerified);
+export function validateCourseCodeInput(rawInput?: string | null):
+  | { ok: true; code: string }
+  | { ok: false; message: string } {
+  const code = normalizeCourseCode(rawInput);
+  if (!code) {
+    return {
+      ok: false,
+      message: 'Please enter your course code to continue',
+    };
+  }
+  return { ok: true, code };
 }
 
-export function isFirebaseUserAdmin(user: User | null | undefined): boolean {
-  if (!isVerifiedGoogleUser(user)) return false;
-  return isMainAdminEmail(user?.email);
+export function getOrCreateCourseStudentUid(
+  fallbackCode?: string | null,
+  existingClaimedUid?: string | null
+): string {
+  if (existingClaimedUid && existingClaimedUid.trim() && existingClaimedUid !== 'local_student') {
+    if (typeof window !== 'undefined') {
+      try {
+        localStorage.setItem('clipzone_student_uid', existingClaimedUid.trim());
+      } catch {
+        // ignore storage errors
+      }
+    }
+    return existingClaimedUid.trim();
+  }
+
+  if (typeof window !== 'undefined') {
+    try {
+      const stored = localStorage.getItem('clipzone_student_uid');
+      if (stored && stored.trim() && stored !== 'local_student') {
+        return stored.trim();
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  const normalized = normalizeCourseCode(fallbackCode);
+  const generated = normalized
+    ? `stu_${normalized.toLowerCase().replace(/[^a-z0-9_-]/g, '')}`
+    : `local_${Math.random().toString(36).substring(2, 11)}`;
+
+  if (typeof window !== 'undefined') {
+    try {
+      localStorage.setItem('clipzone_student_uid', generated);
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  return generated;
 }
 
 export function getSubAdminPublicProfileId(
@@ -88,59 +129,26 @@ export function formatFirebaseAuthError(error: unknown, fallbackMessage?: string
     rawCode === 'auth/unauthorized-domain' ||
     rawMessage.includes('auth/unauthorized-domain')
   ) {
-    return `This domain (${hostname}) is not authorized for Google Sign-In. Add "${hostname}" in Firebase Console → Authentication → Settings → Authorized domains.`;
-  }
-
-  if (
-    rawCode === 'auth/operation-not-allowed' ||
-    rawCode === 'auth/admin-restricted-operation' ||
-    rawMessage.includes('ADMIN_ONLY_OPERATION')
-  ) {
-    return 'Google Sign-In is required. Please click "Continue with Google" to sign in safely.';
+    return `This domain (${hostname}) is not authorized for OAuth popup. Add "${hostname}" in Firebase Console → Authentication → Settings → Authorized domains.`;
   }
 
   if (rawCode === 'auth/popup-closed-by-user') {
-    return 'Google sign-in popup was closed before finishing. Please try again.';
+    return 'Sign-in popup was closed before finishing. Please try again.';
   }
 
   if (rawCode === 'auth/popup-blocked') {
-    return 'Your browser blocked the Google sign-in popup. Please allow popups for this site and try again.';
+    return 'Your browser blocked the sign-in popup. Please allow popups for this site and try again.';
   }
 
   if (rawCode === 'auth/cancelled-popup-request') {
-    return 'A Google sign-in request was already in progress. Please try again.';
+    return 'A sign-in request was already in progress. Please try again.';
   }
 
   if (rawCode === 'auth/network-request-failed') {
-    return 'Network error while signing in with Google. Please check your internet connection.';
+    return 'Network error while connecting. Please check your internet connection.';
   }
 
-  return fallbackMessage || rawMessage || 'Google Sign-In failed. Please try again.';
+  return fallbackMessage || rawMessage || 'Operation failed. Please try again.';
 }
 
-export type GoogleCourseLoginDecision =
-  | { action: 'claim_code'; code: string }
-  | { action: 'restore_linked_courses' }
-  | { action: 'admin_bypass' }
-  | { action: 'require_course_code'; message: string };
-
-export function resolveGoogleCourseLoginDecision(params: {
-  rawCourseCode?: string | null;
-  linkedActiveKeyCount: number;
-  isMainAdmin: boolean;
-}): GoogleCourseLoginDecision {
-  const cleaned = (params.rawCourseCode || '').trim().toUpperCase();
-  if (cleaned) {
-    return { action: 'claim_code', code: cleaned };
-  }
-  if (params.linkedActiveKeyCount > 0) {
-    return { action: 'restore_linked_courses' };
-  }
-  if (params.isMainAdmin) {
-    return { action: 'admin_bypass' };
-  }
-  return {
-    action: 'require_course_code',
-    message: 'Please enter your course code to continue',
-  };
-}
+export const formatGoogleSignInErrorMessage = formatFirebaseAuthError;

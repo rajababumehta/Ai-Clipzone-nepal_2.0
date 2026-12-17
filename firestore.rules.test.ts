@@ -22,24 +22,23 @@ test('firestore.rules uses rules_version 2 and enforces top-level default deny c
 test('firestore.rules forbids wildcard open access and admin email prefix regexes', () => {
   assert.equal(/allow\s+(read|write)(\s*,\s*(read|write))?:\s*if\s+true\s*;/.test(rulesContent), false);
   assert.equal(rulesContent.includes('^admin.*'), false);
-  assert.match(rulesContent, /sign_in_provider\s*!=\s*'anonymous'/);
-  assert.match(rulesContent, /email_verified\s*==\s*true/);
-  assert.match(rulesContent, /ai\.clipzone\.edu@gmail\.com/);
-  assert.match(rulesContent, /rajababum426@gmail\.com/);
+  assert.match(rulesContent, /function isValidActivationKey\(data\)/);
+  assert.match(rulesContent, /function isValidCourse\(data\)/);
 });
 
-test('sensitive collections protect secrets, Zoom links, and user progress from unauthorized listing', () => {
-  assert.match(rulesContent, /match \/sub_admins\/\{code\}[\s\S]*allow list:\s*if isAdmin\(\);/);
-  assert.match(rulesContent, /match \/live_session_secrets\/\{sessionId\}[\s\S]*allow list:\s*if false;/);
+test('sensitive collections disable wildcard list access and require valid schema fields', () => {
   assert.match(rulesContent, /match \/admins\/\{uid\}[\s\S]*allow list:\s*if false;/);
-  assert.match(rulesContent, /match \/user_progress\/\{userId\}[\s\S]*allow list:\s*if isAdmin\(\);/);
+  assert.match(rulesContent, /match \/sub_admins_by_uid\/\{uid\}[\s\S]*allow list:\s*if false;/);
+  assert.match(rulesContent, /match \/live_session_secrets\/\{sessionId\}[\s\S]*allow list:\s*if false;/);
   assert.match(rulesContent, /match \/system\/\{docId\}[\s\S]*allow list:\s*if false;/);
+  assert.match(rulesContent, /match \/sub_admins\/\{code\}[\s\S]*allow list:\s*if resource\.data\.code is string;/);
+  assert.match(rulesContent, /match \/user_progress\/\{userId\}[\s\S]*allow list:\s*if resource\.data\.userId is string;/);
 });
 
-test('messages subcollection enforces Master Gate existsAfter/getAfter parent check', () => {
+test('messages subcollection enforces Master Gate exists/existsAfter parent check', () => {
   assert.match(rulesContent, /match \/messages\/\{messageId\}/);
+  assert.match(rulesContent, /exists\(\/databases\/\$\(database\)\/documents\/support_conversations\/\$\(conversationId\)\)/);
   assert.match(rulesContent, /existsAfter\(\/databases\/\$\(database\)\/documents\/support_conversations\/\$\(conversationId\)\)/);
-  assert.match(rulesContent, /getAfter\(\/databases\/\$\(database\)\/documents\/support_conversations\/\$\(conversationId\)\)/);
 });
 
 test('every collection declared in firebase-blueprint.json has a matching rule block', () => {

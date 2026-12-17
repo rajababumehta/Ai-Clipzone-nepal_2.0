@@ -1,17 +1,13 @@
 import { initializeApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider } from 'firebase/auth';
+import { getAuth } from 'firebase/auth';
 import { initializeFirestore, setLogLevel, persistentLocalCache, persistentMultipleTabManager, doc, getDocFromServer } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
 // Initialize Firebase
 const app = initializeApp(firebaseConfig);
 
-// Initialize Firebase Auth & Google Provider
+// Initialize Firebase Auth
 export const auth = getAuth(app);
-export const googleProvider = new GoogleAuthProvider();
-googleProvider.setCustomParameters({
-  prompt: 'select_account',
-});
 
 // Suppress reachability warning logs in sandboxed iframe environment
 try {
@@ -140,3 +136,45 @@ async function testConnection(attempt = 1) {
 }
 
 void testConnection();
+
+let quotaExceededUntil = 0;
+
+export function isFirestoreQuotaCooldownActive(): boolean {
+  return Date.now() < quotaExceededUntil;
+}
+
+export function isFirestoreQuotaError(error: unknown): boolean {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code || '')
+      : '';
+  const message = error instanceof Error ? error.message : String(error || '');
+  return (
+    code === 'resource-exhausted' ||
+    message.toLowerCase().includes('quota') ||
+    message.includes('RESOURCE_EXHAUSTED')
+  );
+}
+
+export function markFirestoreQuotaExceeded(cooldownMs = 5 * 60 * 1000): void {
+  quotaExceededUntil = Date.now() + cooldownMs;
+}
+
+export async function fetchServerPublicCatalog(timeoutMs = 3000): Promise<Record<string, any> | null> {
+  if (typeof fetch !== 'function') return null;
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    const res = await fetch('/api/public-catalog', {
+      credentials: 'same-origin',
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    return data && typeof data === 'object' ? (data as Record<string, any>) : null;
+  } catch {
+    return null;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}

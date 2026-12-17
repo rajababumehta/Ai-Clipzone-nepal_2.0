@@ -97,8 +97,6 @@ interface AdminDashboardModalProps {
   showToast?: (message: string, type?: 'success' | 'error' | 'info') => void;
   initialTab?: 'keys' | 'subadmins' | 'qr' | 'faqs' | 'overall' | 'certificate' | 'courses' | 'live' | 'notifications' | 'ask';
   adminUnreadAskCount?: number;
-  isGoogleAdminVerified?: boolean;
-  onVerifyGoogleAdmin?: () => Promise<void>;
   hasMoreKeys?: boolean;
   onLoadMoreKeys?: () => Promise<void>;
   isLoadingMoreKeys?: boolean;
@@ -148,8 +146,6 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
   showToast: showToastProp,
   initialTab = 'keys',
   adminUnreadAskCount = 0,
-  isGoogleAdminVerified = false,
-  onVerifyGoogleAdmin,
   hasMoreKeys = false,
   onLoadMoreKeys,
   isLoadingMoreKeys = false
@@ -993,24 +989,6 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
           </div>
 
           <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
-            {(isMainAdmin || isSubAdmin) && onVerifyGoogleAdmin && (
-              isGoogleAdminVerified ? (
-                <span className="px-2.5 py-1.5 rounded-xl bg-emerald-950/70 text-emerald-300 border border-emerald-500/30 text-[11px] font-bold flex items-center gap-1.5">
-                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-                  <span>Cloud Verified</span>
-                </span>
-              ) : (
-                <button
-                  type="button"
-                  onClick={onVerifyGoogleAdmin}
-                  className="px-3 py-2 rounded-xl bg-blue-950/70 hover:bg-blue-900/80 text-blue-200 border border-blue-500/40 text-xs font-extrabold flex items-center gap-1.5 transition cursor-pointer"
-                  title="Verify with Google account for protected Firestore cloud access"
-                >
-                  <ShieldCheck className="w-3.5 h-3.5 text-blue-400" />
-                  <span>Verify Cloud Admin</span>
-                </button>
-              )
-            )}
             {onLogoutAdminSession && (
               <button
                 type="button"
@@ -1553,9 +1531,13 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
               courses={courses}
               subAdmins={subAdmins.filter((s): s is SubAdminAccount => 'code' in s)}
               allActivationKeys={allActivationKeys}
-              onCreateSubAdmin={onCreateSubAdmin}
+              onCreateSubAdmin={(name, courseIds, customCode, avatarUrl) =>
+                onCreateSubAdmin(name, Array.isArray(courseIds) ? courseIds[0] || '' : String(courseIds || ''), customCode, avatarUrl)
+              }
               onToggleStatus={onToggleSubAdminStatus}
-              onUpdateCourse={onUpdateSubAdminCourse}
+              onUpdateCourse={(subAdmin, courseIds) =>
+                onUpdateSubAdminCourse(subAdmin, Array.isArray(courseIds) ? courseIds[0] || '' : String(courseIds || ''))
+              }
               onUpdateAvatar={onUpdateSubAdminAvatar}
               onDeleteSubAdmin={onDeleteSubAdmin}
               showToast={showToast}

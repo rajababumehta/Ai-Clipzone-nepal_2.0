@@ -22,6 +22,7 @@ export interface VerifiedAdminContext {
   email?: string;
   subAdminCode?: string;
   assignedCourseId?: string;
+  assignedCourseIds?: string[];
 }
 
 export interface VerifiedStudentContext {
@@ -121,6 +122,42 @@ function isDecodedTokenVerifiedGoogle(decoded: Record<string, any> | null | unde
   return Boolean(decoded?.email && emailVerified);
 }
 
+export async function verifyCallerFirebaseUser(
+  req: Request,
+  adminAuth: Auth | null
+): Promise<{ uid: string; email?: string; emailVerified: boolean; name?: string; isAnonymous: boolean } | null> {
+  const idToken = getBearerToken(req);
+  if (!idToken) return null;
+  try {
+    const decoded = (adminAuth
+      ? await adminAuth.verifyIdToken(idToken)
+      : await verifyFirebaseIdTokenViaRest(idToken)) as Record<string, any> | null;
+    if (!decoded?.uid) return null;
+    return {
+      uid: String(decoded.uid),
+      email: typeof decoded.email === 'string' ? decoded.email : undefined,
+      emailVerified: Boolean(decoded.emailVerified === true || decoded.email_verified === true),
+      name: typeof decoded.name === 'string' ? decoded.name : undefined,
+      isAnonymous: decoded?.firebase?.sign_in_provider === 'anonymous',
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function isSubAdminAllowedForCourse(
+  adminCtx: VerifiedAdminContext | null | undefined,
+  courseId?: string | null
+): boolean {
+  if (!adminCtx) return false;
+  if (adminCtx.role === 'main_admin') return true;
+  const target = String(courseId || '').trim();
+  if (!target) return false;
+  if (adminCtx.assignedCourseId && adminCtx.assignedCourseId === target) return true;
+  if (Array.isArray(adminCtx.assignedCourseIds) && adminCtx.assignedCourseIds.includes(target)) return true;
+  return false;
+}
+
 export async function verifyAdminIdentity(
   req: Request,
   db: Firestore,
@@ -199,13 +236,20 @@ export async function verifyAdminIdentity(
         const deviceAllowed = !subData.activeDeviceId || (Boolean(deviceId) && subData.activeDeviceId === deviceId);
         const uidAllowed = !subData.activeUid || !verifiedBearerUid || subData.activeUid === verifiedBearerUid;
         if (subData?.status === 'active' && deviceAllowed && uidAllowed) {
+          const courseIdsList = Array.from(
+            new Set([
+              ...(Array.isArray(subData.courseIds) ? subData.courseIds.map((c: unknown) => String(c || '').trim()) : []),
+              ...(subData.courseId ? [String(subData.courseId).trim()] : []),
+            ].filter(Boolean))
+          );
           return {
             isAdmin: true,
             role: 'sub_admin',
             uid: verifiedBearerUid || subAdminCode,
             name: subData.name || 'Sub-Admin',
             subAdminCode,
-            assignedCourseId: subData.courseId,
+            assignedCourseId: subData.courseId || courseIdsList[0],
+            assignedCourseIds: courseIdsList,
           };
         }
       }

@@ -52,7 +52,7 @@ import { auth, db, reportFirestoreNonFatal } from '../firebase';
 import { VerifiedBadge } from './VerifiedBadge';
 import { cleanLegacyLogoUrl } from '../data';
 import { Course, SubAdminAccount, SubAdminPublicProfile, SupportMessage, SupportConversation, SiteSettingsConfig } from '../types';
-import { getSubAdminPublicProfileId, isFirebaseUserAdmin, isVerifiedGoogleUser } from '../utils/authHelpers';
+import { getOrCreateCourseStudentUid, getSubAdminPublicProfileId } from '../utils/authHelpers';
 
 interface AskChatModalProps {
   isOpen: boolean;
@@ -405,13 +405,13 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
     }
   }, [isAdmin, studentSubAdminTargets, selectedStudentProfileId]);
 
-  // Listen to conversation summaries for each Sub-Admin contact (requires verified Google user)
+  // Listen to conversation summaries for each Sub-Admin contact
   useEffect(() => {
-    if (!isOpen || isAdmin || studentSubAdminTargets.length === 0 || !isVerifiedGoogleUser(auth.currentUser)) {
+    if (!isOpen || isAdmin || studentSubAdminTargets.length === 0) {
       setStudentConvMetaMap({});
       return;
     }
-    const uid = auth.currentUser?.uid || effectiveUserId || currentUserId;
+    const uid = effectiveUserId || currentUserId || auth.currentUser?.uid || getOrCreateCourseStudentUid();
     if (!uid) return;
 
     const unsubs: (() => void)[] = [];
@@ -457,7 +457,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
   }, [studentSubAdminTargets, selectedStudentProfileId]);
 
   const studentConvId = useMemo(() => {
-    const uid = auth.currentUser?.uid || effectiveUserId || currentUserId;
+    const uid = effectiveUserId || currentUserId || auth.currentUser?.uid || localStorage.getItem('clipzone_student_uid') || '';
     if (!uid || !activeStudentTarget) return '';
     return `substudent__${activeStudentTarget.profileId}__${uid}`;
   }, [effectiveUserId, currentUserId, activeStudentTarget]);
@@ -558,7 +558,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
   // 1. STUDENT MODE: Listener strictly for student's assigned Sub-Admin thread
   // ==========================================================================
   useEffect(() => {
-    if (!isOpen || isAdmin || !studentConvId || !isVerifiedGoogleUser(auth.currentUser)) {
+    if (!isOpen || isAdmin || !studentConvId) {
       if (!isAdmin) setStudentMessages([]);
       return;
     }
@@ -640,13 +640,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
 
   useEffect(() => {
     if (!isOpen || !isAdmin) return;
-    const currentUser = auth.currentUser;
-    if (isMainAdminMode && !isFirebaseUserAdmin(currentUser)) {
-      setAdminConversations([]);
-      setIsLoadingAdminConvs(false);
-      return;
-    }
-    if (isSubAdminMode && !isVerifiedGoogleUser(currentUser)) {
+    if (!isMainAdminMode && !isSubAdminMode) {
       setAdminConversations([]);
       setIsLoadingAdminConvs(false);
       return;
@@ -787,7 +781,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
               ((d.channelType === 'student_subadmin' &&
                 (convSubCode === subAdminSession.code ||
                   d.subAdminProfileId === subProfileId ||
-                  (currentUser?.uid && d.subAdminUid === currentUser.uid) ||
+                  (subAdminSession.activeUid && d.subAdminUid === subAdminSession.activeUid) ||
                   d.courseId === subAdminSession.courseId ||
                   (assignedTitleNorm && normTitle(d.activeCourse) === assignedTitleNorm))) ||
                 docSnap.id.startsWith(`substudent__${subAdminSession.code}__`) ||
@@ -1251,7 +1245,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
       return;
     }
 
-    const targetUid = auth.currentUser?.uid || effectiveUserId || currentUserId;
+    const targetUid = effectiveUserId || currentUserId || auth.currentUser?.uid || getOrCreateCourseStudentUid();
     const text = (textToSend !== undefined ? textToSend : studentInputText).trim();
     if ((!text && !studentPendingAttachment) || isStudentSending || !targetUid) return;
 
@@ -2388,7 +2382,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
                             }}
                             className="inline-flex items-center gap-2 bg-[#00a884] hover:bg-[#02906f] text-[#111b21] font-bold text-xs px-5 py-2.5 rounded-xl shadow-lg cursor-pointer transition active:scale-95"
                           >
-                            <span>Continue with Google</span>
+                            <span>Enter Course Code</span>
                           </button>
                         )}
                       </div>
@@ -2647,7 +2641,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
                         }}
                         className="inline-flex items-center gap-2 bg-[#00a884] hover:bg-[#02906f] text-[#111b21] font-bold text-xs px-5 py-2.5 rounded-xl shadow-lg cursor-pointer transition active:scale-95"
                       >
-                        <span>Continue with Google</span>
+                        <span>Enter Course Code</span>
                       </button>
                     )}
                   </div>

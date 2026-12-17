@@ -43,7 +43,7 @@ import { auth, db, reportFirestoreNonFatal } from '../firebase';
 import { VerifiedBadge } from './VerifiedBadge';
 import { cleanLegacyLogoUrl } from '../data';
 import { Course, SubAdminAccount, SupportConversation, SupportMessage } from '../types';
-import { getSubAdminPublicProfileId, isFirebaseUserAdmin, isVerifiedGoogleUser } from '../utils/authHelpers';
+import { getSubAdminPublicProfileId } from '../utils/authHelpers';
 
 interface AdminAskTabProps {
   showToast: (msg: string, type?: 'success' | 'info' | 'error') => void;
@@ -141,17 +141,6 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
 
   // 1. Real-time role-isolated listener
   useEffect(() => {
-    const currentUser = auth.currentUser;
-    if (isMainAdmin && !isFirebaseUserAdmin(currentUser)) {
-      setConversations([]);
-      setIsLoadingConvs(false);
-      return;
-    }
-    if (isSubAdmin && !isVerifiedGoogleUser(currentUser)) {
-      setConversations([]);
-      setIsLoadingConvs(false);
-      return;
-    }
     if (!isMainAdmin && !isSubAdmin) {
       setConversations([]);
       setIsLoadingConvs(false);
@@ -295,7 +284,7 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
               (d.channelType === 'student_subadmin' &&
                 (d.subAdminCode === subAdminSession.code ||
                   d.subAdminProfileId === subProfileId ||
-                  (currentUser?.uid && d.subAdminUid === currentUser.uid) ||
+                  (subAdminSession.activeUid && d.subAdminUid === subAdminSession.activeUid) ||
                   d.courseId === subAdminSession.courseId ||
                   (assignedTitleNorm && normTitle(d.activeCourse) === assignedTitleNorm))) ||
               docSnap.id.startsWith(`substudent__${subAdminSession.code}__`) ||

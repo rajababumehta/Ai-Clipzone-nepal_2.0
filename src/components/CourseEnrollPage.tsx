@@ -14,7 +14,7 @@ import { collection, doc, setDoc } from 'firebase/firestore';
 import { auth, db } from '../firebase';
 import { Course, PaymentQrConfig } from '../types';
 import { compressImageFile, formatFileSize } from '../utils/chatMedia';
-import { isVerifiedGoogleUser } from '../utils/authHelpers';
+import { getOrCreateCourseStudentUid } from '../utils/authHelpers';
 
 interface CourseEnrollPageProps {
   course: Course;
@@ -221,9 +221,8 @@ export const CourseEnrollPage: React.FC<CourseEnrollPageProps> = ({
 
   const saveEnrollmentRequestInBackground = async (capturedScreenshotFile: File | null) => {
     try {
-      const currentUser = auth.currentUser;
-      if (!isVerifiedGoogleUser(currentUser) || !currentUser?.uid) return;
-      const uid = currentUser.uid;
+      const uid = getOrCreateCourseStudentUid(undefined, auth.currentUser?.uid);
+      const now = Date.now();
 
       let compressedUrl = '';
       if (capturedScreenshotFile) {
@@ -241,16 +240,17 @@ export const CourseEnrollPage: React.FC<CourseEnrollPageProps> = ({
       await setDoc(reqRef, {
         id: reqRef.id,
         userId: uid,
+        userEmail: email.trim() || phone.trim() || uid,
         courseId: course.id,
         courseTitle: course.title,
         coursePrice: course.price,
         fullName: fullName.trim(),
-        email: email.trim(),
         phone: phone.trim(),
-        transactionId: transactionId.trim(),
+        ...(transactionId.trim() ? { transactionId: transactionId.trim() } : {}),
         ...(compressedUrl ? { screenshotUrl: compressedUrl } : {}),
         status: 'pending',
-        createdAt: Date.now(),
+        requestedAt: now,
+        createdAt: now,
       });
     } catch {
       // Non-fatal background log

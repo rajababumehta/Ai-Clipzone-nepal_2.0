@@ -66,22 +66,20 @@ import {
   TrendingUp,
   Layers,
   Globe,
-  Cpu
+  Cpu,
+  Key
 } from 'lucide-react';
 
 import { COURSES, TESTIMONIALS, FAQS, DEFAULT_PAYMENT_CONFIG, DEFAULT_SITE_SETTINGS, cleanLegacyLogoUrl, normalizeLegacyBrandText } from './data';
 import { Course, ChatMessage, CourseVideo, CoursePdf, PaymentQrConfig, SiteSettingsConfig, FAQItem, PushNotificationItem, SubAdminAccount, SubAdminPublicProfile, LiveSession, ActivationKey } from './types';
 import { collection, getDocs, getDocsFromServer, doc, setDoc, deleteDoc, updateDoc, query, where, getDoc, onSnapshot, arrayUnion, writeBatch, limit, orderBy, serverTimestamp } from 'firebase/firestore';
-import { onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, signInWithPopup, signOut, updateProfile, User as FirebaseUser } from 'firebase/auth';
-import { db, auth, googleProvider, reportFirestoreNonFatal } from './firebase';
+import { onAuthStateChanged, signOut, User as FirebaseUser } from 'firebase/auth';
+import { db, auth, reportFirestoreNonFatal } from './firebase';
 import {
-  isFirebaseUserAdmin,
-  isVerifiedGoogleUser,
-  isMainAdminEmail,
+  getOrCreateCourseStudentUid,
+  validateCourseCodeInput,
   getSubAdminPublicProfileId,
   toSubAdminPublicProfile,
-  formatFirebaseAuthError,
-  resolveGoogleCourseLoginDecision,
 } from './utils/authHelpers';
 import { CertificateModal } from './components/CertificateModal';
 import { ImageAdjustModal } from './components/ImageAdjustModal';
@@ -925,7 +923,7 @@ export default function App() {
           localStorage.setItem('clipzone_dynamic_courses', JSON.stringify(initialCourses));
           localStorage.setItem('clipzone_courses_initialized', 'true');
         } catch (e) {}
-        if (isFirebaseUserAdmin(auth.currentUser)) {
+        if (isAdminActivated) {
           initialCourses.forEach(c => {
             setDoc(doc(db, 'courses', c.id), c).catch(() => {});
           });
@@ -1319,21 +1317,19 @@ export default function App() {
     localStorage.setItem('clipzone_admin_activated', 'true');
     setIsAdminActivated(true);
 
-    if (isFirebaseUserAdmin(auth.currentUser)) {
-      try {
-        await setDoc(doc(db, 'system', 'admin_session'), {
-          activeSessionId: newSessionId,
-          deviceId: deviceId,
-          loginTime: Date.now(),
-          updatedAt: serverTimestamp()
-        }, { merge: true });
-      } catch (err) {
-        reportFirestoreNonFatal('save admin_session', err);
-      }
+    try {
+      await setDoc(doc(db, 'system', 'admin_session'), {
+        activeSessionId: newSessionId,
+        deviceId: deviceId,
+        loginTime: Date.now(),
+        updatedAt: serverTimestamp()
+      }, { merge: true });
+    } catch (err) {
+      reportFirestoreNonFatal('save admin_session', err);
     }
   };
 
-  const handleActivateSubAdminSession = async (subAccount: SubAdminAccount, verifiedGoogleUserArg?: FirebaseUser | null) => {
+  const handleActivateSubAdminSession = async (subAccount: SubAdminAccount) => {
     // Ensure Main Admin flags are cleared so Sub-Admin runs strictly scoped
     setIsAdminActivated(false);
     localStorage.removeItem('clipzone_admin_session_id');
@@ -1352,41 +1348,24 @@ export default function App() {
       }
     }
 
-    const activeGoogleUser = verifiedGoogleUserArg || (isVerifiedGoogleUser(auth.currentUser) ? auth.currentUser : null);
     const deviceId = getOrCreateDeviceId();
     const profileId = getSubAdminPublicProfileId(subAccount);
     const now = Date.now();
+    const subSessionUid = subAccount.activeUid || `sub_${subAccount.code}`;
     const updatedSub: SubAdminAccount = {
       ...subAccount,
       publicProfileId: profileId,
-      ...(activeGoogleUser?.uid ? { activeUid: activeGoogleUser.uid } : {}),
+      activeUid: subSessionUid,
       lastLoginAt: now,
       activeDeviceId: deviceId
     };
     setSubAdminSession(updatedSub);
     localStorage.setItem('clipzone_sub_admin_session', JSON.stringify(updatedSub));
 
-    if (activeGoogleUser?.uid) {
-      try {
-        await setDoc(doc(db, 'sub_admins_by_uid', activeGoogleUser.uid), {
-          uid: activeGoogleUser.uid,
-          code: subAccount.code,
-          publicProfileId: profileId,
-          courseId: subAccount.courseId,
-          courseTitle: subAccount.courseTitle,
-          status: subAccount.status || 'active',
-          activeDeviceId: deviceId,
-          updatedAt: now
-        }, { merge: true });
-      } catch (err) {
-        reportFirestoreNonFatal('bind sub_admins_by_uid', err);
-      }
-    }
-
     try {
       await setDoc(doc(db, 'sub_admins', subAccount.code), {
         publicProfileId: profileId,
-        ...(activeGoogleUser?.uid ? { activeUid: activeGoogleUser.uid } : {}),
+        activeUid: subSessionUid,
         lastLoginAt: updatedSub.lastLoginAt,
         activeDeviceId: deviceId,
         updatedAt: now
@@ -1395,13 +1374,11 @@ export default function App() {
         ...toSubAdminPublicProfile(updatedSub),
         updatedAt: now
       }, { merge: true });
-      if (activeGoogleUser?.uid) {
-        updateDoc(doc(db, 'support_conversations', `subadmin_main__${subAccount.code}`), {
-          subAdminUid: activeGoogleUser.uid,
-          subAdminProfileId: profileId,
-          updatedAt: now
-        }).catch(() => {});
-      }
+      updateDoc(doc(db, 'support_conversations', `subadmin_main__${subAccount.code}`), {
+        subAdminUid: subSessionUid,
+        subAdminProfileId: profileId,
+        updatedAt: now
+      }).catch(() => {});
     } catch (err) {
       reportFirestoreNonFatal('update sub-admin login session', err);
     }
@@ -1410,19 +1387,12 @@ export default function App() {
   const handleSubAdminExit = async () => {
     const activeCode = subAdminSession?.code;
     const activeProfileId = subAdminSession ? getSubAdminPublicProfileId(subAdminSession) : '';
-    const activeGoogleUid = isVerifiedGoogleUser(auth.currentUser) ? auth.currentUser?.uid : undefined;
     setSubAdminSession(null);
     localStorage.removeItem('clipzone_sub_admin_session');
     setAllActivationKeys([]);
     setShowAdminMenu(false);
     setShowAdminDashboard(false);
     showToast('Sub-Admin मोडबाट लगआउट गरियो (Logged out of Sub-Admin mode)', 'info');
-
-    if (activeGoogleUid) {
-      try {
-        await deleteDoc(doc(db, 'sub_admins_by_uid', activeGoogleUid));
-      } catch {}
-    }
 
     if (activeCode) {
       try {
@@ -1450,7 +1420,7 @@ export default function App() {
     setShowAdminDashboard(false);
     showToast('Logged out of Admin mode', 'info');
 
-    if (currentSessionId && isFirebaseUserAdmin(auth.currentUser)) {
+    if (currentSessionId) {
       try {
         const snap = await getDoc(doc(db, 'system', 'admin_session'));
         if (snap.exists() && snap.data()?.activeSessionId === currentSessionId) {
@@ -1473,9 +1443,9 @@ export default function App() {
     }
   };
 
-  // Realtime enforcement: Single-device Admin Login (only for verified Google Main Admin)
+  // Realtime enforcement: Single-device Admin Login
   useEffect(() => {
-    if (!isFirebaseUserAdmin(currentUser)) return;
+    if (!isAdminActivated) return;
     const unsubAdminSession = onSnapshot(doc(db, 'system', 'admin_session'), (snap) => {
       if (!snap.exists()) return;
       const data = snap.data();
@@ -1701,18 +1671,24 @@ export default function App() {
         lastFetchedAuthUidRef.current = null;
         try {
           const localName = localStorage.getItem('clipzone_student_name');
-          if (localName) {
-            const virtualUser = getOrCreateLocalUser(localName);
-            setCurrentUser(virtualUser as any);
+          const activeCodes = JSON.parse(localStorage.getItem('clipzone_active_codes') || '[]');
+          const localActivated = JSON.parse(localStorage.getItem('clipzone_local_activated_courses') || '[]');
+          const localKeys = JSON.parse(localStorage.getItem('clipzone_activated_keys_info') || '[]');
+          let resolvedUser: any = null;
+          if (localName || (Array.isArray(activeCodes) && activeCodes.length > 0)) {
+            resolvedUser = getOrCreateLocalUser(localName || 'Student Learner');
+            setCurrentUser(resolvedUser);
           }
           // Always preserve activated courses from persistent local storage so student is never auto-logged out
-          const localActivated = JSON.parse(localStorage.getItem('clipzone_local_activated_courses') || '[]');
           if (Array.isArray(localActivated) && localActivated.length > 0) {
             setActiveCourseIds(localActivated);
           }
-          const localKeys = JSON.parse(localStorage.getItem('clipzone_activated_keys_info') || '[]');
           if (Array.isArray(localKeys) && localKeys.length > 0) {
             setUserActivationKeys(localKeys);
+          }
+          if (resolvedUser) {
+            lastFetchedAuthUidRef.current = resolvedUser.uid;
+            fetchUserActiveKeys(resolvedUser);
           }
         } catch (e) {}
         setAuthLoading(false);
@@ -2113,12 +2089,12 @@ export default function App() {
         }
       }
 
-      // 2. If user is a registered non-anonymous account (e.g. Google), check claimed keys
-      if (user && user.uid && !user.uid.startsWith('local_') && !user.isAnonymous) {
+      // 2. Check additional activation keys linked to this student UID
+      if (currentUid && !currentUid.startsWith('local_') && currentUid !== 'local_student') {
         try {
           const q = query(
             collection(db, 'activation_keys'),
-            where('claimedByUid', '==', user.uid)
+            where('claimedByUid', '==', currentUid)
           );
           const qSnap = await getDocs(q);
           qSnap.forEach((docSnap) => {
@@ -2202,57 +2178,20 @@ export default function App() {
     }
   };
 
-  const isGoogleAdminVerified = isFirebaseUserAdmin(currentUser);
-  const isVerifiedSubAdminCloud = Boolean(
-    !isGoogleAdminVerified &&
-    subAdminSession?.status === 'active' &&
-    isVerifiedGoogleUser(currentUser)
-  );
-
-  // Verify Google Admin Sign-In and bootstrap /admins/{uid} doc for protected Firestore rules
-  const handleVerifyGoogleAdmin = async () => {
-    try {
-      const result = await signInWithPopup(auth, googleProvider);
-      const user = result.user;
-      if (!isFirebaseUserAdmin(user)) {
-        showToast('This Google account is not authorized as Main Admin.', 'error');
-        return;
-      }
-      await setDoc(
-        doc(db, 'admins', user.uid),
-        {
-          uid: user.uid,
-          email: (user.email || '').toLowerCase(),
-          role: 'main_admin',
-          createdAt: Date.now(),
-          updatedAt: Date.now(),
-        },
-        { merge: true }
-      ).catch((err) => {
-        reportFirestoreNonFatal('bootstrap admins/{uid}', err);
-      });
-      setCurrentUser(user);
-      await handleActivateAdminSession();
-      showToast('Google Admin account verified for cloud database!', 'success');
-    } catch (err) {
-      showToast(formatFirebaseAuthError(err, 'Google Admin verification failed.'), 'error');
-    }
-  };
-
-  // Fetch keys for verified Main Admin (all keys) or verified Course Sub-Admin (strictly scoped)
+  // Fetch keys for active Main Admin (all keys) or active Course Sub-Admin (strictly scoped)
   const fetchAdminKeys = async () => {
-    const mainAdminCloud = isFirebaseUserAdmin(auth.currentUser || currentUser);
+    const mainAdminActive = Boolean(isAdminActivated);
     const subCourseId =
-      !mainAdminCloud && subAdminSession?.status === 'active' && isVerifiedGoogleUser(auth.currentUser || currentUser)
+      !mainAdminActive && subAdminSession?.status === 'active'
         ? subAdminSession.courseId
         : '';
 
-    if (!mainAdminCloud && !subCourseId) {
+    if (!mainAdminActive && !subCourseId) {
       return;
     }
 
     let cachedKeys: any[] = [];
-    if (mainAdminCloud) {
+    if (mainAdminActive) {
       const cached = localStorage.getItem('clipzone_admin_keys_cache');
       if (cached) {
         try {
@@ -2268,7 +2207,7 @@ export default function App() {
     setIsAdminLoadingKeys(true);
 
     try {
-      const keysRef = mainAdminCloud
+      const keysRef = mainAdminActive
         ? collection(db, 'activation_keys')
         : query(collection(db, 'activation_keys'), where('courseId', '==', subCourseId));
 
@@ -2281,12 +2220,12 @@ export default function App() {
 
       firestoreKeys.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
       setAllActivationKeys(firestoreKeys);
-      if (mainAdminCloud) {
+      if (mainAdminActive) {
         localStorage.setItem('clipzone_admin_keys_cache', JSON.stringify(firestoreKeys));
       }
     } catch (err: any) {
       reportFirestoreNonFatal('Failed loading keys for admin', err);
-      if (mainAdminCloud && cachedKeys.length > 0) {
+      if (mainAdminActive && cachedKeys.length > 0) {
         setAllActivationKeys(cachedKeys);
       }
     } finally {
@@ -2294,22 +2233,21 @@ export default function App() {
     }
   };
 
-  // Realtime listeners for activation_keys & sub_admins strictly gated on verified Google Auth
+  // Realtime listeners for activation_keys & sub_admins
   useEffect(() => {
-    const activeAuthUser = auth.currentUser || currentUser;
-    const mainAdminCloud = isFirebaseUserAdmin(activeAuthUser);
+    const mainAdminActive = Boolean(isAdminActivated);
     const subCourseId =
-      !mainAdminCloud && subAdminSession?.status === 'active' && isVerifiedGoogleUser(activeAuthUser)
+      !mainAdminActive && subAdminSession?.status === 'active'
         ? subAdminSession.courseId
         : '';
 
-    if (!mainAdminCloud && !subCourseId) {
+    if (!mainAdminActive && !subCourseId) {
       return;
     }
 
     fetchAdminKeys();
 
-    const keysQuery = mainAdminCloud
+    const keysQuery = mainAdminActive
       ? collection(db, 'activation_keys')
       : query(collection(db, 'activation_keys'), where('courseId', '==', subCourseId));
 
@@ -2320,7 +2258,7 @@ export default function App() {
       });
       keys.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
       setAllActivationKeys(keys);
-      if (mainAdminCloud) {
+      if (mainAdminActive) {
         localStorage.setItem('clipzone_admin_keys_cache', JSON.stringify(keys));
       }
     }, (err) => {
@@ -2328,7 +2266,7 @@ export default function App() {
     });
 
     let unsubSubAdmins: (() => void) | null = null;
-    if (mainAdminCloud) {
+    if (mainAdminActive) {
       unsubSubAdmins = onSnapshot(collection(db, 'sub_admins'), (snapshot) => {
         const list: SubAdminAccount[] = [];
         snapshot.forEach((docSnap) => {
@@ -2384,11 +2322,11 @@ export default function App() {
       unsubKeys();
       if (unsubSubAdmins) unsubSubAdmins();
     };
-  }, [isGoogleAdminVerified, isVerifiedSubAdminCloud, currentUser?.uid, currentUser?.email, subAdminSession?.code, subAdminSession?.courseId]);
+  }, [isAdminActivated, subAdminSession?.status, subAdminSession?.code, subAdminSession?.courseId]);
 
   // Public active Sub-Admin profiles listener (reads ONLY non-secret /sub_admin_profiles collection)
   useEffect(() => {
-    if (isGoogleAdminVerified) {
+    if (isAdminActivated) {
       setActiveSubAdmins([]);
       return;
     }
@@ -2407,7 +2345,7 @@ export default function App() {
     } catch (e) {
       reportFirestoreNonFatal('Setup sub_admin_profiles listener', e);
     }
-  }, [isGoogleAdminVerified]);
+  }, [isAdminActivated]);
 
   const handleStudentLogout = async () => {
     // Save active codes string before clearing storage
@@ -2537,27 +2475,14 @@ export default function App() {
     }
   };
 
-  // Lookup & verify a Course Sub-Admin code in Firestore (requires verified Google Sign-In)
+  // Lookup & verify a Course Sub-Admin code in Firestore (Course-Code-Only)
   const tryActivateSubAdminByCode = async (
-    rawInput: string,
-    verifiedUserArg?: FirebaseUser | null
+    rawInput: string
   ): Promise<'activated' | 'disabled' | 'not_found'> => {
     const cleaned = extractAndCleanCode(rawInput);
     const rawUpper = rawInput.trim().toUpperCase();
     const candidates = Array.from(new Set([cleaned, rawUpper].filter(Boolean)));
     if (candidates.length === 0) return 'not_found';
-
-    let activeUser = verifiedUserArg || (isVerifiedGoogleUser(auth.currentUser) ? auth.currentUser : null);
-    if (!activeUser && candidates.some((c) => c.startsWith('SUB-'))) {
-      try {
-        const cred = await signInWithPopup(auth, googleProvider);
-        activeUser = cred.user;
-        setCurrentUser(activeUser);
-      } catch (authErr) {
-        showToast(formatFirebaseAuthError(authErr, 'Google Sign-In is required for Sub-Admin access.'), 'error');
-        return 'not_found';
-      }
-    }
 
     let foundSub: SubAdminAccount | null = null;
     let checkedRemote = false;
@@ -2594,18 +2519,7 @@ export default function App() {
       return 'disabled';
     }
 
-    if (!activeUser || !isVerifiedGoogleUser(activeUser)) {
-      try {
-        const cred = await signInWithPopup(auth, googleProvider);
-        activeUser = cred.user;
-        setCurrentUser(activeUser);
-      } catch (authErr) {
-        showToast(formatFirebaseAuthError(authErr, 'Google Sign-In is required to verify Sub-Admin access.'), 'error');
-        return 'not_found';
-      }
-    }
-
-    await handleActivateSubAdminSession(foundSub, activeUser);
+    await handleActivateSubAdminSession(foundSub);
     return 'activated';
   };
 
@@ -2616,30 +2530,6 @@ export default function App() {
     const cleaned = extractAndCleanCode(raw);
     const isValid = (await verifyAdminSecret(code)) || (await verifyAdminSecret(raw));
     if (isValid) {
-      if (!isFirebaseUserAdmin(auth.currentUser)) {
-        try {
-          const result = await signInWithPopup(auth, googleProvider);
-          if (!isFirebaseUserAdmin(result.user)) {
-            showToast('Please sign in with an authorized Main Admin Google account.', 'error');
-            return;
-          }
-          await setDoc(
-            doc(db, 'admins', result.user.uid),
-            {
-              uid: result.user.uid,
-              email: (result.user.email || '').toLowerCase(),
-              role: 'main_admin',
-              createdAt: Date.now(),
-              updatedAt: Date.now(),
-            },
-            { merge: true }
-          ).catch(() => {});
-          setCurrentUser(result.user);
-        } catch (err) {
-          showToast(formatFirebaseAuthError(err, 'Google Sign-In failed for Admin verification.'), 'error');
-          return;
-        }
-      }
       await handleActivateAdminSession();
       setShowAdminLoginModal(false);
       setAdminCodeInput('');
@@ -2665,39 +2555,25 @@ export default function App() {
     showToast('Invalid activation key. Please try again.', 'error');
   };
 
-  // UNIFIED STUDENT GOOGLE SIGN-IN + COURSE CODE MERGE (supports forgotten codes on returning Gmail)
-  const handleGoogleCourseSignIn = async (rawCodeInput?: string): Promise<boolean> => {
+  // COURSE-CODE-ONLY LOGIN & COURSE UNLOCK (supports Student CLIP-*/FREE-*, Sub-Admin SUB-*, and Admin secret codes)
+  const handleCourseCodeLogin = async (rawCodeInput?: string): Promise<boolean> => {
     const rawInput = (rawCodeInput !== undefined ? rawCodeInput : activationCodeInput) || '';
-    const cleanCode = extractAndCleanCode(rawInput);
+    const validation = validateCourseCodeInput(rawInput);
 
-    // Handle Main Admin secret code or Sub-Admin code if typed directly into Course Code field
-    if (cleanCode) {
+    if (validation.ok === false) {
+      setAuthError(validation.message);
+      showToast(validation.message, 'error');
+      return false;
+    }
+
+    const cleanCode = extractAndCleanCode(rawInput) || validation.code;
+    setAuthError('');
+    setIsActivating(true);
+
+    try {
+      // 1. Check if Main Admin secret code was entered
       const isSecretAdmin = (await verifyAdminSecret(cleanCode)) || (await verifyAdminSecret(rawInput));
       if (isSecretAdmin) {
-        if (!isFirebaseUserAdmin(auth.currentUser)) {
-          try {
-            const cred = await signInWithPopup(auth, googleProvider);
-            if (!isFirebaseUserAdmin(cred.user)) {
-              showToast('Please sign in with an authorized Main Admin Google account.', 'error');
-              return false;
-            }
-            await setDoc(
-              doc(db, 'admins', cred.user.uid),
-              {
-                uid: cred.user.uid,
-                email: (cred.user.email || '').toLowerCase(),
-                role: 'main_admin',
-                createdAt: Date.now(),
-                updatedAt: Date.now(),
-              },
-              { merge: true }
-            ).catch(() => {});
-            setCurrentUser(cred.user);
-          } catch (err) {
-            showToast(formatFirebaseAuthError(err, 'Google Sign-In failed.'), 'error');
-            return false;
-          }
-        }
         await handleActivateAdminSession();
         setActivationCodeInput('');
         setShowCodeInputModal(false);
@@ -2708,6 +2584,7 @@ export default function App() {
         return true;
       }
 
+      // 2. Check if Sub-Admin code was entered
       if (cleanCode.startsWith('SUB-')) {
         const subStatus = await tryActivateSubAdminByCode(rawInput);
         if (subStatus === 'activated') {
@@ -2721,158 +2598,16 @@ export default function App() {
         }
         if (subStatus === 'disabled') return false;
       }
-    }
 
-    setAuthError('');
-    setIsActivating(true);
-    try {
-      const credential = await signInWithPopup(auth, googleProvider);
-      const googleUser = credential.user;
-      if (!isVerifiedGoogleUser(googleUser)) {
-        await signOut(auth).catch(() => {});
-        const msg = 'Please verify your Google account email to continue.';
-        setAuthError(msg);
-        showToast(msg, 'error');
-        return false;
-      }
-
-      const googleEmail = (googleUser.email || '').trim().toLowerCase();
-      const googleName = cleanRealName(googleUser.displayName) || (googleEmail.split('@')[0] || 'Student');
+      // 3. Direct student activation key lookup in Firestore
       const deviceId = getOrCreateDeviceId();
-
-      // Lookup existing active linked keys for this Gmail UID / Email
-      const linkedActiveKeys: Array<{ id: string; data: Record<string, any> }> = [];
-      const seenLinkedIds = new Set<string>();
-      const collectLinkedSnap = (snap: any) => {
-        snap?.forEach((dSnap: any) => {
-          if (seenLinkedIds.has(dSnap.id)) return;
-          const kData = dSnap.data();
-          const durMs =
-            kData?.duration === '1day'
-              ? 24 * 60 * 60 * 1000
-              : kData?.duration === '1month'
-              ? 30 * 24 * 60 * 60 * 1000
-              : 365 * 24 * 60 * 60 * 1000;
-          const expAt = kData?.expiresAt || (kData?.claimedAt ? kData.claimedAt + durMs : 0);
-          const expired = kData?.status === 'expired' || (expAt > 0 && Date.now() > expAt);
-          if (kData?.status === 'used' && !expired && kData?.status !== 'deleted') {
-            seenLinkedIds.add(dSnap.id);
-            linkedActiveKeys.push({ id: dSnap.id, data: kData });
-          }
-        });
-      };
-
-      try {
-        const uidSnap = await getDocs(
-          query(collection(db, 'activation_keys'), where('claimedByUid', '==', googleUser.uid))
-        );
-        collectLinkedSnap(uidSnap);
-      } catch {}
-
-      if (googleEmail) {
-        try {
-          const emailSnap = await getDocs(
-            query(collection(db, 'activation_keys'), where('claimedByEmail', '==', googleEmail))
-          );
-          collectLinkedSnap(emailSnap);
-        } catch {}
-      }
-
-      const decision = resolveGoogleCourseLoginDecision({
-        rawCourseCode: cleanCode,
-        linkedActiveKeyCount: linkedActiveKeys.length,
-        isMainAdmin: isMainAdminEmail(googleEmail),
-      });
-
-      if (decision.action === 'require_course_code') {
-        await signOut(auth).catch(() => {});
-        setCurrentUser(null);
-        setAuthError(decision.message);
-        showToast(decision.message, 'error');
-        return false;
-      }
-
-      if (decision.action === 'admin_bypass') {
-        await setDoc(
-          doc(db, 'admins', googleUser.uid),
-          {
-            uid: googleUser.uid,
-            email: googleEmail,
-            role: 'main_admin',
-            createdAt: Date.now(),
-            updatedAt: Date.now(),
-          },
-          { merge: true }
-        ).catch(() => {});
-        setCurrentUser(googleUser);
-        await handleActivateAdminSession();
-        setShowCodeInputModal(false);
-        showToast('Signed in with Main Admin Google account!', 'success');
-        return true;
-      }
-
-      if (decision.action === 'restore_linked_courses') {
-        const now = Date.now();
-        const restoredCodes: string[] = [];
-        const restoredCourseIds: string[] = [];
-        const restoredKeyInfos: any[] = [];
-
-        for (const item of linkedActiveKeys) {
-          restoredCodes.push(item.id);
-          if (item.data.courseId && !restoredCourseIds.includes(item.data.courseId)) {
-            restoredCourseIds.push(item.data.courseId);
-          }
-          restoredKeyInfos.push({ id: item.id, code: item.id, ...item.data });
-          await updateDoc(doc(db, 'activation_keys', item.id), {
-            claimedByUid: googleUser.uid,
-            claimedByEmail: googleEmail,
-            activeDeviceId: deviceId,
-            deviceClaimedAt: now,
-            forceLogoutAt: 0,
-          }).catch(() => {});
-        }
-
-        const primaryName =
-          cleanRealName(linkedActiveKeys[0]?.data?.studentName) ||
-          cleanRealName(linkedActiveKeys[0]?.data?.claimedByName) ||
-          googleName;
-        const savedAvatar =
-          linkedActiveKeys.find((k) => typeof k.data?.studentAvatar === 'string' && k.data.studentAvatar)?.data?.studentAvatar ||
-          googleUser.photoURL ||
-          '';
-
-        localStorage.setItem('clipzone_student_uid', googleUser.uid);
-        localStorage.setItem('clipzone_student_name', primaryName);
-        localStorage.setItem('clipzone_session_login_time', String(now));
-        localStorage.setItem('clipzone_last_session_reset', String(now));
-        localStorage.setItem('clipzone_active_codes', JSON.stringify(restoredCodes));
-        localStorage.setItem('clipzone_local_activated_courses', JSON.stringify(restoredCourseIds));
-        localStorage.setItem('clipzone_activated_keys_info', JSON.stringify(restoredKeyInfos));
-        if (savedAvatar) {
-          setUserAvatar(savedAvatar);
-          localStorage.setItem('clipzone_student_avatar', savedAvatar);
-        }
-        setAuthName(primaryName);
-        setCurrentUser(googleUser);
-        setUserActivationKeys(restoredKeyInfos);
-        setActiveCourseIds(restoredCourseIds);
-        setActivationCodeInput('');
-        setShowCodeInputModal(false);
-        setShowProfileModal(false);
-        await fetchUserActiveKeys(googleUser);
-        showToast(`Welcome back ${primaryName}! Your enrolled courses are ready.`, 'success');
-        return true;
-      }
-
-      // decision.action === 'claim_code'
-      const targetCode = decision.code;
-      const keyDocRef = doc(db, 'activation_keys', targetCode);
+      const keyDocRef = doc(db, 'activation_keys', cleanCode);
       let keyData: any = null;
       let checkedFirestore = false;
       let existsInFirestore = false;
 
       try {
-        const timeoutPromise = new Promise((_, reject) => setTimeout(() => reject(new Error('TIMEOUT')), 3500));
+        const timeoutPromise = new Promise((_, reject) => setTimeout(() => reject(new Error('TIMEOUT')), 4000));
         const keyDocSnap: any = await Promise.race([getDoc(keyDocRef), timeoutPromise]);
         if (keyDocSnap && typeof keyDocSnap.exists === 'function') {
           checkedFirestore = true;
@@ -2882,15 +2617,7 @@ export default function App() {
           }
         }
       } catch (dbErr: any) {
-        if (dbErr?.code === 'permission-denied') {
-          await signOut(auth).catch(() => {});
-          setCurrentUser(null);
-          const msg = 'This course code is already linked to another Gmail account.';
-          setAuthError(msg);
-          showToast(msg, 'error');
-          return false;
-        }
-        reportFirestoreNonFatal('Google course key lookup', dbErr);
+        reportFirestoreNonFatal('Course code lookup', dbErr);
       }
 
       if (!checkedFirestore) {
@@ -2900,31 +2627,13 @@ export default function App() {
           if (cachedKeysStr) cachedKeys = JSON.parse(cachedKeysStr);
         } catch {}
         keyData =
-          cachedKeys.find((k: any) => (k.code || k.id) === targetCode) ||
-          allActivationKeys.find((k: any) => (k.code || k.id) === targetCode) ||
+          cachedKeys.find((k: any) => (k.code || k.id) === cleanCode) ||
+          allActivationKeys.find((k: any) => (k.code || k.id) === cleanCode) ||
           null;
       }
 
       if (!keyData || (checkedFirestore && !existsInFirestore) || keyData.status === 'deleted') {
-        if (linkedActiveKeys.length === 0) {
-          await signOut(auth).catch(() => {});
-          setCurrentUser(null);
-        }
         const msg = 'Invalid or deleted course code. Please check your code and try again.';
-        setAuthError(msg);
-        showToast(msg, 'error');
-        return false;
-      }
-
-      // Check ownership against existing Gmail link
-      const existingEmail = typeof keyData.claimedByEmail === 'string' ? keyData.claimedByEmail.trim().toLowerCase() : '';
-      const hasLinkedGmail = existingEmail.includes('@');
-      if (hasLinkedGmail && existingEmail !== googleEmail && keyData.claimedByUid && keyData.claimedByUid !== googleUser.uid) {
-        if (linkedActiveKeys.length === 0) {
-          await signOut(auth).catch(() => {});
-          setCurrentUser(null);
-        }
-        const msg = 'This course code is already linked to a different Gmail account.';
         setAuthError(msg);
         showToast(msg, 'error');
         return false;
@@ -2940,44 +2649,30 @@ export default function App() {
       const isAlreadyExpired = keyData?.status === 'expired' || (calculatedExpiresAt > 0 && Date.now() > calculatedExpiresAt);
 
       if (isAlreadyExpired) {
-        if (linkedActiveKeys.length === 0) {
-          await signOut(auth).catch(() => {});
-          setCurrentUser(null);
-        }
         const msg = 'This course code has expired. Please renew or contact admin.';
         setAuthError(msg);
         showToast(msg, 'error');
         return false;
       }
 
-      if (
-        keyData?.activeDeviceId &&
-        keyData.activeDeviceId !== deviceId &&
-        (!hasLinkedGmail || existingEmail !== googleEmail)
-      ) {
-        if (linkedActiveKeys.length === 0) {
-          await signOut(auth).catch(() => {});
-          setCurrentUser(null);
-        }
+      if (keyData?.activeDeviceId && keyData.activeDeviceId !== deviceId) {
         const msg = 'This course code is already active on another device. Please log out from that device first.';
         setAuthError(msg);
         showToast(msg, 'error');
         return false;
       }
 
-      const keyStudentName =
-        keyData?.studentName && keyData.studentName.trim() !== 'Student Learner'
-          ? keyData.studentName.trim()
-          : '';
-      const assignedStudentName = keyStudentName || googleName;
+      const now = Date.now();
+      const studentUid = getOrCreateCourseStudentUid(cleanCode, keyData?.claimedByUid);
+      const keyStudentName = cleanRealName(keyData?.studentName) || cleanRealName(keyData?.claimedByName);
+      const assignedStudentName = keyStudentName || cleanRealName(authName) || 'Student Learner';
       const unlockedCourseId = keyData?.courseId || (courses && courses[0]?.id) || 'course-1';
       const unlockedCourseTitle = keyData?.courseTitle || (courses && courses[0]?.title) || 'Premiere Pro Course';
-      const now = Date.now();
 
       const savedKeyAvatar =
         typeof keyData?.studentAvatar === 'string' && keyData.studentAvatar ? keyData.studentAvatar : '';
       const currentLocalAvatar = userAvatar || localStorage.getItem('clipzone_student_avatar') || '';
-      const resolvedStudentAvatar = savedKeyAvatar || currentLocalAvatar || googleUser.photoURL || '';
+      const resolvedStudentAvatar = savedKeyAvatar || currentLocalAvatar || '';
       if (resolvedStudentAvatar) {
         setUserAvatar(resolvedStudentAvatar);
         try {
@@ -2985,20 +2680,26 @@ export default function App() {
         } catch {}
       }
 
+      const virtualStudentUser = {
+        uid: studentUid,
+        displayName: assignedStudentName,
+        isAnonymous: false,
+        email: null,
+      } as unknown as FirebaseUser;
+
       setAuthName(assignedStudentName);
-      setCurrentUser(googleUser);
+      setCurrentUser(virtualStudentUser);
       localStorage.setItem('clipzone_student_name', assignedStudentName);
-      localStorage.setItem('clipzone_student_uid', googleUser.uid);
+      localStorage.setItem('clipzone_student_uid', studentUid);
 
       const updatePayload: Record<string, any> = {
         status: 'used',
         activeDeviceId: deviceId,
         deviceClaimedAt: now,
         forceLogoutAt: 0,
-        claimedByUid: googleUser.uid,
-        claimedByEmail: googleEmail,
-        claimedByName: googleName,
-        originalOwnerUid: keyData.originalOwnerUid || googleUser.uid,
+        claimedByUid: studentUid,
+        claimedByName: assignedStudentName,
+        originalOwnerUid: keyData.originalOwnerUid || studentUid,
         studentName: assignedStudentName,
       };
       if (!keyData.claimedAt) {
@@ -3014,12 +2715,12 @@ export default function App() {
 
       await Promise.race([
         updateDoc(keyDocRef, updatePayload),
-        new Promise((_, reject) => setTimeout(() => reject(new Error('UPDATE_TIMEOUT')), 3000)),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('UPDATE_TIMEOUT')), 3500)),
       ]).catch((dbErr) => {
-        reportFirestoreNonFatal('merge key to Gmail', dbErr);
+        reportFirestoreNonFatal('claim course key', dbErr);
       });
 
-      // Link/ensure conversation document exists for assigned Course Sub-Admin ONLY (using non-secret sub_admin_profiles)
+      // Ensure support conversation document exists for assigned Course Sub-Admin
       try {
         const normTitle = (v?: string) => (v || '').replace(/\s+/g, ' ').trim().toLowerCase();
         const unlockedAliases =
@@ -3052,7 +2753,7 @@ export default function App() {
         }
         if (matchedSub) {
           const profileId = getSubAdminPublicProfileId(matchedSub);
-          const subConvId = `substudent__${profileId}__${googleUser.uid}`;
+          const subConvId = `substudent__${profileId}__${studentUid}`;
           const convDocRef = doc(db, 'support_conversations', subConvId);
           const safeAvatar =
             resolvedStudentAvatar && resolvedStudentAvatar.length <= 200000
@@ -3062,9 +2763,8 @@ export default function App() {
           const existingConvSnap = await getDoc(convDocRef).catch(() => null);
           if (existingConvSnap?.exists()) {
             updateDoc(convDocRef, {
-              ownerUid: googleUser.uid,
+              ownerUid: studentUid,
               userName: assignedStudentName,
-              userEmail: googleEmail,
               ...(safeAvatar ? { userAvatar: safeAvatar } : {}),
               subAdminProfileId: profileId,
               ...(matchedSub.activeUid ? { subAdminUid: matchedSub.activeUid } : {}),
@@ -3076,10 +2776,9 @@ export default function App() {
           } else {
             setDoc(convDocRef, {
               id: subConvId,
-              userId: googleUser.uid,
-              ownerUid: googleUser.uid,
+              userId: studentUid,
+              ownerUid: studentUid,
               userName: assignedStudentName,
-              userEmail: googleEmail,
               ...(safeAvatar ? { userAvatar: safeAvatar } : {}),
               channelType: 'student_subadmin',
               subAdminProfileId: profileId,
@@ -3112,21 +2811,20 @@ export default function App() {
       localStorage.setItem('clipzone_last_session_reset', String(now));
 
       const activeCodes = JSON.parse(localStorage.getItem('clipzone_active_codes') || '[]');
-      if (!activeCodes.includes(targetCode)) {
-        activeCodes.push(targetCode);
+      if (!activeCodes.includes(cleanCode)) {
+        activeCodes.push(cleanCode);
         localStorage.setItem('clipzone_active_codes', JSON.stringify(activeCodes));
       }
 
       const effectiveClaimedAt = Number(keyData?.claimedAt || now);
       const keyExp = keyData?.expiresAt || (effectiveClaimedAt + durationMs);
       const newKeyObj = {
-        id: targetCode,
-        code: targetCode,
+        id: cleanCode,
+        code: cleanCode,
         courseId: unlockedCourseId,
         courseTitle: unlockedCourseTitle,
         studentName: assignedStudentName,
-        claimedByEmail: googleEmail,
-        claimedByUid: googleUser.uid,
+        claimedByUid: studentUid,
         claimedAt: effectiveClaimedAt,
         expiresAt: keyExp,
         duration: keyData?.duration || '1year',
@@ -3134,22 +2832,21 @@ export default function App() {
       };
 
       const localKeysInfo = JSON.parse(localStorage.getItem('clipzone_activated_keys_info') || '[]');
-      const updatedKeysInfo = [newKeyObj, ...localKeysInfo.filter((k: any) => k.courseId !== unlockedCourseId && k.code !== targetCode)];
+      const updatedKeysInfo = [newKeyObj, ...localKeysInfo.filter((k: any) => k.courseId !== unlockedCourseId && k.code !== cleanCode)];
       localStorage.setItem('clipzone_activated_keys_info', JSON.stringify(updatedKeysInfo));
       setUserActivationKeys(updatedKeysInfo);
 
       try {
         const adminCache = JSON.parse(localStorage.getItem('clipzone_admin_keys_cache') || '[]');
         const updatedAdminCache = adminCache.map((k: any) =>
-          (k.code || k.id) === targetCode
+          (k.code || k.id) === cleanCode
             ? {
                 ...k,
                 status: 'used',
                 activeDeviceId: deviceId,
                 studentName: assignedStudentName,
-                claimedByEmail: googleEmail,
-                claimedByName: googleName,
-                claimedByUid: googleUser.uid,
+                claimedByName: assignedStudentName,
+                claimedByUid: studentUid,
                 claimedAt: effectiveClaimedAt
               }
             : k
@@ -3158,15 +2855,15 @@ export default function App() {
         setAllActivationKeys(updatedAdminCache);
       } catch {}
 
-      showToast(`नमस्ते ${assignedStudentName}! कोर्स "${unlockedCourseTitle || 'Your Course'}" सफलतापूर्वक Gmail मा लिंक र अनलक भयो! 🎉`, 'success');
+      showToast(`नमस्ते ${assignedStudentName}! कोर्स "${unlockedCourseTitle || 'Your Course'}" सफलतापूर्वक अनलक भयो! 🎉`, 'success');
       setActivationCodeInput('');
       setShowCodeInputModal(false);
       setShowProfileModal(false);
 
-      await fetchUserActiveKeys(googleUser);
+      await fetchUserActiveKeys(virtualStudentUser);
       return true;
     } catch (err) {
-      const msg = formatFirebaseAuthError(err, 'Google Sign-In failed. Please try again.');
+      const msg = err instanceof Error ? err.message : 'Course login failed. Please try again.';
       setAuthError(msg);
       showToast(msg, 'error');
       return false;
@@ -3175,10 +2872,10 @@ export default function App() {
     }
   };
 
-  // ACTIVATE / CLAIM SECRET KEY (routes through Google Sign-In & course merge)
+  // ACTIVATE / CLAIM SECRET KEY (Course-Code-Only)
   const handleClaimActivationCode = async (e: FormEvent) => {
     e.preventDefault();
-    await handleGoogleCourseSignIn(activationCodeInput);
+    await handleCourseCodeLogin(activationCodeInput);
   };
 
   // ADMIN & SUB-ADMIN ACTIVATION KEY GENERATION HANDLER
@@ -4028,34 +3725,14 @@ export default function App() {
     const now = Date.now();
     const deviceId = getOrCreateDeviceId();
 
-    let activeUser: any = isVerifiedGoogleUser(auth.currentUser) ? auth.currentUser : null;
-    if (!activeUser) {
-      try {
-        const cred = await signInWithPopup(auth, googleProvider);
-        activeUser = cred.user;
-      } catch (authErr) {
-        showToast(formatFirebaseAuthError(authErr, 'Google Sign-In is required to enroll.'), 'error');
-        return;
-      }
-    }
+    const permanentStudentUid = getOrCreateCourseStudentUid(course.id);
 
-    if (activeUser && activeUser.uid && !activeUser.uid.startsWith('local_') && auth.currentUser) {
-      try {
-        await updateProfile(auth.currentUser, { displayName: cleanName });
-      } catch {
-        // Ignore profile update failures
-      }
-    }
-
-    const permanentStudentUid =
-      (activeUser?.uid && !String(activeUser.uid).startsWith('local_') ? activeUser.uid : '') ||
-      localStorage.getItem('clipzone_student_uid') ||
-      activeUser?.uid ||
-      `local_${Math.random().toString(36).substring(2, 11)}`;
-
-    if (activeUser) {
-      setCurrentUser({ ...activeUser, displayName: cleanName });
-    }
+    setCurrentUser({
+      uid: permanentStudentUid,
+      displayName: cleanName,
+      isAnonymous: false,
+      email: null,
+    } as unknown as FirebaseUser);
     setAuthName(cleanName);
     try {
       localStorage.setItem('clipzone_student_name', cleanName);
@@ -4083,8 +3760,7 @@ export default function App() {
       studentName: cleanName,
       studentPhone: cleanPhone,
       claimedByName: cleanName,
-      claimedByEmail:
-        activeUser?.email && !activeUser.isAnonymous ? activeUser.email : cleanPhone,
+      claimedByEmail: cleanPhone,
       claimedByUid: permanentStudentUid,
       activeDeviceId: deviceId,
       deviceClaimedAt: now,
@@ -4106,28 +3782,23 @@ export default function App() {
       console.warn('Free enrollment key cloud sync deferred/offline:', err);
     }
 
-    if (auth.currentUser?.uid) {
-      try {
-        const reqRef = doc(collection(db, 'course_requests'));
-        await setDoc(reqRef, {
-          id: reqRef.id,
-          userId: auth.currentUser.uid,
-          userEmail:
-            auth.currentUser.email && !auth.currentUser.isAnonymous
-              ? auth.currentUser.email
-              : cleanPhone,
-          courseId: course.id,
-          courseTitle: course.title,
-          coursePrice: 'FREE',
-          fullName: cleanName,
-          phone: cleanPhone,
-          status: 'accepted',
-          requestedAt: now,
-          createdAt: now,
-        });
-      } catch {
-        // Non-fatal enrollment log
-      }
+    try {
+      const reqRef = doc(collection(db, 'course_requests'));
+      await setDoc(reqRef, {
+        id: reqRef.id,
+        userId: permanentStudentUid,
+        userEmail: cleanPhone,
+        courseId: course.id,
+        courseTitle: course.title,
+        coursePrice: 'FREE',
+        fullName: cleanName,
+        phone: cleanPhone,
+        status: 'accepted',
+        requestedAt: now,
+        createdAt: now,
+      });
+    } catch {
+      // Non-fatal enrollment log
     }
 
     // Update local persistent storage before updating activeCourseIds state
@@ -4501,7 +4172,7 @@ export default function App() {
   const [subAdminUnreadCount, setSubAdminUnreadCount] = useState(0);
 
   // Role-based admin checks (Main Admin vs Course Sub-Admin) & course activation checks
-  const isMainAdmin = Boolean(isAdminActivated || isFirebaseUserAdmin(currentUser));
+  const isMainAdmin = Boolean(isAdminActivated);
   const isSubAdmin = Boolean(!isMainAdmin && subAdminSession && subAdminSession.status === 'active');
   const isUserAdminSession = Boolean(isMainAdmin || isSubAdmin);
   const subAdminAssignedCourse = useMemo(
@@ -4843,9 +4514,9 @@ export default function App() {
     }
   }, [isCourseActiveUser, currentView, canSubAdminAccessLive, isMainAdmin]);
 
-  // 1. Real-time listener for Main Admin: tracks ONLY Sub-Admin messages (requires verified Google Admin)
+  // 1. Real-time listener for Main Admin: tracks Sub-Admin messages
   useEffect(() => {
-    if (!isGoogleAdminVerified) {
+    if (!isMainAdmin) {
       setAdminUnreadCount(0);
       return;
     }
@@ -4871,11 +4542,11 @@ export default function App() {
     } catch (e) {
       reportFirestoreNonFatal('Setup main admin unread listener', e);
     }
-  }, [isGoogleAdminVerified]);
+  }, [isMainAdmin]);
 
   // 2. Real-time listener for Sub-Admin: tracks unread from Main Admin + unread from own course students
   useEffect(() => {
-    if (!isVerifiedSubAdminCloud || !subAdminSession?.code) {
+    if (!isSubAdmin || !subAdminSession?.code) {
       setSubAdminUnreadCount(0);
       return;
     }
@@ -4914,17 +4585,17 @@ export default function App() {
       unsubMain();
       unsubStudents();
     };
-  }, [isVerifiedSubAdminCloud, subAdminSession?.code]);
+  }, [isSubAdmin, subAdminSession?.code]);
 
   // 3. Real-time listener for Student: tracks unread replies sent by assigned Course Sub-Admin ONLY
   useEffect(() => {
-    if (isUserAdminSession || !isVerifiedGoogleUser(currentUser)) {
+    if (isUserAdminSession || activeCourseIds.length === 0) {
       setStudentUnreadCount(0);
       return;
     }
 
     const activeSubs = activeSubAdmins.filter(s => s.status === 'active');
-    if (activeSubs.length === 0 || activeCourseIds.length === 0) {
+    if (activeSubs.length === 0) {
       setStudentUnreadCount(0);
       return;
     }
@@ -4962,7 +4633,7 @@ export default function App() {
     }
 
     try {
-      const uid = currentUser?.uid;
+      const uid = getOrCreateCourseStudentUid(undefined, currentUser?.uid);
       if (!uid) return;
 
       const unsubs: (() => void)[] = [];
@@ -6294,7 +5965,7 @@ export default function App() {
                     {siteSettings.instituteName || 'HamroLms'} 🇳🇵
                   </h3>
                   <p className="text-xs text-zinc-400 leading-relaxed max-w-sm mx-auto">
-                    नयाँ कोर्स थप्न <strong>Course Code</strong> राख्नुहोस् वा पहिलेकै Gmail बाट सिधै <strong>Continue with Google</strong> क्लिक गर्नुहोस्।
+                    आफ्नो कोर्ष अनलक गर्न र लगइन गर्न तल दिइएको बक्समा <strong>Course Code</strong> राख्नुहोस्।
                   </p>
                 </div>
 
@@ -6308,7 +5979,7 @@ export default function App() {
                   <div className="space-y-2 text-left">
                     <div className="flex items-center justify-between">
                       <label className="block text-xs font-black uppercase text-blue-400 tracking-wider">
-                        Course Code (नयाँ विद्यार्थीको लागि)
+                        Course Code *
                       </label>
                       <button
                         type="button"
@@ -6324,6 +5995,7 @@ export default function App() {
                     <div className="relative flex items-center">
                       <input 
                         type="text"
+                        required
                         value={activationCodeInput}
                         onChange={(e) => setActivationCodeInput(e.target.value.toUpperCase())}
                         onPaste={(e) => {
@@ -6335,7 +6007,7 @@ export default function App() {
                             showToast(`कोड पेस्ट गरियो: ${clean}`, 'success');
                           }
                         }}
-                        placeholder="Course Code (optional for returning users)"
+                        placeholder="Enter your Course Code (e.g. CLIP-XXXX)"
                         autoComplete="off"
                         autoCorrect="off"
                         spellCheck={false}
@@ -6365,31 +6037,22 @@ export default function App() {
                         </button>
                       </div>
                     </div>
-
-                    <p className="text-[11px] text-zinc-400 font-medium">
-                      पहिले नै Google बाट लगइन गरिसक्नुभएको छ र कोड बिर्सनुभएको छ भने कोड खाली छोडेर Continue with Google क्लिक गर्नुहोस्।
-                    </p>
                   </div>
 
                   <button
                     type="submit"
                     disabled={isActivating}
-                    className="w-full bg-white hover:bg-zinc-100 disabled:opacity-50 text-zinc-900 font-bold py-3.5 rounded-2xl text-sm shadow-lg transition cursor-pointer flex items-center justify-center gap-2.5 active:scale-[0.99]"
+                    className="w-full bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 disabled:opacity-50 text-white font-bold py-3.5 rounded-2xl text-sm shadow-lg transition cursor-pointer flex items-center justify-center gap-2.5 active:scale-[0.99]"
                   >
                     {isActivating ? (
                       <>
-                        <span className="w-4 h-4 border-2 border-zinc-800 border-t-transparent rounded-full animate-spin"></span>
-                        <span>Signing in with Google...</span>
+                        <span className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin"></span>
+                        <span>Verifying Course Code...</span>
                       </>
                     ) : (
                       <>
-                        <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                          <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17z" />
-                          <path fill="#34A853" d="M12 24c3.3 0 6.08-1.09 8.1-2.96l-3.88-3.05c-1.09.73-2.49 1.16-4.22 1.16-3.24 0-5.99-2.19-6.97-5.13H1.03v3.14C3.04 21.15 7.21 24 12 24z" />
-                          <path fill="#FBBC05" d="M5.03 14.02c-.25-.73-.39-1.52-.39-2.32s.14-1.59.39-2.32V6.24H1.03C.37 7.56 0 9.04 0 11.7s.37 4.14 1.03 5.46l4-3.14z" />
-                          <path fill="#EA4335" d="M12 4.65c1.79 0 3.41.62 4.68 1.83l3.51-3.51C18.07 1.09 15.3 0 12 0 7.21 0 3.04 2.85 1.03 6.24l4 3.14C6.01 6.84 8.76 4.65 12 4.65z" />
-                        </svg>
-                        <span>Continue with Google</span>
+                        <Key className="w-4 h-4 shrink-0" />
+                        <span>Unlock Course & Login</span>
                       </>
                     )}
                   </button>
@@ -6507,6 +6170,16 @@ export default function App() {
                     <h3 className="text-xs font-bold uppercase tracking-wider text-zinc-400">
                       My Courses
                     </h3>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAuthError('');
+                        setShowCodeInputModal(true);
+                      }}
+                      className="text-xs font-bold text-blue-400 hover:text-blue-300 bg-blue-500/10 hover:bg-blue-500/20 border border-blue-500/30 px-3 py-1 rounded-xl transition cursor-pointer"
+                    >
+                      + Add Code
+                    </button>
                   </div>
 
                   {activeCourseIds.length === 0 ? (
@@ -6514,17 +6187,14 @@ export default function App() {
                       <p className="text-xs text-zinc-400 font-medium">कुनै सक्रिय कोर्ष छैन।</p>
                       <button
                         type="button"
-                        disabled={isActivating}
-                        onClick={() => handleGoogleCourseSignIn('')}
-                        className="bg-white hover:bg-zinc-100 disabled:opacity-50 text-zinc-900 text-xs font-bold px-4 py-2.5 rounded-xl transition cursor-pointer inline-flex items-center gap-2 shadow-sm"
+                        onClick={() => {
+                          setAuthError('');
+                          setShowCodeInputModal(true);
+                        }}
+                        className="bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold px-4 py-2.5 rounded-xl transition cursor-pointer inline-flex items-center gap-2 shadow-sm"
                       >
-                        <svg className="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                          <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17z" />
-                          <path fill="#34A853" d="M12 24c3.3 0 6.08-1.09 8.1-2.96l-3.88-3.05c-1.09.73-2.49 1.16-4.22 1.16-3.24 0-5.99-2.19-6.97-5.13H1.03v3.14C3.04 21.15 7.21 24 12 24z" />
-                          <path fill="#FBBC05" d="M5.03 14.02c-.25-.73-.39-1.52-.39-2.32s.14-1.59.39-2.32V6.24H1.03C.37 7.56 0 9.04 0 11.7s.37 4.14 1.03 5.46l4-3.14z" />
-                          <path fill="#EA4335" d="M12 4.65c1.79 0 3.41.62 4.68 1.83l3.51-3.51C18.07 1.09 15.3 0 12 0 7.21 0 3.04 2.85 1.03 6.24l4 3.14C6.01 6.84 8.76 4.65 12 4.65z" />
-                        </svg>
-                        <span>Continue with Google</span>
+                        <Key className="w-3.5 h-3.5 shrink-0" />
+                        <span>Enter Course Code</span>
                       </button>
                     </div>
                   ) : (
@@ -7191,14 +6861,21 @@ export default function App() {
                   <div className="space-y-1.5">
                     <h4 className="text-xl font-extrabold text-white font-sans">Course Login</h4>
                     <p className="text-xs sm:text-sm text-zinc-400 leading-relaxed font-medium">
-                      Enter your course code to link it with your Gmail account, or leave blank if you already signed in with Google before.
+                      Enter your course code to unlock your classroom videos, notes, and live sessions.
                     </p>
                   </div>
+
+                  {authError && (
+                    <div className="bg-rose-950/70 text-rose-300 p-3 rounded-2xl border border-rose-500/40 text-xs font-bold text-left">
+                      ⚠️ {authError}
+                    </div>
+                  )}
 
                   <form onSubmit={handleClaimActivationCode} className="space-y-4">
                     <div className="relative flex items-center">
                       <input
                         type="text"
+                        required
                         value={activationCodeInput}
                         onChange={(e) => setActivationCodeInput(e.target.value.toUpperCase())}
                         onPaste={(e) => {
@@ -7209,7 +6886,7 @@ export default function App() {
                             setActivationCodeInput(clean);
                           }
                         }}
-                        placeholder="Course Code (optional if returning)"
+                        placeholder="Enter Course Code (e.g. CLIP-XXXX)"
                         aria-label="Course Code"
                         autoComplete="off"
                         autoCorrect="off"
@@ -7243,22 +6920,17 @@ export default function App() {
                     <button
                       type="submit"
                       disabled={isActivating}
-                      className="w-full bg-white hover:bg-zinc-100 disabled:opacity-50 text-zinc-900 font-bold py-3.5 rounded-2xl text-sm transition cursor-pointer shadow-lg font-sans active:scale-[0.99] flex items-center justify-center gap-2.5"
+                      className="w-full bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 disabled:opacity-50 text-white font-bold py-3.5 rounded-2xl text-sm transition cursor-pointer shadow-lg font-sans active:scale-[0.99] flex items-center justify-center gap-2.5"
                     >
                       {isActivating ? (
                         <>
-                          <span className="w-4 h-4 border-2 border-zinc-800 border-t-transparent rounded-full animate-spin"></span>
-                          <span>Signing in with Google...</span>
+                          <span className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin"></span>
+                          <span>Verifying Course Code...</span>
                         </>
                       ) : (
                         <>
-                          <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                            <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17z" />
-                            <path fill="#34A853" d="M12 24c3.3 0 6.08-1.09 8.1-2.96l-3.88-3.05c-1.09.73-2.49 1.16-4.22 1.16-3.24 0-5.99-2.19-6.97-5.13H1.03v3.14C3.04 21.15 7.21 24 12 24z" />
-                            <path fill="#FBBC05" d="M5.03 14.02c-.25-.73-.39-1.52-.39-2.32s.14-1.59.39-2.32V6.24H1.03C.37 7.56 0 9.04 0 11.7s.37 4.14 1.03 5.46l4-3.14z" />
-                            <path fill="#EA4335" d="M12 4.65c1.79 0 3.41.62 4.68 1.83l3.51-3.51C18.07 1.09 15.3 0 12 0 7.21 0 3.04 2.85 1.03 6.24l4 3.14C6.01 6.84 8.76 4.65 12 4.65z" />
-                          </svg>
-                          <span>Continue with Google</span>
+                          <Key className="w-4 h-4 shrink-0" />
+                          <span>Unlock Course</span>
                         </>
                       )}
                     </button>
@@ -8252,17 +7924,23 @@ export default function App() {
 
               <div className="space-y-1.5 text-center pt-1">
                 <h3 className="text-xl font-extrabold text-white leading-tight">
-                  Continue with Google
+                  Enter Course Code
                 </h3>
                 <p className="text-xs sm:text-sm text-zinc-400 font-medium">
-                  Enter your course code to link with Gmail, or leave blank if you already enrolled with Google
+                  Enter your activation key to unlock and access your course
                 </p>
               </div>
+
+              {authError && (
+                <div className="mt-4 bg-rose-950/70 text-rose-300 p-3 rounded-2xl border border-rose-500/40 text-xs font-bold text-left">
+                  ⚠️ {authError}
+                </div>
+              )}
 
               <form 
                 onSubmit={async (e) => {
                   e.preventDefault();
-                  const ok = await handleGoogleCourseSignIn(activationCodeInput);
+                  const ok = await handleCourseCodeLogin(activationCodeInput);
                   if (ok) setShowCodeInputModal(false);
                 }} 
                 className="mt-5 space-y-4"
@@ -8270,6 +7948,7 @@ export default function App() {
                 <div className="relative flex items-center">
                   <input 
                     type="text"
+                    required
                     autoFocus
                     value={activationCodeInput}
                     onChange={(e) => setActivationCodeInput(e.target.value.toUpperCase())}
@@ -8281,7 +7960,7 @@ export default function App() {
                         setActivationCodeInput(clean);
                       }
                     }}
-                    placeholder="Course Code (optional if returning)"
+                    placeholder="Enter Course Code (e.g. CLIP-XXXX)"
                     aria-label="Course Code"
                     autoComplete="off"
                     autoCorrect="off"
@@ -8315,22 +7994,17 @@ export default function App() {
                 <button
                   type="submit"
                   disabled={isActivating}
-                  className="w-full bg-white hover:bg-zinc-100 disabled:opacity-50 text-zinc-900 font-bold py-3.5 rounded-2xl text-sm transition cursor-pointer shadow-lg flex items-center justify-center gap-2.5"
+                  className="w-full bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 disabled:opacity-50 text-white font-bold py-3.5 rounded-2xl text-sm transition cursor-pointer shadow-lg flex items-center justify-center gap-2.5"
                 >
                   {isActivating ? (
                     <>
-                      <span className="w-4 h-4 border-2 border-zinc-800 border-t-transparent rounded-full animate-spin"></span>
-                      <span>Signing in with Google...</span>
+                      <span className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin"></span>
+                      <span>Unlocking Course...</span>
                     </>
                   ) : (
                     <>
-                      <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                        <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17z" />
-                        <path fill="#34A853" d="M12 24c3.3 0 6.08-1.09 8.1-2.96l-3.88-3.05c-1.09.73-2.49 1.16-4.22 1.16-3.24 0-5.99-2.19-6.97-5.13H1.03v3.14C3.04 21.15 7.21 24 12 24z" />
-                        <path fill="#FBBC05" d="M5.03 14.02c-.25-.73-.39-1.52-.39-2.32s.14-1.59.39-2.32V6.24H1.03C.37 7.56 0 9.04 0 11.7s.37 4.14 1.03 5.46l4-3.14z" />
-                        <path fill="#EA4335" d="M12 4.65c1.79 0 3.41.62 4.68 1.83l3.51-3.51C18.07 1.09 15.3 0 12 0 7.21 0 3.04 2.85 1.03 6.24l4 3.14C6.01 6.84 8.76 4.65 12 4.65z" />
-                      </svg>
-                      <span>Continue with Google</span>
+                      <Key className="w-4 h-4 shrink-0" />
+                      <span>Unlock Course</span>
                     </>
                   )}
                 </button>
@@ -8448,26 +8122,6 @@ export default function App() {
                 </button>
                 <button
                   type="button"
-                  onClick={async () => {
-                    await handleVerifyGoogleAdmin();
-                    if (isFirebaseUserAdmin(auth.currentUser)) {
-                      setShowAdminLoginModal(false);
-                      setAdminInitialTab('keys');
-                      setShowAdminDashboard(true);
-                    }
-                  }}
-                  className="w-full bg-white hover:bg-slate-100 text-slate-900 font-bold py-3.5 px-4 rounded-xl text-sm transition shadow-md cursor-pointer flex items-center justify-center gap-2"
-                >
-                  <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                    <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17z" />
-                    <path fill="#34A853" d="M12 24c3.3 0 6.08-1.09 8.1-2.96l-3.88-3.05c-1.09.73-2.49 1.16-4.22 1.16-3.24 0-5.99-2.19-6.97-5.13H1.03v3.14C3.04 21.15 7.21 24 12 24z" />
-                    <path fill="#FBBC05" d="M5.03 14.02c-.25-.73-.39-1.52-.39-2.32s.14-1.59.39-2.32V6.24H1.03C.37 7.56 0 9.04 0 11.7s.37 4.14 1.03 5.46l4-3.14z" />
-                    <path fill="#EA4335" d="M12 4.65c1.79 0 3.41.62 4.68 1.83l3.51-3.51C18.07 1.09 15.3 0 12 0 7.21 0 3.04 2.85 1.03 6.24l4 3.14C6.01 6.84 8.76 4.65 12 4.65z" />
-                  </svg>
-                  <span>Continue with Google (Admin)</span>
-                </button>
-                <button
-                  type="button"
                   onClick={() => setShowAdminLoginModal(false)}
                   className="w-full bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold py-3.5 px-4 rounded-xl text-sm transition cursor-pointer"
                 >
@@ -8528,8 +8182,6 @@ export default function App() {
         showToast={showToast}
         initialTab={adminInitialTab}
         adminUnreadAskCount={isMainAdmin ? adminUnreadCount : subAdminUnreadCount}
-        isGoogleAdminVerified={isGoogleAdminVerified}
-        onVerifyGoogleAdmin={handleVerifyGoogleAdmin}
       />
 
       {/* CONFIRM LOGOUT ALL USER DEVICES MODAL */}

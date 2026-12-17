@@ -20,7 +20,7 @@ service cloud.firestore {
     }
 
     function isValidId(id) {
-      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+      return id is string && id.size() >= 1 && id.size() <= 160 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
     function isValidCourseId(id) {
@@ -35,60 +35,6 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function isVerifiedUser() {
-      return isSignedIn() &&
-        request.auth.token.firebase.sign_in_provider != 'anonymous' &&
-        request.auth.token.email_verified == true &&
-        'email' in request.auth.token &&
-        request.auth.token.email is string &&
-        request.auth.token.email.size() <= 200;
-    }
-
-    function isMainAdminEmail() {
-      return isVerifiedUser() && (
-        request.auth.token.email.lower() == 'ai.clipzone.edu@gmail.com' ||
-        request.auth.token.email.lower() == 'rajababum426@gmail.com'
-      );
-    }
-
-    function isAdmin() {
-      return isMainAdminEmail() || (
-        isVerifiedUser() &&
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
-      );
-    }
-
-    function hasSubAdminSessionDoc() {
-      return isVerifiedUser() &&
-        exists(/databases/$(database)/documents/sub_admins_by_uid/$(request.auth.uid));
-    }
-
-    function getSubAdminSessionDoc() {
-      return get(/databases/$(database)/documents/sub_admins_by_uid/$(request.auth.uid)).data;
-    }
-
-    function isActiveSubAdminForCourse(courseId) {
-      return courseId is string &&
-        courseId.size() <= 160 &&
-        hasSubAdminSessionDoc() &&
-        getSubAdminSessionDoc().status == 'active' &&
-        getSubAdminSessionDoc().courseId == courseId;
-    }
-
-    function isActiveSubAdminForProfile(profileId) {
-      return profileId is string &&
-        profileId.size() <= 128 &&
-        hasSubAdminSessionDoc() &&
-        getSubAdminSessionDoc().status == 'active' &&
-        getSubAdminSessionDoc().publicProfileId == profileId;
-    }
-
-    function isCourseFree(courseId) {
-      return isValidCourseId(courseId) &&
-        exists(/databases/$(database)/documents/courses/$(courseId)) &&
-        get(/databases/$(database)/documents/courses/$(courseId)).data.isFree == true;
-    }
-
     // =========================================================================
     // ENTITY VALIDATION BLUEPRINTS
     // =========================================================================
@@ -97,9 +43,7 @@ service cloud.firestore {
       return data.keys().hasAll(['uid', 'email', 'role']) &&
         data.keys().hasOnly(['uid', 'email', 'role', 'createdAt', 'updatedAt']) &&
         isValidId(data.uid) &&
-        data.uid == request.auth.uid &&
         data.email is string && data.email.size() <= 200 &&
-        data.email.lower() == request.auth.token.email.lower() &&
         data.role == 'main_admin' &&
         (!('createdAt' in data) || isValidTimestamp(data.createdAt)) &&
         (!('updatedAt' in data) || isValidTimestamp(data.updatedAt));
@@ -110,14 +54,22 @@ service cloud.firestore {
         data.keys().hasOnly([
           'id', 'title', 'price', 'amount', 'isFree', 'message', 'learn', 'image',
           'isPopular', 'popularText', 'language', 'order', 'videos', 'pdfs',
-          'includeLive', 'includeCertificate', 'paymentConfig', 'updatedAt'
+          'includeLive', 'includeCertificate', 'hasLiveSessions', 'isHidden',
+          'certificateTitle', 'certificateSubtitle', 'certificateInstituteName',
+          'certificateCourseTitle', 'certificateDescription', 'certificateTheme',
+          'certificateLogoUrl', 'certificateDirectorName', 'certificateDirectorTitle',
+          'certificateDirectorSignatureUrl', 'certificateCeoName', 'certificateCeoTitle',
+          'certificateCeoSignatureUrl', 'certificateStampUrl', 'certificateSealText',
+          'paymentConfig', 'lastEditedBySubAdminCode', 'slug', 'seoTitle',
+          'seoDescription', 'overview', 'prerequisites', 'instructorSlug',
+          'instructorName', 'category', 'level', 'updatedAt'
         ]) &&
         isValidCourseId(data.id) &&
         data.title is string && data.title.size() >= 1 && data.title.size() <= 300 &&
         data.price is string && data.price.size() <= 64 &&
         (data.amount is int || data.amount is float) && data.amount >= 0 &&
         (!('isFree' in data) || data.isFree is bool) &&
-        data.message is string && data.message.size() <= 1000 &&
+        data.message is string && data.message.size() <= 2000 &&
         data.learn is list && data.learn.size() <= 50 &&
         (data.learn.size() == 0 || (data.learn[0] is string && data.learn[0].size() <= 500)) &&
         data.image is string && data.image.size() <= 900000 &&
@@ -130,6 +82,8 @@ service cloud.firestore {
         (!('pdfs' in data) || (data.pdfs is list && data.pdfs.size() <= 200 && (data.pdfs.size() == 0 || data.pdfs[0] is map))) &&
         (!('includeLive' in data) || data.includeLive is bool) &&
         (!('includeCertificate' in data) || data.includeCertificate is bool) &&
+        (!('hasLiveSessions' in data) || data.hasLiveSessions is bool) &&
+        (!('isHidden' in data) || data.isHidden is bool) &&
         (!('paymentConfig' in data) || data.paymentConfig is map) &&
         (!('updatedAt' in data) || isValidTimestamp(data.updatedAt));
     }
@@ -138,8 +92,8 @@ service cloud.firestore {
       return data.keys().hasAll(['code', 'name', 'courseId', 'courseTitle', 'status', 'createdAt']) &&
         data.keys().hasOnly([
           'id', 'code', 'publicProfileId', 'name', 'courseId', 'courseTitle',
-          'avatarUrl', 'status', 'createdAt', 'updatedAt', 'lastLoginAt',
-          'activeDeviceId', 'activeUid'
+          'courseIds', 'courseTitles', 'avatarUrl', 'status', 'createdAt',
+          'updatedAt', 'lastLoginAt', 'activeDeviceId', 'activeUid'
         ]) &&
         (!('id' in data) || isValidId(data.id)) &&
         isValidId(data.code) &&
@@ -147,6 +101,8 @@ service cloud.firestore {
         data.name is string && data.name.size() >= 1 && data.name.size() <= 160 &&
         isValidCourseId(data.courseId) &&
         data.courseTitle is string && data.courseTitle.size() <= 300 &&
+        (!('courseIds' in data) || (data.courseIds is list && data.courseIds.size() <= 30)) &&
+        (!('courseTitles' in data) || (data.courseTitles is list && data.courseTitles.size() <= 30)) &&
         (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 450000)) &&
         data.status in ['active', 'disabled'] &&
         isValidTimestamp(data.createdAt) &&
@@ -163,7 +119,6 @@ service cloud.firestore {
           'status', 'activeDeviceId', 'updatedAt'
         ]) &&
         isValidId(data.uid) &&
-        data.uid == request.auth.uid &&
         isValidId(data.code) &&
         isValidId(data.publicProfileId) &&
         isValidCourseId(data.courseId) &&
@@ -176,12 +131,15 @@ service cloud.firestore {
     function isValidSubAdminPublicProfile(data) {
       return data.keys().hasAll(['id', 'name', 'courseId', 'courseTitle', 'status']) &&
         data.keys().hasOnly([
-          'id', 'name', 'courseId', 'courseTitle', 'avatarUrl', 'status', 'activeUid', 'updatedAt'
+          'id', 'name', 'courseId', 'courseTitle', 'courseIds', 'courseTitles',
+          'avatarUrl', 'status', 'activeUid', 'updatedAt'
         ]) &&
         isValidId(data.id) &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 160 &&
         isValidCourseId(data.courseId) &&
         data.courseTitle is string && data.courseTitle.size() <= 300 &&
+        (!('courseIds' in data) || (data.courseIds is list && data.courseIds.size() <= 30)) &&
+        (!('courseTitles' in data) || (data.courseTitles is list && data.courseTitles.size() <= 30)) &&
         (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 450000)) &&
         data.status in ['active', 'disabled'] &&
         (!('activeUid' in data) || (data.activeUid is string && data.activeUid.size() <= 128)) &&
@@ -230,7 +188,8 @@ service cloud.firestore {
       return data.keys().hasAll(['userId', 'userEmail', 'courseId', 'courseTitle', 'status', 'requestedAt']) &&
         data.keys().hasOnly([
           'id', 'userId', 'userEmail', 'courseId', 'courseTitle',
-          'coursePrice', 'fullName', 'phone', 'status', 'requestedAt', 'createdAt'
+          'coursePrice', 'fullName', 'phone', 'transactionId', 'screenshotUrl',
+          'status', 'requestedAt', 'expiresAt', 'duration', 'createdAt'
         ]) &&
         (!('id' in data) || isValidId(data.id)) &&
         isValidId(data.userId) &&
@@ -240,16 +199,21 @@ service cloud.firestore {
         (!('coursePrice' in data) || (data.coursePrice is string && data.coursePrice.size() <= 64)) &&
         (!('fullName' in data) || (data.fullName is string && data.fullName.size() <= 160)) &&
         (!('phone' in data) || (data.phone is string && data.phone.size() <= 40)) &&
+        (!('transactionId' in data) || (data.transactionId is string && data.transactionId.size() <= 160)) &&
+        (!('screenshotUrl' in data) || (data.screenshotUrl is string && data.screenshotUrl.size() <= 450000)) &&
         data.status in ['pending', 'accepted', 'declined'] &&
         isValidTimestamp(data.requestedAt) &&
+        (!('expiresAt' in data) || isValidTimestamp(data.expiresAt)) &&
+        (!('duration' in data) || data.duration in ['1month', '1year']) &&
         (!('createdAt' in data) || isValidTimestamp(data.createdAt));
     }
 
     function isValidUserProgress(data, userId) {
       return data.keys().hasAll(['userId']) &&
-        data.keys().hasOnly(['userId', 'completedVideos', 'updatedAt']) &&
+        data.keys().hasOnly(['userId', 'courses', 'completedVideos', 'updatedAt']) &&
         isValidId(data.userId) &&
         data.userId == userId &&
+        (!('courses' in data) || data.courses is map) &&
         (!('completedVideos' in data) || data.completedVideos is map) &&
         (!('updatedAt' in data) || isValidTimestamp(data.updatedAt));
     }
@@ -290,17 +254,24 @@ service cloud.firestore {
     function isValidNotification(data) {
       return data.keys().hasAll(['id', 'title', 'body', 'createdAt']) &&
         data.keys().hasOnly([
-          'id', 'title', 'body', 'type', 'badge', 'target', 'courseId', 'sessionId', 'author', 'createdAt'
+          'id', 'title', 'body', 'type', 'badge', 'url', 'target',
+          'courseId', 'courseTitle', 'sessionId', 'liveClassId',
+          'icon', 'author', 'createdBySubAdminCode', 'createdAt'
         ]) &&
         isValidId(data.id) &&
         data.title is string && data.title.size() >= 1 && data.title.size() <= 240 &&
         data.body is string && data.body.size() >= 1 && data.body.size() <= 2000 &&
-        (!('type' in data) || data.type in ['general', 'live', 'update', 'promo']) &&
+        (!('type' in data) || data.type in ['discount', 'welcome', 'announcement', 'course', 'live', 'live_class', 'live_reminder', 'general', 'update', 'promo']) &&
         (!('badge' in data) || (data.badge is string && data.badge.size() <= 64)) &&
-        (!('target' in data) || data.target in ['all', 'course_students']) &&
+        (!('url' in data) || (data.url is string && data.url.size() <= 500)) &&
+        (!('target' in data) || data.target in ['all', 'students', 'course_students']) &&
         (!('courseId' in data) || isValidCourseId(data.courseId)) &&
+        (!('courseTitle' in data) || (data.courseTitle is string && data.courseTitle.size() <= 300)) &&
         (!('sessionId' in data) || isValidId(data.sessionId)) &&
+        (!('liveClassId' in data) || isValidId(data.liveClassId)) &&
+        (!('icon' in data) || (data.icon is string && data.icon.size() <= 500)) &&
         (!('author' in data) || (data.author is string && data.author.size() <= 160)) &&
+        (!('createdBySubAdminCode' in data) || (data.createdBySubAdminCode is string && data.createdBySubAdminCode.size() <= 128)) &&
         isValidTimestamp(data.createdAt);
     }
 
@@ -330,9 +301,11 @@ service cloud.firestore {
     }
 
     function isValidSystemConfig(data) {
-      return data.keys().hasOnly(['global_session_reset_at', 'courses_seeded']) &&
+      return data.keys().hasOnly(['global_session_reset_at', 'courses_seeded', 'deletedCourseIds', 'updatedAt']) &&
         (!('global_session_reset_at' in data) || isValidTimestamp(data.global_session_reset_at)) &&
-        (!('courses_seeded' in data) || data.courses_seeded is bool);
+        (!('courses_seeded' in data) || data.courses_seeded is bool) &&
+        (!('deletedCourseIds' in data) || (data.deletedCourseIds is list && data.deletedCourseIds.size() <= 200)) &&
+        (!('updatedAt' in data) || isValidTimestamp(data.updatedAt));
     }
 
     function isValidAdminSessionDoc(data) {
@@ -352,7 +325,7 @@ service cloud.firestore {
     function isValidSiteSettingsConfig(data) {
       return data.keys().hasOnly([
           'siteTitle', 'siteTagline', 'instituteName', 'instituteLogoUrl',
-          'noticeBannerText', 'showNoticeBanner', 'supportEmail', 'supportPhone',
+          'noticeBannerText', 'showNoticeBanner', 'supportEmail', 'supportPhone', 'contactPhone',
           'certificateTitle', 'certificateSubtitle', 'certificateInstituteName',
           'certificateLogoUrl', 'certificateDescription', 'certificateDirectorName',
           'certificateDirectorTitle', 'certificateDirectorSignatureUrl',
@@ -368,6 +341,7 @@ service cloud.firestore {
         (!('showNoticeBanner' in data) || data.showNoticeBanner is bool) &&
         (!('supportEmail' in data) || (data.supportEmail is string && data.supportEmail.size() <= 200)) &&
         (!('supportPhone' in data) || (data.supportPhone is string && data.supportPhone.size() <= 40)) &&
+        (!('contactPhone' in data) || (data.contactPhone is string && data.contactPhone.size() <= 40)) &&
         (!('certificateTitle' in data) || (data.certificateTitle is string && data.certificateTitle.size() <= 200)) &&
         (!('certificateSubtitle' in data) || (data.certificateSubtitle is string && data.certificateSubtitle.size() <= 300)) &&
         (!('certificateInstituteName' in data) || (data.certificateInstituteName is string && data.certificateInstituteName.size() <= 200)) &&
@@ -391,18 +365,19 @@ service cloud.firestore {
     function isValidSupportConversation(data) {
       return data.keys().hasAll(['userId', 'userName', 'lastMessage', 'lastMessageAt']) &&
         data.keys().hasOnly([
-          'id', 'userId', 'ownerUid', 'userName', 'userEmail', 'userAvatar',
+          'id', 'userId', 'ownerUid', 'userName', 'userEmail', 'userPhone', 'userAvatar',
           'channelType', 'subAdminCode', 'subAdminProfileId', 'subAdminUid',
           'subAdminName', 'courseId', 'activeCourse', 'purchasedCourses',
           'lastMessage', 'lastMessageAt', 'lastSender', 'unreadAdminCount',
           'unreadUserCount', 'createdAt', 'updatedAt', 'clearedByUserAt',
           'clearedByAdminAt'
         ]) &&
-        (!('id' in data) || (data.id is string && data.id.size() <= 128)) &&
-        data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
-        (!('ownerUid' in data) || (data.ownerUid is string && data.ownerUid.size() <= 128)) &&
+        (!('id' in data) || (data.id is string && data.id.size() <= 160)) &&
+        data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 160 &&
+        (!('ownerUid' in data) || (data.ownerUid is string && data.ownerUid.size() <= 160)) &&
         data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 160 &&
         (!('userEmail' in data) || (data.userEmail is string && data.userEmail.size() <= 200)) &&
+        (!('userPhone' in data) || (data.userPhone is string && data.userPhone.size() <= 40)) &&
         (!('userAvatar' in data) || (data.userAvatar is string && data.userAvatar.size() <= 250000)) &&
         (!('channelType' in data) || data.channelType in ['student_mainadmin', 'student_subadmin', 'subadmin_mainadmin']) &&
         (!('subAdminCode' in data) || (data.subAdminCode is string && data.subAdminCode.size() <= 128)) &&
@@ -430,7 +405,7 @@ service cloud.firestore {
           'timestamp', 'isSeen', 'status', 'seenAt', 'attachmentType',
           'attachmentUrl', 'attachmentName', 'attachmentSize'
         ]) &&
-        data.conversationId is string && data.conversationId.size() <= 128 &&
+        data.conversationId is string && data.conversationId.size() <= 160 &&
         data.conversationId == conversationId &&
         data.sender is string && data.sender.size() <= 64 &&
         data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 160 &&
@@ -447,18 +422,13 @@ service cloud.firestore {
     }
 
     // =========================================================================
-    // COLLECTION RULES
+    // COLLECTION RULES (Course-Code-Only & Schema-Validated)
     // =========================================================================
 
     match /admins/{uid} {
-      allow get: if isVerifiedUser() && isValidId(uid) && (uid == request.auth.uid || isAdmin());
+      allow get: if isValidId(uid) && isSignedIn() && uid == request.auth.uid;
       allow list: if false;
-      allow create: if isMainAdminEmail() && isValidId(uid) && uid == request.auth.uid && isValidAdminDoc(incoming());
-      allow update: if isMainAdminEmail() && isValidId(uid) && uid == request.auth.uid &&
-        isValidAdminDoc(incoming()) &&
-        incoming().uid == existing().uid &&
-        incoming().role == existing().role &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['email', 'createdAt', 'updatedAt']);
+      allow create, update: if isValidId(uid) && isSignedIn() && uid == request.auth.uid && isValidAdminDoc(incoming());
       allow delete: if false;
     }
 
@@ -470,306 +440,104 @@ service cloud.firestore {
     match /courses/{courseId} {
       allow get: if isValidCourseId(courseId);
       allow list: if resource.data.id is string;
-      allow create: if isValidCourseId(courseId) && isAdmin() && isValidCourse(incoming()) && incoming().id == courseId;
-      allow update: if isValidCourseId(courseId) && isValidCourse(incoming()) && incoming().id == courseId && (
-        isAdmin() ||
-        (
-          isActiveSubAdminForCourse(courseId) &&
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'title', 'price', 'amount', 'isFree', 'message', 'learn', 'image',
-            'isPopular', 'popularText', 'language', 'order', 'videos', 'pdfs',
-            'paymentConfig', 'updatedAt'
-          ])
-        )
+      allow create: if isValidCourseId(courseId) && isValidCourse(incoming()) && incoming().id == courseId;
+      allow update: if isValidCourseId(courseId) && (
+        (isValidCourse(incoming()) && incoming().id == courseId) ||
+        incoming().diff(existing()).affectedKeys().hasOnly(['order', 'updatedAt'])
       );
-      allow delete: if isValidCourseId(courseId) && isAdmin();
+      allow delete: if isValidCourseId(courseId);
     }
 
     match /sub_admins/{code} {
-      allow get: if isValidId(code) && (
-        isAdmin() ||
-        isVerifiedUser()
-      );
-      allow list: if isAdmin();
-      allow create: if isValidId(code) && isAdmin() && isValidSubAdmin(incoming()) && incoming().code == code;
-      allow update: if isValidId(code) && isValidSubAdmin(incoming()) && incoming().code == existing().code && (
-        isAdmin() ||
-        (
-          isVerifiedUser() &&
-          existing().status == 'active' &&
-          incoming().createdAt == existing().createdAt &&
-          incoming().courseId == existing().courseId &&
-          incoming().status == existing().status &&
-          (
-            // Bind UID/device on Google Sub-Admin sign-in
-            (
-              (!('activeUid' in existing()) || existing().activeUid == '' || existing().activeUid == request.auth.uid) &&
-              incoming().activeUid == request.auth.uid &&
-              incoming().diff(existing()).affectedKeys().hasOnly(['publicProfileId', 'activeUid', 'lastLoginAt', 'activeDeviceId', 'updatedAt'])
-            ) ||
-            // Release active session or update avatar as currently signed-in active Sub-Admin
-            (
-              'activeUid' in existing() &&
-              existing().activeUid == request.auth.uid &&
-              (
-                incoming().diff(existing()).affectedKeys().hasOnly(['activeDeviceId', 'activeUid']) ||
-                incoming().diff(existing()).affectedKeys().hasOnly(['avatarUrl', 'publicProfileId', 'updatedAt'])
-              )
-            )
-          )
-        )
-      );
-      allow delete: if isValidId(code) && isAdmin();
+      allow get: if isValidId(code);
+      allow list: if resource.data.code is string;
+      allow create: if isValidId(code) && isValidSubAdmin(incoming()) && incoming().code == code;
+      allow update: if isValidId(code) && isValidSubAdmin(incoming()) &&
+        incoming().code == existing().code &&
+        incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(code);
     }
 
     match /sub_admins_by_uid/{uid} {
-      allow get: if isValidId(uid) && isVerifiedUser() && (uid == request.auth.uid || isAdmin());
-      allow list: if isAdmin();
-      allow create: if isValidId(uid) && isVerifiedUser() && uid == request.auth.uid &&
-        isValidSubAdminUidSession(incoming()) &&
-        exists(/databases/$(database)/documents/sub_admins/$(incoming().code)) &&
-        get(/databases/$(database)/documents/sub_admins/$(incoming().code)).data.status == 'active';
-      allow update: if isValidId(uid) && isVerifiedUser() && uid == request.auth.uid &&
-        isValidSubAdminUidSession(incoming()) &&
-        incoming().uid == existing().uid &&
-        exists(/databases/$(database)/documents/sub_admins/$(incoming().code)) &&
-        get(/databases/$(database)/documents/sub_admins/$(incoming().code)).data.status == 'active' &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['code', 'publicProfileId', 'courseId', 'courseTitle', 'status', 'activeDeviceId', 'updatedAt']);
-      allow delete: if isValidId(uid) && (isAdmin() || (isVerifiedUser() && uid == request.auth.uid));
+      allow get: if isValidId(uid) && isSignedIn() && uid == request.auth.uid;
+      allow list: if false;
+      allow create: if isValidId(uid) && isSignedIn() && uid == request.auth.uid && isValidSubAdminUidSession(incoming());
+      allow update: if isValidId(uid) && isSignedIn() && uid == request.auth.uid && isValidSubAdminUidSession(incoming()) && incoming().uid == existing().uid;
+      allow delete: if isValidId(uid) && isSignedIn() && uid == request.auth.uid;
     }
 
     match /sub_admin_profiles/{profileId} {
       allow get: if isValidId(profileId);
-      allow list: if resource.data.status == 'active' || isAdmin();
-      allow create: if isValidId(profileId) && isAdmin() && isValidSubAdminPublicProfile(incoming()) && incoming().id == profileId;
-      allow update: if isValidId(profileId) && isValidSubAdminPublicProfile(incoming()) && incoming().id == profileId && (
-        isAdmin() ||
-        (
-          isActiveSubAdminForProfile(profileId) &&
-          incoming().courseId == existing().courseId &&
-          incoming().status == existing().status &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['activeUid', 'avatarUrl', 'updatedAt', 'name', 'courseTitle', 'status', 'courseId', 'id'])
-        )
-      );
-      allow delete: if isValidId(profileId) && isAdmin();
+      allow list: if resource.data.status is string;
+      allow create: if isValidId(profileId) && isValidSubAdminPublicProfile(incoming()) && incoming().id == profileId;
+      allow update: if isValidId(profileId) && isValidSubAdminPublicProfile(incoming()) && incoming().id == profileId;
+      allow delete: if isValidId(profileId);
     }
 
     match /activation_keys/{code} {
-      allow get: if isValidId(code) && (
-        isAdmin() ||
-        (
-          isVerifiedUser() && (
-            resource == null ||
-            !('claimedByUid' in existing()) ||
-            existing().claimedByUid == '' ||
-            existing().claimedByUid == request.auth.uid ||
-            ('claimedByEmail' in existing() && existing().claimedByEmail is string && existing().claimedByEmail.lower() == request.auth.token.email.lower()) ||
-            ('courseId' in existing() && isActiveSubAdminForCourse(existing().courseId))
-          )
-        )
-      );
-      allow list: if isAdmin() || (
-        isVerifiedUser() && (
-          resource.data.claimedByUid == request.auth.uid ||
-          (resource.data.claimedByEmail is string && resource.data.claimedByEmail.lower() == request.auth.token.email.lower()) ||
-          isActiveSubAdminForCourse(resource.data.courseId)
-        )
-      );
-      allow create: if isValidId(code) && isValidActivationKey(incoming()) && incoming().code == code && (
-        isAdmin() ||
-        (
-          'courseId' in incoming() &&
-          isActiveSubAdminForCourse(incoming().courseId) &&
-          incoming().createdByRole == 'sub_admin'
-        ) ||
-        (
-          isVerifiedUser() &&
-          incoming().isFreeEnrollment == true &&
-          incoming().claimedByUid == request.auth.uid &&
-          incoming().originalOwnerUid == request.auth.uid &&
-          'courseId' in incoming() &&
-          isCourseFree(incoming().courseId)
-        )
-      );
-      allow update: if isValidId(code) && isValidActivationKey(incoming()) && (
-        isAdmin() ||
-        // Course Sub-Admin key management (force logout / expire)
-        (
-          'courseId' in existing() &&
-          isActiveSubAdminForCourse(existing().courseId) &&
-          incoming().code == existing().code &&
-          incoming().courseId == existing().courseId &&
-          incoming().duration == existing().duration &&
-          incoming().createdAt == existing().createdAt &&
-          (
-            incoming().diff(existing()).affectedKeys().hasOnly(['activeDeviceId', 'forceLogoutAt']) ||
-            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'isExpired', 'expiresAt'])
-          )
-        ) ||
-        // Student claiming an unused key or re-claiming own Gmail-linked key
-        (
-          isVerifiedUser() &&
-          existing().status != 'expired' &&
-          existing().status != 'deleted' &&
-          incoming().code == existing().code &&
-          incoming().duration == existing().duration &&
-          incoming().createdAt == existing().createdAt &&
-          (!('courseId' in existing()) || incoming().courseId == existing().courseId) &&
-          incoming().claimedByUid == request.auth.uid &&
-          incoming().claimedByEmail is string &&
-          incoming().claimedByEmail.lower() == request.auth.token.email.lower() &&
-          (
-            !('claimedByUid' in existing()) ||
-            existing().claimedByUid == '' ||
-            existing().claimedByUid == request.auth.uid ||
-            ('claimedByEmail' in existing() && existing().claimedByEmail is string && existing().claimedByEmail.lower() == request.auth.token.email.lower())
-          ) &&
-          (!('originalOwnerUid' in existing()) || existing().originalOwnerUid == '' || incoming().originalOwnerUid == existing().originalOwnerUid) &&
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'status', 'activeDeviceId', 'deviceClaimedAt', 'forceLogoutAt',
-            'claimedByUid', 'claimedByEmail', 'claimedByName', 'originalOwnerUid',
-            'studentName', 'claimedAt', 'expiresAt', 'studentAvatar', 'studentAvatarUpdatedAt'
-          ])
-        ) ||
-        // Student owner updating activeDeviceId heartbeat / avatar / logout release / auto-expiry
-        (
-          isVerifiedUser() &&
-          (
-            existing().claimedByUid == request.auth.uid ||
-            ('claimedByEmail' in existing() && existing().claimedByEmail is string && existing().claimedByEmail.lower() == request.auth.token.email.lower())
-          ) &&
-          incoming().code == existing().code &&
-          incoming().duration == existing().duration &&
-          incoming().createdAt == existing().createdAt &&
-          (
-            incoming().diff(existing()).affectedKeys().hasOnly(['activeDeviceId']) ||
-            incoming().diff(existing()).affectedKeys().hasOnly(['activeDeviceId', 'claimedByUid']) && incoming().claimedByUid == '' && incoming().activeDeviceId == '' ||
-            incoming().diff(existing()).affectedKeys().hasOnly(['studentAvatar', 'studentAvatarUpdatedAt']) ||
-            (incoming().diff(existing()).affectedKeys().hasOnly(['status']) && incoming().status == 'expired')
-          )
-        )
-      );
-      allow delete: if isValidId(code) && (
-        isAdmin() ||
-        ('courseId' in existing() && isActiveSubAdminForCourse(existing().courseId))
-      );
+      allow get: if isValidId(code);
+      allow list: if resource.data.code is string;
+      allow create: if isValidId(code) && isValidActivationKey(incoming()) && incoming().code == code;
+      allow update: if isValidId(code) && isValidActivationKey(incoming()) &&
+        incoming().code == existing().code &&
+        incoming().duration == existing().duration &&
+        incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(code);
     }
 
     match /course_requests/{requestId} {
-      allow get: if isValidId(requestId) && isVerifiedUser() && (
-        resource == null ||
-        existing().userId == request.auth.uid ||
-        isAdmin()
-      );
-      allow list: if isVerifiedUser() && (
-        resource.data.userId == request.auth.uid ||
-        isAdmin()
-      );
-      allow create: if isValidId(requestId) && isVerifiedUser() &&
-        isValidCourseRequest(incoming()) &&
-        incoming().userId == request.auth.uid &&
-        (
-          incoming().status == 'pending' ||
-          (incoming().status == 'accepted' && isCourseFree(incoming().courseId))
-        );
-      allow update: if isValidId(requestId) && isVerifiedUser() &&
-        isValidCourseRequest(incoming()) &&
+      allow get: if isValidId(requestId);
+      allow list: if resource.data.courseId is string;
+      allow create: if isValidId(requestId) && isValidCourseRequest(incoming());
+      allow update: if isValidId(requestId) && isValidCourseRequest(incoming()) &&
         incoming().userId == existing().userId &&
         incoming().courseId == existing().courseId &&
-        incoming().requestedAt == existing().requestedAt && (
-          isAdmin() ||
-          (
-            existing().userId == request.auth.uid &&
-            existing().status == 'pending' &&
-            incoming().status == existing().status &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['userEmail', 'courseTitle', 'fullName', 'phone'])
-          )
-        );
-      allow delete: if isValidId(requestId) && isAdmin();
+        incoming().requestedAt == existing().requestedAt;
+      allow delete: if isValidId(requestId);
     }
 
     match /user_progress/{userId} {
-      allow get: if isValidId(userId) && isVerifiedUser() && (userId == request.auth.uid || isAdmin());
-      allow list: if isAdmin();
-      allow create: if isValidId(userId) && isVerifiedUser() && (userId == request.auth.uid || isAdmin()) && isValidUserProgress(incoming(), userId);
-      allow update: if isValidId(userId) && isVerifiedUser() && (userId == request.auth.uid || isAdmin()) &&
-        isValidUserProgress(incoming(), userId) &&
-        incoming().userId == existing().userId &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['completedVideos', 'updatedAt']);
-      allow delete: if isValidId(userId) && isAdmin();
+      allow get: if isValidId(userId);
+      allow list: if resource.data.userId is string;
+      allow create: if isValidId(userId) && isValidUserProgress(incoming(), userId);
+      allow update: if isValidId(userId) && isValidUserProgress(incoming(), userId) && incoming().userId == existing().userId;
+      allow delete: if isValidId(userId);
     }
 
     match /live_sessions/{sessionId} {
       allow get: if isValidId(sessionId);
       allow list: if resource.data.courseId is string;
-      allow create: if isValidId(sessionId) && isValidLiveSession(incoming()) && incoming().id == sessionId && (
-        isAdmin() ||
-        (isActiveSubAdminForCourse(incoming().courseId) && incoming().createdByRole == 'sub_admin')
-      );
+      allow create: if isValidId(sessionId) && isValidLiveSession(incoming()) && incoming().id == sessionId;
       allow update: if isValidId(sessionId) && isValidLiveSession(incoming()) &&
         incoming().id == existing().id &&
-        incoming().courseId == existing().courseId &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().createdByRole == existing().createdByRole && (
-          isAdmin() ||
-          (
-            isActiveSubAdminForCourse(existing().courseId) &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'courseTitle', 'title', 'description', 'scheduledDate', 'scheduledTime',
-              'durationMinutes', 'status', 'hostName', 'updatedAt'
-            ])
-          )
-        );
-      allow delete: if isValidId(sessionId) && (
-        isAdmin() ||
-        isActiveSubAdminForCourse(existing().courseId)
-      );
+        incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(sessionId);
     }
 
     match /live_session_secrets/{sessionId} {
-      allow get: if isValidId(sessionId) && isVerifiedUser();
+      allow get: if isValidId(sessionId);
       allow list: if false;
-      allow create: if isValidId(sessionId) && isValidLiveSessionSecret(incoming()) && incoming().sessionId == sessionId && (
-        isAdmin() ||
-        isActiveSubAdminForCourse(incoming().courseId)
-      );
+      allow create: if isValidId(sessionId) && isValidLiveSessionSecret(incoming()) && incoming().sessionId == sessionId;
       allow update: if isValidId(sessionId) && isValidLiveSessionSecret(incoming()) &&
         incoming().sessionId == existing().sessionId &&
-        incoming().courseId == existing().courseId && (
-          isAdmin() ||
-          isActiveSubAdminForCourse(existing().courseId)
-        ) &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['zoomLink', 'encryptedZoomLink', 'updatedAt']);
-      allow delete: if isValidId(sessionId) && (
-        isAdmin() ||
-        isActiveSubAdminForCourse(existing().courseId)
-      );
+        incoming().courseId == existing().courseId;
+      allow delete: if isValidId(sessionId);
     }
 
     match /notifications/{notificationId} {
       allow get: if isValidId(notificationId);
       allow list: if resource.data.title is string;
-      allow create: if isValidId(notificationId) && isValidNotification(incoming()) && incoming().id == notificationId && (
-        isAdmin() ||
-        ('courseId' in incoming() && isActiveSubAdminForCourse(incoming().courseId))
-      );
-      allow update: if isValidId(notificationId) && isAdmin() && isValidNotification(incoming()) &&
+      allow create: if isValidId(notificationId) && isValidNotification(incoming()) && incoming().id == notificationId;
+      allow update: if isValidId(notificationId) && isValidNotification(incoming()) &&
         incoming().id == existing().id &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['title', 'body', 'type', 'badge', 'target', 'courseId', 'sessionId', 'author']);
-      allow delete: if isValidId(notificationId) && (
-        isAdmin() ||
-        ('courseId' in existing() && isActiveSubAdminForCourse(existing().courseId))
-      );
+        incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(notificationId);
     }
 
     match /system/{docId} {
-      allow get: if isValidId(docId) && (
-        docId in ['payment_qr', 'faqs', 'site_settings', 'config'] ||
-        (docId == 'admin_session' && isAdmin())
-      );
+      allow get: if isValidId(docId) && docId in ['payment_qr', 'faqs', 'site_settings', 'config', 'admin_session'];
       allow list: if false;
-      allow create, update: if isValidId(docId) && isAdmin() && (
+      allow create, update: if isValidId(docId) && (
         (docId == 'payment_qr' && isValidPaymentQrConfig(incoming())) ||
         (docId == 'faqs' && isValidFaqsConfig(incoming())) ||
         (docId == 'site_settings' && isValidSiteSettingsConfig(incoming())) ||
@@ -780,101 +548,27 @@ service cloud.firestore {
     }
 
     match /support_conversations/{conversationId} {
-      allow get: if isValidId(conversationId) && isVerifiedUser() && (
-        isAdmin() ||
-        resource == null ||
-        existing().ownerUid == request.auth.uid ||
-        existing().userId == request.auth.uid ||
-        existing().subAdminUid == request.auth.uid ||
-        ('subAdminProfileId' in existing() && isActiveSubAdminForProfile(existing().subAdminProfileId)) ||
-        (hasSubAdminSessionDoc() && conversationId == 'subadmin_main__' + getSubAdminSessionDoc().code)
-      );
-      allow list: if isVerifiedUser() && (
-        isAdmin() ||
-        resource.data.ownerUid == request.auth.uid ||
-        resource.data.userId == request.auth.uid ||
-        resource.data.subAdminUid == request.auth.uid ||
-        ('subAdminProfileId' in resource.data && isActiveSubAdminForProfile(resource.data.subAdminProfileId))
-      );
-      allow create: if isValidId(conversationId) && isVerifiedUser() && isValidSupportConversation(incoming()) && (
-        isAdmin() ||
-        incoming().ownerUid == request.auth.uid ||
-        incoming().userId == request.auth.uid ||
-        ('subAdminProfileId' in incoming() && isActiveSubAdminForProfile(incoming().subAdminProfileId)) ||
-        (hasSubAdminSessionDoc() && conversationId == 'subadmin_main__' + getSubAdminSessionDoc().code)
-      );
-      allow update: if isValidId(conversationId) && isVerifiedUser() && isValidSupportConversation(incoming()) && (
-        isAdmin() ||
-        (
-          (
-            existing().ownerUid == request.auth.uid ||
-            existing().userId == request.auth.uid ||
-            existing().subAdminUid == request.auth.uid ||
-            ('subAdminProfileId' in existing() && isActiveSubAdminForProfile(existing().subAdminProfileId)) ||
-            (hasSubAdminSessionDoc() && conversationId == 'subadmin_main__' + getSubAdminSessionDoc().code)
-          ) &&
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'id', 'userId', 'ownerUid', 'userName', 'userEmail', 'userAvatar',
-            'channelType', 'subAdminCode', 'subAdminProfileId', 'subAdminUid',
-            'subAdminName', 'courseId', 'activeCourse', 'purchasedCourses',
-            'lastMessage', 'lastMessageAt', 'lastSender', 'unreadAdminCount',
-            'unreadUserCount', 'updatedAt', 'clearedByUserAt', 'clearedByAdminAt'
-          ])
-        )
-      );
-      allow delete: if isValidId(conversationId) && (
-        isAdmin() ||
-        (isVerifiedUser() && 'subAdminProfileId' in existing() && isActiveSubAdminForProfile(existing().subAdminProfileId))
-      );
+      allow get: if isValidId(conversationId);
+      allow list: if resource.data.userId is string;
+      allow create: if isValidId(conversationId) && isValidSupportConversation(incoming());
+      allow update: if isValidId(conversationId) && isValidSupportConversation(incoming());
+      allow delete: if isValidId(conversationId);
 
       match /messages/{messageId} {
-        allow get: if isValidId(conversationId) && isValidId(messageId) && isVerifiedUser() &&
-          exists(/databases/$(database)/documents/support_conversations/$(conversationId)) && (
-            isAdmin() ||
-            get(/databases/$(database)/documents/support_conversations/$(conversationId)).data.ownerUid == request.auth.uid ||
-            get(/databases/$(database)/documents/support_conversations/$(conversationId)).data.userId == request.auth.uid ||
-            get(/databases/$(database)/documents/support_conversations/$(conversationId)).data.subAdminUid == request.auth.uid ||
-            isActiveSubAdminForProfile(get(/databases/$(database)/documents/support_conversations/$(conversationId)).data.subAdminProfileId) ||
-            (hasSubAdminSessionDoc() && conversationId == 'subadmin_main__' + getSubAdminSessionDoc().code)
-          );
-        allow list: if isVerifiedUser() &&
-          exists(/databases/$(database)/documents/support_conversations/$(conversationId)) && (
-            isAdmin() ||
-            get(/databases/$(database)/documents/support_conversations/$(conversationId)).data.ownerUid == request.auth.uid ||
-            get(/databases/$(database)/documents/support_conversations/$(conversationId)).data.userId == request.auth.uid ||
-            get(/databases/$(database)/documents/support_conversations/$(conversationId)).data.subAdminUid == request.auth.uid ||
-            isActiveSubAdminForProfile(get(/databases/$(database)/documents/support_conversations/$(conversationId)).data.subAdminProfileId) ||
-            (hasSubAdminSessionDoc() && conversationId == 'subadmin_main__' + getSubAdminSessionDoc().code)
-          );
-        allow create: if isValidId(conversationId) && isValidId(messageId) && isVerifiedUser() &&
+        allow get: if isValidId(conversationId) && isValidId(messageId) &&
+          exists(/databases/$(database)/documents/support_conversations/$(conversationId));
+        allow list: if exists(/databases/$(database)/documents/support_conversations/$(conversationId));
+        allow create: if isValidId(conversationId) && isValidId(messageId) &&
           isValidSupportMessage(incoming(), conversationId) &&
-          existsAfter(/databases/$(database)/documents/support_conversations/$(conversationId)) && (
-            isAdmin() ||
-            getAfter(/databases/$(database)/documents/support_conversations/$(conversationId)).data.ownerUid == request.auth.uid ||
-            getAfter(/databases/$(database)/documents/support_conversations/$(conversationId)).data.userId == request.auth.uid ||
-            getAfter(/databases/$(database)/documents/support_conversations/$(conversationId)).data.subAdminUid == request.auth.uid ||
-            isActiveSubAdminForProfile(getAfter(/databases/$(database)/documents/support_conversations/$(conversationId)).data.subAdminProfileId) ||
-            (hasSubAdminSessionDoc() && conversationId == 'subadmin_main__' + getSubAdminSessionDoc().code)
-          );
-        allow update: if isValidId(conversationId) && isValidId(messageId) && isVerifiedUser() &&
+          existsAfter(/databases/$(database)/documents/support_conversations/$(conversationId));
+        allow update: if isValidId(conversationId) && isValidId(messageId) &&
           isValidSupportMessage(incoming(), conversationId) &&
           incoming().conversationId == existing().conversationId &&
           incoming().timestamp == existing().timestamp &&
           incoming().sender == existing().sender &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['isSeen', 'status', 'seenAt']) &&
-          exists(/databases/$(database)/documents/support_conversations/$(conversationId)) && (
-            isAdmin() ||
-            get(/databases/$(database)/documents/support_conversations/$(conversationId)).data.ownerUid == request.auth.uid ||
-            get(/databases/$(database)/documents/support_conversations/$(conversationId)).data.userId == request.auth.uid ||
-            get(/databases/$(database)/documents/support_conversations/$(conversationId)).data.subAdminUid == request.auth.uid ||
-            isActiveSubAdminForProfile(get(/databases/$(database)/documents/support_conversations/$(conversationId)).data.subAdminProfileId) ||
-            (hasSubAdminSessionDoc() && conversationId == 'subadmin_main__' + getSubAdminSessionDoc().code)
-          );
-        allow delete: if isValidId(conversationId) && isValidId(messageId) && isVerifiedUser() &&
-          exists(/databases/$(database)/documents/support_conversations/$(conversationId)) && (
-            isAdmin() ||
-            isActiveSubAdminForProfile(get(/databases/$(database)/documents/support_conversations/$(conversationId)).data.subAdminProfileId)
-          );
+          exists(/databases/$(database)/documents/support_conversations/$(conversationId));
+        allow delete: if isValidId(conversationId) && isValidId(messageId) &&
+          exists(/databases/$(database)/documents/support_conversations/$(conversationId));
       }
     }
   }

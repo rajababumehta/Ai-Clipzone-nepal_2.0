@@ -238,7 +238,7 @@ export const AdminLiveClassesTab: React.FC<AdminLiveClassesTabProps> = ({
       return true;
     } catch (err: any) {
       const formatted = formatGoogleSignInErrorMessage(err);
-      showToast(formatted.message, formatted.type);
+      showToast(formatted, 'error');
       return false;
     } finally {
       setIsConnectingGoogle(false);
