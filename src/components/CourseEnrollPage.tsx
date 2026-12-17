@@ -11,10 +11,10 @@ import {
   User,
 } from 'lucide-react';
 import { collection, doc, setDoc } from 'firebase/firestore';
-import { signInAnonymously } from 'firebase/auth';
 import { auth, db } from '../firebase';
 import { Course, PaymentQrConfig } from '../types';
 import { compressImageFile, formatFileSize } from '../utils/chatMedia';
+import { isVerifiedGoogleUser } from '../utils/authHelpers';
 
 interface CourseEnrollPageProps {
   course: Course;
@@ -221,12 +221,9 @@ export const CourseEnrollPage: React.FC<CourseEnrollPageProps> = ({
 
   const saveEnrollmentRequestInBackground = async (capturedScreenshotFile: File | null) => {
     try {
-      let uid = auth.currentUser?.uid;
-      if (!uid) {
-        const cred = await signInAnonymously(auth).catch(() => null);
-        uid = cred?.user?.uid;
-      }
-      if (!uid) return;
+      const currentUser = auth.currentUser;
+      if (!isVerifiedGoogleUser(currentUser) || !currentUser?.uid) return;
+      const uid = currentUser.uid;
 
       let compressedUrl = '';
       if (capturedScreenshotFile) {

@@ -87,7 +87,12 @@ function createInMemoryFirestore() {
         docs = docs.filter((docSnap) => {
           const val = docSnap.data()[f.field];
           if (f.op === '==') return val === f.value;
+          if (f.op === '!=') return val !== f.value;
+          if (f.op === 'in') return Array.isArray(f.value) && f.value.includes(val);
           if (f.op === 'array-contains') return Array.isArray(val) && val.includes(f.value);
+          if (f.op === 'array-contains-any') {
+            return Array.isArray(val) && Array.isArray(f.value) && f.value.some((v: any) => val.includes(v));
+          }
           return true;
         });
       }
@@ -326,7 +331,7 @@ const OTHER_COURSE_HEADERS = {
 // Tests
 // ============================================================================
 
-test('Zoom Service: S2S OAuth enforces waiting_room=true, 40m default & token caching', async () => {
+test('Zoom Service: S2S OAuth enforces waiting_room=true, join_before_host=false, 40m default & token caching', async () => {
   process.env.ZOOM_ACCOUNT_ID = 'acc_test';
   process.env.ZOOM_CLIENT_ID = 'client_test';
   process.env.ZOOM_CLIENT_SECRET = 'secret_test';

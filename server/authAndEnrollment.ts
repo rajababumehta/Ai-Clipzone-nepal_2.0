@@ -114,38 +114,47 @@ export function isActivationKeyExpiredServer(keyData: Record<string, any>, now =
   return false;
 }
 
+function isDecodedTokenVerifiedGoogle(decoded: Record<string, any> | null | undefined): boolean {
+  if (!decoded?.uid) return false;
+  if (decoded?.firebase?.sign_in_provider === 'anonymous') return false;
+  const emailVerified = decoded?.emailVerified === true || decoded?.email_verified === true;
+  return Boolean(decoded?.email && emailVerified);
+}
+
 export async function verifyAdminIdentity(
   req: Request,
   db: Firestore,
   adminAuth: Auth | null
 ): Promise<VerifiedAdminContext | null> {
-  // 1. Check Firebase Auth ID token if supplied
+  let verifiedBearerUid = '';
+
+  // 1. Check Firebase Auth ID token if supplied (reject anonymous or unverified emails)
   const idToken = getBearerToken(req);
   if (idToken) {
     try {
-      const decoded = adminAuth
+      const decoded = (adminAuth
         ? await adminAuth.verifyIdToken(idToken)
-        : await verifyFirebaseIdTokenViaRest(idToken);
-      const isEmailVerified = (decoded as any)?.emailVerified === true || (decoded as any)?.email_verified === true;
-      if (decoded?.email && isEmailVerified && isEmailMainAdmin(decoded.email)) {
-        return {
-          isAdmin: true,
-          role: 'main_admin',
-          uid: decoded.uid,
-          name: decoded.name || 'Main Admin',
-          email: decoded.email,
-        };
-      }
-      if (decoded?.uid) {
+        : await verifyFirebaseIdTokenViaRest(idToken)) as Record<string, any> | null;
+      if (isDecodedTokenVerifiedGoogle(decoded)) {
+        verifiedBearerUid = String(decoded!.uid);
+        if (isEmailMainAdmin(decoded!.email)) {
+          return {
+            isAdmin: true,
+            role: 'main_admin',
+            uid: String(decoded!.uid),
+            name: decoded!.name || 'Main Admin',
+            email: decoded!.email,
+          };
+        }
         // Also check /admins/{uid} collection if present
-        const adminDoc = await db.collection('admins').doc(decoded.uid).get().catch(() => null);
+        const adminDoc = await db.collection('admins').doc(String(decoded!.uid)).get().catch(() => null);
         if (adminDoc?.exists) {
           return {
             isAdmin: true,
             role: 'main_admin',
-            uid: decoded.uid,
-            name: decoded.name || 'Main Admin',
-            email: decoded.email,
+            uid: String(decoded!.uid),
+            name: decoded!.name || 'Main Admin',
+            email: decoded!.email,
           };
         }
       }
@@ -170,7 +179,7 @@ export async function verifyAdminIdentity(
           return {
             isAdmin: true,
             role: 'main_admin',
-            uid: `admin_${adminSessionId.slice(0, 16)}`,
+            uid: verifiedBearerUid || `admin_${adminSessionId.slice(0, 16)}`,
             name: 'Main Admin',
           };
         }
@@ -187,14 +196,13 @@ export async function verifyAdminIdentity(
       const subSnap = await db.collection('sub_admins').doc(subAdminCode).get();
       if (subSnap.exists) {
         const subData = subSnap.data() as Record<string, any>;
-        if (
-          subData?.status === 'active' &&
-          (!subData.activeDeviceId || (deviceId && subData.activeDeviceId === deviceId))
-        ) {
+        const deviceAllowed = !subData.activeDeviceId || (Boolean(deviceId) && subData.activeDeviceId === deviceId);
+        const uidAllowed = !subData.activeUid || !verifiedBearerUid || subData.activeUid === verifiedBearerUid;
+        if (subData?.status === 'active' && deviceAllowed && uidAllowed) {
           return {
             isAdmin: true,
             role: 'sub_admin',
-            uid: subAdminCode,
+            uid: verifiedBearerUid || subAdminCode,
             name: subData.name || 'Sub-Admin',
             subAdminCode,
             assignedCourseId: subData.courseId,
@@ -246,13 +254,13 @@ export async function verifyStudentEnrollment(
   const idToken = getBearerToken(req);
   if (idToken) {
     try {
-      const decoded = adminAuth
+      const decoded = (adminAuth
         ? await adminAuth.verifyIdToken(idToken)
-        : await verifyFirebaseIdTokenViaRest(idToken);
-      if (decoded) {
-        verifiedUid = decoded.uid;
-        verifiedEmail = decoded.email || '';
-        verifiedName = decoded.name || '';
+        : await verifyFirebaseIdTokenViaRest(idToken)) as Record<string, any> | null;
+      if (isDecodedTokenVerifiedGoogle(decoded)) {
+        verifiedUid = String(decoded!.uid);
+        verifiedEmail = String(decoded!.email || '');
+        verifiedName = String(decoded!.name || '');
       }
     } catch {
       // Token invalid/expired; fall back to verified activation key checks

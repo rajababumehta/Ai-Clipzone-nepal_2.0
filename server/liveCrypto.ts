@@ -1,20 +1,34 @@
 import crypto from 'crypto';
 import type { Request, Response, NextFunction } from 'express';
 
-const LIVE_TOKEN_KEY = crypto
-  .createHash('sha256')
-  .update(
-    process.env.LIVE_TOKEN_SECRET ||
-      process.env.GEMINI_API_KEY ||
-      'aiclipzone-nepal-live-zoom-key-2026'
-  )
-  .digest();
+let ephemeralFallbackKey: Buffer | null = null;
+
+function getLiveTokenKey(): Buffer {
+  const configuredSecret =
+    process.env.LIVE_TOKEN_SECRET?.trim() ||
+    process.env.ADMIN_SECRET_CODE?.trim() ||
+    process.env.GEMINI_API_KEY?.trim() ||
+    process.env.FIREBASE_PRIVATE_KEY?.trim() ||
+    '';
+
+  if (configuredSecret) {
+    return crypto.createHash('sha256').update(configuredSecret).digest();
+  }
+
+  if (!ephemeralFallbackKey) {
+    if (process.env.NODE_ENV === 'production') {
+      console.warn('[Security] LIVE_TOKEN_SECRET is not set in production; using ephemeral process key.');
+    }
+    ephemeralFallbackKey = crypto.randomBytes(32);
+  }
+  return ephemeralFallbackKey;
+}
 
 const ENC_PREFIX = 'enc_v1:';
 
 export function encryptLivePayload(payload: object): string {
   const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv('aes-256-gcm', LIVE_TOKEN_KEY, iv);
+  const cipher = crypto.createCipheriv('aes-256-gcm', getLiveTokenKey(), iv);
   const json = JSON.stringify(payload);
   const encrypted = Buffer.concat([cipher.update(json, 'utf8'), cipher.final()]);
   const tag = cipher.getAuthTag();
@@ -28,7 +42,7 @@ export function decryptLivePayload(token: string): any | null {
     const iv = buf.subarray(0, 12);
     const tag = buf.subarray(12, 28);
     const encrypted = buf.subarray(28);
-    const decipher = crypto.createDecipheriv('aes-256-gcm', LIVE_TOKEN_KEY, iv);
+    const decipher = crypto.createDecipheriv('aes-256-gcm', getLiveTokenKey(), iv);
     decipher.setAuthTag(tag);
     const decrypted = Buffer.concat([decipher.update(encrypted), decipher.final()]).toString('utf8');
     return JSON.parse(decrypted);
@@ -41,6 +55,70 @@ export function isEncryptedZoomUrl(value: string): boolean {
   return typeof value === 'string' && value.startsWith(ENC_PREFIX);
 }
 
+const ADMIN_TOK_PREFIX = 'adm_tok_';
+
+export function createSignedAdminToken(deviceId: string, ttlMs = 7 * 24 * 60 * 60 * 1000): string {
+  const payload = {
+    r: 'main_admin',
+    d: String(deviceId || '').trim().slice(0, 128),
+    n: crypto.randomBytes(8).toString('hex'),
+    exp: Date.now() + ttlMs,
+  };
+  return `${ADMIN_TOK_PREFIX}${encryptLivePayload(payload)}`;
+}
+
+export function verifySignedAdminToken(token: string, deviceId?: string): boolean {
+  const raw = String(token || '').trim();
+  if (!raw.startsWith(ADMIN_TOK_PREFIX)) return false;
+  const payload = decryptLivePayload(raw.slice(ADMIN_TOK_PREFIX.length));
+  if (!payload || payload.r !== 'main_admin') return false;
+  if (typeof payload.exp !== 'number' || Date.now() > payload.exp) return false;
+  if (payload.d && (!deviceId || payload.d !== String(deviceId).trim())) {
+    return false;
+  }
+  return true;
+}
+
+const SUBADMIN_TOK_PREFIX = 'sub_tok_';
+
+export function createSignedSubAdminToken(
+  code: string,
+  deviceId: string,
+  courseIds: string[],
+  name: string,
+  ttlMs = 7 * 24 * 60 * 60 * 1000
+): string {
+  const payload = {
+    r: 'sub_admin',
+    c: String(code || '').trim().toUpperCase().slice(0, 64),
+    d: String(deviceId || '').trim().slice(0, 128),
+    n: String(name || 'Instructor').trim().slice(0, 80),
+    cid: Array.isArray(courseIds) ? courseIds.map(String).filter(Boolean).slice(0, 50) : [],
+    jti: crypto.randomBytes(8).toString('hex'),
+    exp: Date.now() + ttlMs,
+  };
+  return `${SUBADMIN_TOK_PREFIX}${encryptLivePayload(payload)}`;
+}
+
+export function verifySignedSubAdminToken(
+  token: string,
+  deviceId?: string
+): { code: string; name: string; courseIds: string[] } | null {
+  const raw = String(token || '').trim();
+  if (!raw.startsWith(SUBADMIN_TOK_PREFIX)) return null;
+  const payload = decryptLivePayload(raw.slice(SUBADMIN_TOK_PREFIX.length));
+  if (!payload || payload.r !== 'sub_admin' || !payload.c) return null;
+  if (typeof payload.exp !== 'number' || Date.now() > payload.exp) return null;
+  if (payload.d && (!deviceId || payload.d !== String(deviceId).trim())) {
+    return null;
+  }
+  return {
+    code: String(payload.c).trim().toUpperCase(),
+    name: String(payload.n || 'Instructor').trim(),
+    courseIds: Array.isArray(payload.cid) ? payload.cid.map(String).filter(Boolean) : [],
+  };
+}
+
 export function sanitizeHttpUrl(rawUrl: string): string | null {
   try {
     const trimmed = String(rawUrl || '').trim();
@@ -50,16 +128,28 @@ export function sanitizeHttpUrl(rawUrl: string): string | null {
     if (!/^https?:\/\//i.test(candidate)) return null;
     const parsed = new URL(candidate);
     if (!['http:', 'https:'].includes(parsed.protocol)) return null;
-    const host = parsed.hostname.toLowerCase();
-    // Block SSRF / internal network hostnames
+    if (parsed.username || parsed.password) return null;
+    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    // Block SSRF / internal / loopback / link-local / carrier-grade / IPv6 private hostnames
     if (
+      !host ||
       host === 'localhost' ||
-      host === '127.0.0.1' ||
       host === '0.0.0.0' ||
-      host.startsWith('10.') ||
-      host.startsWith('192.168.') ||
+      host === '::1' ||
+      host === '::' ||
+      /^127\./.test(host) ||
+      /^10\./.test(host) ||
+      /^192\.168\./.test(host) ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+      /^169\.254\./.test(host) ||
+      /^100\.(6[4-9]|[7-9]\d|1([01]\d|2[0-7]))\./.test(host) ||
+      host.startsWith('fe80:') ||
+      host.startsWith('fc') ||
+      host.startsWith('fd') ||
+      host.startsWith('::ffff:') ||
       host.endsWith('.local') ||
-      host.endsWith('.internal')
+      host.endsWith('.internal') ||
+      host.endsWith('.localhost')
     ) {
       return null;
     }

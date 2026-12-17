@@ -65,6 +65,11 @@ async function buildRequestHeaders(): Promise<Record<string, string>> {
       headers['x-admin-session-id'] = adminSessionId;
     }
 
+    const subAdminToken = localStorage.getItem('clipzone_subadmin_token');
+    if (subAdminToken) {
+      headers['x-subadmin-token'] = subAdminToken;
+    }
+
     let subAdminCode = localStorage.getItem('clipzone_subadmin_code') || '';
     if (!subAdminCode) {
       const subSessRaw = localStorage.getItem('clipzone_sub_admin_session');
@@ -152,8 +157,27 @@ export async function verifyZoomOAuth(): Promise<{ ok: boolean; message?: string
   });
 }
 
-export async function fetchLiveClasses(): Promise<{ classes: LiveClassItem[]; role: string }> {
-  return apiRequest<{ classes: LiveClassItem[]; role: string }>('/', { method: 'GET' });
+export async function fetchLiveClasses(params?: {
+  limit?: number;
+  startAfter?: number | string | null;
+}): Promise<{
+  classes: LiveClassItem[];
+  role: string;
+  hasMore?: boolean;
+  nextCursor?: number | string | null;
+}> {
+  const qs = new URLSearchParams();
+  if (params?.limit) qs.set('limit', String(params.limit));
+  if (params?.startAfter !== undefined && params?.startAfter !== null && params.startAfter !== '') {
+    qs.set('startAfter', String(params.startAfter));
+  }
+  const queryStr = qs.toString() ? `?${qs.toString()}` : '';
+  return apiRequest<{
+    classes: LiveClassItem[];
+    role: string;
+    hasMore?: boolean;
+    nextCursor?: number | string | null;
+  }>(`/${queryStr}`, { method: 'GET' });
 }
 
 export async function createLiveClass(

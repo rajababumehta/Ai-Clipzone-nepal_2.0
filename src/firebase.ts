@@ -1,18 +1,22 @@
 import { initializeApp } from 'firebase/app';
-import { getAuth } from 'firebase/auth';
+import { getAuth, GoogleAuthProvider } from 'firebase/auth';
 import { initializeFirestore, setLogLevel, persistentLocalCache, persistentMultipleTabManager, doc, getDocFromServer } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
 // Initialize Firebase
 const app = initializeApp(firebaseConfig);
 
-// Initialize Firebase Auth
+// Initialize Firebase Auth & Google Provider
 export const auth = getAuth(app);
+export const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({
+  prompt: 'select_account',
+});
 
 // Suppress reachability warning logs in sandboxed iframe environment
 try {
   setLogLevel('silent');
-} catch (e) {
+} catch {
   // ignore
 }
 
@@ -83,8 +87,26 @@ export function reportFirestoreNonFatal(
   error: unknown,
   operationType: OperationType,
   path: string | null
+): FirestoreErrorInfo;
+export function reportFirestoreNonFatal(
+  contextMessage: string,
+  error: unknown
+): FirestoreErrorInfo;
+export function reportFirestoreNonFatal(
+  errorOrContext: unknown,
+  operationTypeOrError: OperationType | unknown,
+  path: string | null = null
 ): FirestoreErrorInfo {
-  const errInfo = buildFirestoreErrorInfo(error, operationType, path);
+  if (
+    typeof operationTypeOrError === 'string' &&
+    Object.values(OperationType).includes(operationTypeOrError as OperationType)
+  ) {
+    const errInfo = buildFirestoreErrorInfo(errorOrContext, operationTypeOrError as OperationType, path);
+    console.error('Firestore Error: ', JSON.stringify(errInfo));
+    return errInfo;
+  }
+  const contextPath = typeof errorOrContext === 'string' ? errorOrContext : path;
+  const errInfo = buildFirestoreErrorInfo(operationTypeOrError, OperationType.GET, contextPath);
   console.error('Firestore Error: ', JSON.stringify(errInfo));
   return errInfo;
 }

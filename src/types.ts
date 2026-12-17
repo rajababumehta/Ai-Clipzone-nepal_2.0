@@ -31,6 +31,7 @@ export interface Course {
   includeLive?: boolean;
   includeCertificate?: boolean;
   hasLiveSessions?: boolean;
+  isHidden?: boolean;
   // Per-course Certificate Customization
   certificateTitle?: string;
   certificateSubtitle?: string;
@@ -84,30 +85,6 @@ export interface PublicInstructorProfile {
     linkedin?: string;
     github?: string;
   };
-}
-
-export interface BlogArticleSection {
-  heading: string;
-  paragraphs: string[];
-  bullets?: string[];
-}
-
-export interface BlogPost {
-  slug: string;
-  title: string;
-  seoTitle: string;
-  seoDescription: string;
-  excerpt: string;
-  category: string;
-  tags: string[];
-  authorSlug: string;
-  publishedAt: string; // ISO 8601 e.g. "2026-09-15"
-  updatedAt: string; // ISO 8601 e.g. "2026-11-20"
-  readTimeMinutes: number;
-  coverImage: string;
-  coverAlt: string;
-  relatedCourseIds: string[];
-  sections: BlogArticleSection[];
 }
 
 export interface LiveSession {
@@ -242,8 +219,10 @@ export interface SubAdminAccount {
   id: string; // same as code e.g. "SUB-XXXXXX"
   code: string;
   name: string;
-  courseId: string;
-  courseTitle: string;
+  courseId: string; // Primary/first assigned courseId (legacy compat)
+  courseTitle: string; // Primary/first assigned courseTitle (legacy compat)
+  courseIds?: string[]; // All assigned course IDs for multi-course Sub-Admins
+  courseTitles?: string[]; // All assigned course titles
   avatarUrl?: string;
   status: 'active' | 'disabled';
   publicProfileId?: string;
@@ -258,6 +237,8 @@ export interface SubAdminPublicProfile {
   id: string; // opaque non-secret profile ID (never contains login code)
   courseId: string;
   courseTitle: string;
+  courseIds?: string[];
+  courseTitles?: string[];
   name: string;
   avatarUrl?: string;
   status: 'active' | 'disabled';

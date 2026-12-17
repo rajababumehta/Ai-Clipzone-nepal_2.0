@@ -19,6 +19,7 @@ import {
 import { doc, getDoc, getDocFromServer } from 'firebase/firestore';
 import { auth, db, reportFirestoreNonFatal, OperationType } from '../firebase';
 import { Course, LiveSession, SubAdminAccount } from '../types';
+import { getSubAdminCourseIds } from '../utils/subAdminCourses';
 
 function toBase64Utf8(str: string): string {
   try {
@@ -100,6 +101,9 @@ interface LiveSessionsPanelProps {
   onDeleteSession?: (sessionId: string) => Promise<void>;
   onUpdateStatus?: (session: LiveSession, nextStatus: 'live' | 'scheduled' | 'ended') => Promise<void>;
   showToast?: (message: string, type?: 'success' | 'error' | 'info') => void;
+  hasMore?: boolean;
+  isLoadingMore?: boolean;
+  onLoadMore?: () => void | Promise<void>;
 }
 
 export const LiveSessionsPanel: React.FC<LiveSessionsPanelProps> = ({
@@ -113,7 +117,10 @@ export const LiveSessionsPanel: React.FC<LiveSessionsPanelProps> = ({
   onSaveSession,
   onDeleteSession,
   onUpdateStatus,
-  showToast
+  showToast,
+  hasMore = false,
+  isLoadingMore = false,
+  onLoadMore
 }) => {
   const notify = useCallback(
     (msg: string, type: 'success' | 'error' | 'info' = 'info') => {
@@ -165,75 +172,53 @@ export const LiveSessionsPanel: React.FC<LiveSessionsPanelProps> = ({
       inFlightRef.current[session.id] = true;
       try {
         setResolvingIds((prev) => ({ ...prev, [session.id]: true }));
-        const secretRef = doc(db, 'live_session_secrets', session.id);
-        let secretSnap = await getDoc(secretRef).catch(() => null);
-        const secretData = secretSnap?.exists() ? secretSnap.data() : null;
-        if (!secretSnap || !secretSnap.exists() || (!secretData?.encryptedZoomLink && !secretData?.zoomLink)) {
-          secretSnap = await getDocFromServer(secretRef).catch(() => null);
-        }
-        if (!secretSnap || !secretSnap.exists()) {
-          return null;
-        }
-        const data = secretSnap.data() || {};
-        const encryptedZoomLink = typeof data.encryptedZoomLink === 'string' ? data.encryptedZoomLink.trim() : '';
-        const rawZoom = String(data.zoomLink || '').trim();
-        const urlMatch = rawZoom.match(/https?:\/\/\S+/i);
-        const zoomLink = urlMatch ? urlMatch[0] : rawZoom;
-        if (!encryptedZoomLink && !zoomLink) return null;
-
         const cleanStudentName = (studentName || 'Student').trim() || 'Student';
         const idToken = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : '';
         let activeCodesHeader = '';
         let deviceIdHeader = '';
         let studentUidHeader = '';
+        let adminSessionId = '';
+        let subAdminToken = '';
+        let subAdminCode = '';
         try {
           const codes = JSON.parse(localStorage.getItem('clipzone_active_codes') || '[]');
           if (Array.isArray(codes)) activeCodesHeader = codes.join(',');
           deviceIdHeader = localStorage.getItem('clipzone_device_id') || '';
           studentUidHeader = localStorage.getItem('clipzone_student_uid') || '';
+          adminSessionId = localStorage.getItem('clipzone_admin_session_id') || '';
+          subAdminToken = localStorage.getItem('clipzone_subadmin_token') || '';
+          subAdminCode = localStorage.getItem('clipzone_subadmin_code') || '';
         } catch {}
 
-        // Primary: server-side AES-256-GCM decryption & short-lived opaque embed token
-        try {
-          const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-          if (idToken) headers['Authorization'] = `Bearer ${idToken}`;
-          if (activeCodesHeader) headers['x-activation-codes'] = activeCodesHeader;
-          if (deviceIdHeader) headers['x-device-id'] = deviceIdHeader;
-          if (studentUidHeader) headers['x-student-uid'] = studentUidHeader;
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (idToken) headers['Authorization'] = `Bearer ${idToken}`;
+        if (activeCodesHeader) headers['x-activation-codes'] = activeCodesHeader;
+        if (deviceIdHeader) headers['x-device-id'] = deviceIdHeader;
+        if (studentUidHeader) headers['x-student-uid'] = studentUidHeader;
+        if (adminSessionId) headers['x-admin-session-id'] = adminSessionId;
+        if (subAdminToken) headers['x-subadmin-token'] = subAdminToken;
+        if (subAdminCode) headers['x-subadmin-code'] = subAdminCode;
 
-          const resp = await fetch('/api/live-join-token', {
-            method: 'POST',
-            headers,
-            body: JSON.stringify({
-              sessionId: session.id,
-              courseId: session.courseId,
-              ...(encryptedZoomLink ? { encryptedZoomLink } : { zoomLink }),
-              studentName: cleanStudentName,
-              sessionTitle: session.title,
-              courseTitle: session.courseTitle
-            })
-          });
+        const resp = await fetch('/api/live-join-token', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            sessionId: session.id,
+            courseId: session.courseId,
+            studentName: cleanStudentName,
+            sessionTitle: session.title,
+            courseTitle: session.courseTitle,
+          }),
+        });
 
-          if (resp.ok) {
-            const respData = await resp.json().catch(() => null);
-            const resolved = respData?.embedUrl || respData?.launchUrl;
-            if (resolved) {
-              setLaunchUrls((prev) => ({ ...prev, [session.id]: resolved }));
-              return resolved;
-            }
-          }
-        } catch {
-          // Fall through only for legacy unencrypted fallback when offline/serverless unreachable
-        }
-
-        if (zoomLink) {
-          const clientUrls = buildClientZoomUrls(zoomLink, cleanStudentName);
-          if (clientUrls?.embedUrl) {
-            setLaunchUrls((prev) => ({ ...prev, [session.id]: clientUrls.embedUrl }));
-            return clientUrls.embedUrl;
+        if (resp.ok) {
+          const respData = await resp.json().catch(() => null);
+          const resolved = respData?.embedUrl || respData?.launchUrl;
+          if (resolved) {
+            setLaunchUrls((prev) => ({ ...prev, [session.id]: resolved }));
+            return resolved;
           }
         }
-
         return null;
       } catch (err) {
         reportFirestoreNonFatal(err, OperationType.GET, `live_session_secrets/${session.id}`);
@@ -246,19 +231,7 @@ export const LiveSessionsPanel: React.FC<LiveSessionsPanelProps> = ({
     [studentName]
   );
 
-  useEffect(() => {
-    if (mode !== 'student') return;
-    const activeOnes = studentCourseSessions.filter((s) => s.status !== 'ended');
-    if (activeOnes.length === 0) return;
-
-    activeOnes.forEach((s) => {
-      if (!launchUrls[s.id] && !inFlightRef.current[s.id]) {
-        void resolveOpaqueJoinUrl(s);
-      }
-    });
-  }, [mode, studentCourseSessions, resolveOpaqueJoinUrl, launchUrls]);
-
-  // Refresh opaque tokens every 10 minutes while student stays on Live page
+  // Clear cached opaque join URLs every 10 minutes so expired tokens regenerate cleanly on next Join click
   useEffect(() => {
     if (mode !== 'student') return;
     const interval = setInterval(() => {
@@ -285,28 +258,32 @@ export const LiveSessionsPanel: React.FC<LiveSessionsPanelProps> = ({
   // MANAGER MODE STATE (SUB-ADMIN / MAIN ADMIN)
   // =========================
   const isMainAdmin = adminRole === 'main_admin';
+  const subAdminCourseIds = useMemo(
+    () => getSubAdminCourseIds(subAdminSession),
+    [subAdminSession]
+  );
   const liveEnabledCourses = useMemo(() => {
     if (isMainAdmin) {
       return courses.filter((c) => c.includeLive === true);
     }
-    if (subAdminSession?.courseId) {
-      return courses.filter((c) => c.id === subAdminSession.courseId && c.includeLive === true);
+    if (subAdminCourseIds.length > 0) {
+      return courses.filter((c) => subAdminCourseIds.includes(c.id) && c.includeLive === true);
     }
     return [];
-  }, [courses, isMainAdmin, subAdminSession?.courseId]);
+  }, [courses, isMainAdmin, subAdminCourseIds]);
 
   const managerSessions = useMemo(() => {
     if (mode !== 'manager') return [];
     const scoped = isMainAdmin
       ? sessions
-      : sessions.filter((s) => s.courseId === subAdminSession?.courseId);
+      : sessions.filter((s) => subAdminCourseIds.includes(s.courseId));
     const statusRank: Record<string, number> = { live: 0, scheduled: 1, ended: 2 };
     return scoped.slice().sort((a, b) => {
       const rankDiff = (statusRank[a.status] ?? 3) - (statusRank[b.status] ?? 3);
       if (rankDiff !== 0) return rankDiff;
       return (b.createdAt || 0) - (a.createdAt || 0);
     });
-  }, [mode, sessions, isMainAdmin, subAdminSession?.courseId]);
+  }, [mode, sessions, isMainAdmin, subAdminCourseIds]);
 
   const [showCreateForm, setShowCreateForm] = useState(false);
   const [showOptionalFields, setShowOptionalFields] = useState(false);
@@ -366,35 +343,45 @@ export const LiveSessionsPanel: React.FC<LiveSessionsPanelProps> = ({
     setShowCreateForm(true);
 
     try {
-      const secretSnap = await getDoc(doc(db, 'live_session_secrets', session.id));
-      if (secretSnap.exists()) {
-        const sData = secretSnap.data() || {};
-        if (sData.encryptedZoomLink) {
-          const idToken = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : '';
-          const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-          if (idToken) headers['Authorization'] = `Bearer ${idToken}`;
-          try {
-            const adminSessId = localStorage.getItem('clipzone_admin_session_id') || '';
-            const devId = localStorage.getItem('clipzone_device_id') || '';
-            if (adminSessId) headers['x-admin-session-id'] = adminSessId;
-            if (subAdminSession?.code) headers['x-subadmin-code'] = subAdminSession.code;
-            if (devId) headers['x-device-id'] = devId;
-          } catch {}
-          const decResp = await fetch('/api/live-decrypt-admin', {
-            method: 'POST',
-            headers,
-            body: JSON.stringify({ encryptedZoomLink: sData.encryptedZoomLink }),
-          }).catch(() => null);
-          if (decResp && decResp.ok) {
-            const decJson = await decResp.json().catch(() => null);
-            if (decJson?.zoomLink) {
-              setFormZoomLink(String(decJson.zoomLink));
-              return;
-            }
-          }
+      const idToken = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : '';
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (idToken) headers['Authorization'] = `Bearer ${idToken}`;
+      try {
+        const adminSessId = localStorage.getItem('clipzone_admin_session_id') || '';
+        const subTok = localStorage.getItem('clipzone_subadmin_token') || '';
+        const devId = localStorage.getItem('clipzone_device_id') || '';
+        if (adminSessId) headers['x-admin-session-id'] = adminSessId;
+        if (subTok) headers['x-subadmin-token'] = subTok;
+        if (subAdminSession?.code) headers['x-subadmin-code'] = subAdminSession.code;
+        if (devId) headers['x-device-id'] = devId;
+      } catch {}
+
+      let encryptedZoomLink = '';
+      const canClientReadSecret = Boolean(
+        auth.currentUser && !auth.currentUser.isAnonymous && adminRole !== 'sub_admin'
+      );
+      if (canClientReadSecret) {
+        const secretSnap = await getDoc(doc(db, 'live_session_secrets', session.id)).catch(() => null);
+        if (secretSnap?.exists()) {
+          const sData = secretSnap.data() || {};
+          if (sData.encryptedZoomLink) encryptedZoomLink = String(sData.encryptedZoomLink);
         }
-        if (sData.zoomLink) {
-          setFormZoomLink(String(sData.zoomLink));
+      }
+
+      const decResp = await fetch('/api/live-decrypt-admin', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          sessionId: session.id,
+          courseId: session.courseId,
+          ...(encryptedZoomLink ? { encryptedZoomLink } : {}),
+        }),
+      }).catch(() => null);
+      if (decResp && decResp.ok) {
+        const decJson = await decResp.json().catch(() => null);
+        if (decJson?.zoomLink) {
+          setFormZoomLink(String(decJson.zoomLink));
+          return;
         }
       }
     } catch {}
@@ -415,11 +402,11 @@ export const LiveSessionsPanel: React.FC<LiveSessionsPanelProps> = ({
     const matchedUrl = rawLinkInput.match(/https?:\/\/\S+/i);
     const cleanLink = matchedUrl ? matchedUrl[0] : rawLinkInput;
     if (!cleanTitle) {
-      notify('कृपया Live Session को शीर्षक (Title) लेख्नुहोस्।', 'error');
+      notify('Please enter a Live Session title.', 'error');
       return;
     }
     if (!/^https?:\/\/.+/i.test(cleanLink)) {
-      notify('कृपया मान्य Zoom Meeting Link (https://...) राख्नुहोस्।', 'error');
+      notify('Please enter a valid Zoom Meeting Link (https://...).', 'error');
       return;
     }
 
@@ -551,6 +538,19 @@ export const LiveSessionsPanel: React.FC<LiveSessionsPanelProps> = ({
                 </div>
               );
             })}
+            {hasMore && onLoadMore && (
+              <div className="pt-2 flex justify-center">
+                <button
+                  type="button"
+                  onClick={onLoadMore}
+                  disabled={isLoadingMore}
+                  className="px-4 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-blue-300 text-xs font-bold transition cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isLoadingMore ? 'animate-spin' : ''}`} />
+                  <span>{isLoadingMore ? 'Loading more sessions...' : 'Load More Sessions'}</span>
+                </button>
+              </div>
+            )}
           </div>
         ) : (
           <div className="text-center py-10 bg-zinc-950/80 rounded-2xl border border-zinc-800 p-6 space-y-2">
@@ -558,10 +558,10 @@ export const LiveSessionsPanel: React.FC<LiveSessionsPanelProps> = ({
               <Video className="w-5 h-5" />
             </div>
             <h5 className="text-sm font-bold text-zinc-200">
-              अहिले कुनै Live Class छैन
+              No Live Class right now
             </h5>
             <p className="text-xs text-zinc-500 max-w-sm mx-auto leading-relaxed">
-              शिक्षकले Live Class सुरु गरेपछि यहाँ Join Class बटन देखिनेछ।
+              When your instructor starts a Live Class, the Join Class button will appear here.
             </p>
           </div>
         )}
@@ -619,10 +619,10 @@ export const LiveSessionsPanel: React.FC<LiveSessionsPanelProps> = ({
                 <div className="absolute inset-0 z-10 bg-zinc-950 flex flex-col items-center justify-center gap-2.5 p-6 text-center pointer-events-none">
                   <RefreshCw className="w-7 h-7 animate-spin text-blue-400" />
                   <p className="text-sm font-black text-white">
-                    Live Class खुल्दैछ...
+                    Opening Live Class...
                   </p>
                   <p className="text-xs text-zinc-400 max-w-xs">
-                    नाम: <strong className="text-white">{lockedStudentName}</strong>
+                    Name: <strong className="text-white">{lockedStudentName}</strong>
                   </p>
                 </div>
               )}
@@ -659,7 +659,15 @@ export const LiveSessionsPanel: React.FC<LiveSessionsPanelProps> = ({
             </span>
             {!isMainAdmin && subAdminSession && (
               <span className="text-[11px] font-bold text-zinc-400">
-                Course: <strong className="text-white">{subAdminSession.courseTitle}</strong>
+                {liveEnabledCourses.length > 1 ? (
+                  <>
+                    Live Courses: <strong className="text-white">{liveEnabledCourses.length}</strong>
+                  </>
+                ) : (
+                  <>
+                    Course: <strong className="text-white">{liveEnabledCourses[0]?.title || subAdminSession.courseTitle}</strong>
+                  </>
+                )}
               </span>
             )}
           </div>
@@ -667,7 +675,7 @@ export const LiveSessionsPanel: React.FC<LiveSessionsPanelProps> = ({
             Live Sessions Management ({managerSessions.length})
           </h4>
           <p className="text-xs text-zinc-400">
-            Zoom बाट Meeting बनाउनुहोस्, लिङ्क यहाँ पेस्ट गरी Create Meeting थिच्नुहोस् — विद्यार्थीलाई स्वतः Notification जानेछ र Join बाट सिधै Zoom मा जोडिनेछन्।
+            Create a Zoom meeting, paste the link here, and click Create Meeting — students will automatically be notified and can join directly from Join Class.
           </p>
         </div>
 
@@ -688,10 +696,10 @@ export const LiveSessionsPanel: React.FC<LiveSessionsPanelProps> = ({
         <div className="bg-zinc-950 border border-amber-500/30 rounded-2xl p-6 text-center space-y-2">
           <Video className="w-8 h-8 text-amber-400 mx-auto" />
           <h5 className="text-sm font-black text-white">
-            कुनै पनि कोर्षमा Live Class सक्रिय गरिएको छैन
+            Live Class is not enabled on any course
           </h5>
           <p className="text-xs text-zinc-400 max-w-md mx-auto">
-            पहिले Main Admin बाट कोर्ष Create/Edit गर्दा &quot;Include Live Session (Zoom)&quot; अन गर्नुहोस्।
+            First turn on &quot;Include Live Session (Zoom)&quot; when creating or editing a course from Main Admin.
           </p>
         </div>
       )}
@@ -719,7 +727,7 @@ export const LiveSessionsPanel: React.FC<LiveSessionsPanelProps> = ({
           <div className="bg-zinc-900/90 border border-zinc-800 rounded-xl px-3.5 py-2.5 space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs text-zinc-300 font-semibold">
-                1. Zoom मा Meeting खोलेर Link कपी गर्नुहोस्:
+                1. Start a Zoom meeting and copy the link:
               </span>
               <div className="flex items-center gap-2 flex-wrap">
                 <a
@@ -755,7 +763,7 @@ export const LiveSessionsPanel: React.FC<LiveSessionsPanelProps> = ({
               </div>
             </div>
             <p className="text-[11px] text-amber-300/90 leading-snug">
-              Direct Join (Admit नचाहिने) बनाउन Zoom मा <strong>Waiting Room OFF</strong> राख्नुहोस् (Meeting भित्र: <em>Security → Enable Waiting Room</em> अनचेक गर्नुहोस्)।
+              For Direct Join (without waiting for host approval), keep <strong>Waiting Room OFF</strong> in Zoom (inside the meeting: uncheck <em>Security → Enable Waiting Room</em>).
             </p>
           </div>
 
@@ -797,8 +805,8 @@ export const LiveSessionsPanel: React.FC<LiveSessionsPanelProps> = ({
               />
             </div>
 
-            <div className={`grid grid-cols-1 ${isMainAdmin ? 'sm:grid-cols-2' : ''} gap-3`}>
-              {isMainAdmin && (
+            <div className={`grid grid-cols-1 ${(isMainAdmin || liveEnabledCourses.length > 1) ? 'sm:grid-cols-2' : ''} gap-3`}>
+              {(isMainAdmin || liveEnabledCourses.length > 1) && (
                 <div>
                   <label className="block text-[10px] font-black uppercase text-blue-400 mb-1">
                     Course *
@@ -831,9 +839,9 @@ export const LiveSessionsPanel: React.FC<LiveSessionsPanelProps> = ({
                   }}
                   className="w-full bg-zinc-900 border border-zinc-800 focus:border-blue-500 rounded-xl px-3.5 py-2.5 text-xs font-bold text-white outline-hidden"
                 >
-                  <option value="live">Live Now (अहिले सुरु)</option>
-                  <option value="scheduled">Scheduled (तालिका अनुसार)</option>
-                  <option value="ended">Ended (समाप्त)</option>
+                  <option value="live">Live Now</option>
+                  <option value="scheduled">Scheduled</option>
+                  <option value="ended">Ended</option>
                 </select>
               </div>
             </div>
@@ -1075,16 +1083,29 @@ export const LiveSessionsPanel: React.FC<LiveSessionsPanelProps> = ({
               </div>
             );
           })}
+          {hasMore && onLoadMore && (
+            <div className="pt-2 flex justify-center">
+              <button
+                type="button"
+                onClick={onLoadMore}
+                disabled={isLoadingMore}
+                className="px-4 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-blue-300 text-xs font-bold transition cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isLoadingMore ? 'animate-spin' : ''}`} />
+                <span>{isLoadingMore ? 'Loading more sessions...' : 'Load More Live Sessions'}</span>
+              </button>
+            </div>
+          )}
         </div>
       ) : (
         liveEnabledCourses.length > 0 && !showCreateForm && (
           <div className="bg-zinc-950 border border-dashed border-zinc-800 rounded-2xl p-8 text-center space-y-3">
             <Users className="w-8 h-8 text-zinc-600 mx-auto" />
             <p className="text-xs font-bold text-zinc-300">
-              अहिलेसम्म कुनै Live Session Create गरिएको छैन
+              No Live Sessions created yet
             </p>
             <p className="text-[11px] text-zinc-500 max-w-sm mx-auto">
-              माथिको &quot;Create Session&quot; बटनमा क्लिक गरी Zoom Meeting बनाएर यहाँ Create Meeting गर्नुहोस्।
+              Click the &quot;Create Session&quot; button above, start a Zoom meeting, and save it here.
             </p>
           </div>
         )
