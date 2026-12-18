@@ -15,6 +15,7 @@ import {
   Radio,
   X,
   Power,
+  Volume2,
 } from 'lucide-react';
 import { LiveClassJoinResponse } from '../types';
 import {
@@ -55,25 +56,52 @@ interface LiveClassroomModalProps {
 const ICE_SERVERS: RTCIceServer[] = [
   { urls: 'stun:stun.l.google.com:19302' },
   { urls: 'stun:stun1.l.google.com:19302' },
+  { urls: 'stun:stun2.l.google.com:19302' },
+  { urls: 'stun:stun3.l.google.com:19302' },
 ];
 
 const VideoTileStream: React.FC<{
   stream: MediaStream | null;
-  muted?: boolean;
   mirrored?: boolean;
   className?: string;
-}> = ({ stream, muted = false, mirrored = false, className = '' }) => {
+}> = ({ stream, mirrored = false, className = '' }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
   useEffect(() => {
     const el = videoRef.current;
     if (!el) return;
-    if (el.srcObject !== stream) {
-      el.srcObject = stream;
+
+    if (!stream) {
+      if (el.srcObject) el.srcObject = null;
+      return;
     }
-    if (stream) {
+
+    const videoTracks = stream.getVideoTracks();
+    const currentIds =
+      el.srcObject instanceof MediaStream
+        ? el.srcObject.getVideoTracks().map((t) => t.id).join(',')
+        : '';
+    const nextIds = videoTracks.map((t) => t.id).join(',');
+
+    if (currentIds !== nextIds) {
+      el.srcObject = new MediaStream(videoTracks);
+    }
+    el.play().catch(() => {});
+
+    const handleLoaded = () => {
       el.play().catch(() => {});
-    }
+    };
+    el.addEventListener('loadedmetadata', handleLoaded);
+    videoTracks.forEach((track) => {
+      track.addEventListener('unmute', handleLoaded);
+    });
+
+    return () => {
+      el.removeEventListener('loadedmetadata', handleLoaded);
+      videoTracks.forEach((track) => {
+        track.removeEventListener('unmute', handleLoaded);
+      });
+    };
   }, [stream]);
 
   return (
@@ -81,10 +109,68 @@ const VideoTileStream: React.FC<{
       ref={videoRef}
       autoPlay
       playsInline
-      muted={muted}
+      muted
       className={`${mirrored ? '-scale-x-100' : ''} ${className}`}
     />
   );
+};
+
+// Dedicated remote audio player per peer so audio NEVER breaks when camera toggles, spotlight switches, or screen shares
+const RemoteAudioPlayer: React.FC<{
+  stream: MediaStream | null;
+  onAutoplayBlocked: () => void;
+  unlockNonce: number;
+}> = ({ stream, onAutoplayBlocked, unlockNonce }) => {
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+
+  useEffect(() => {
+    const el = audioRef.current;
+    if (!el) return;
+
+    if (!stream) {
+      if (el.srcObject) el.srcObject = null;
+      return;
+    }
+
+    const audioTracks = stream.getAudioTracks();
+    if (audioTracks.length === 0) {
+      if (el.srcObject) el.srcObject = null;
+      return;
+    }
+
+    const currentIds =
+      el.srcObject instanceof MediaStream
+        ? el.srcObject.getAudioTracks().map((t) => t.id).join(',')
+        : '';
+    const nextIds = audioTracks.map((t) => t.id).join(',');
+
+    if (currentIds !== nextIds) {
+      el.srcObject = new MediaStream(audioTracks);
+    }
+    el.volume = 1;
+    el.muted = false;
+
+    const tryPlay = () => {
+      el.play().catch((err) => {
+        if (err?.name === 'NotAllowedError') {
+          onAutoplayBlocked();
+        }
+      });
+    };
+
+    tryPlay();
+    audioTracks.forEach((t) => {
+      t.addEventListener('unmute', tryPlay);
+    });
+
+    return () => {
+      audioTracks.forEach((t) => {
+        t.removeEventListener('unmute', tryPlay);
+      });
+    };
+  }, [stream, unlockNonce, onAutoplayBlocked]);
+
+  return <audio ref={audioRef} autoPlay playsInline className="sr-only" />;
 };
 
 export const LiveClassroomModal: React.FC<LiveClassroomModalProps> = ({
@@ -114,17 +200,29 @@ export const LiveClassroomModal: React.FC<LiveClassroomModalProps> = ({
   const [micOn, setMicOn] = useState(false);
   const [screenSharing, setScreenSharing] = useState(false);
   const [handRaised, setHandRaised] = useState(false);
+  const [pinnedPeerId, setPinnedPeerId] = useState<string | null>(null);
+  const [audioBlocked, setAudioBlocked] = useState(false);
+  const [audioUnlockNonce, setAudioUnlockNonce] = useState(0);
 
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
+  const [localScreenStream, setLocalScreenStream] = useState<MediaStream | null>(null);
   const [remoteStreams, setRemoteStreams] = useState<Record<string, MediaStream>>({});
 
   const localStreamRef = useRef<MediaStream | null>(null);
   const screenStreamRef = useRef<MediaStream | null>(null);
   const pcsRef = useRef<Map<string, RTCPeerConnection>>(new Map());
+  const remoteStreamsMapRef = useRef<Map<string, MediaStream>>(new Map());
   const pendingIceRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
   const makingOfferRef = useRef<Map<string, boolean>>(new Map());
+  const pendingOfferRef = useRef<Map<string, boolean>>(new Map());
+  const mediaBusyRef = useRef(false);
   const chatBottomRef = useRef<HTMLDivElement | null>(null);
   const showChatRef = useRef(showChat);
+
+  const mediaStateRef = useRef({ camOn: false, micOn: false, screenSharing: false, handRaised: false });
+  useEffect(() => {
+    mediaStateRef.current = { camOn, micOn, screenSharing, handRaised };
+  }, [camOn, micOn, screenSharing, handRaised]);
 
   useEffect(() => {
     showChatRef.current = showChat;
@@ -141,6 +239,7 @@ export const LiveClassroomModal: React.FC<LiveClassroomModalProps> = ({
     screenStreamRef.current?.getTracks().forEach((t) => t.stop());
     screenStreamRef.current = null;
     setLocalStream(null);
+    setLocalScreenStream(null);
   }, []);
 
   const closePeerConnection = useCallback((remotePeerId: string) => {
@@ -155,6 +254,8 @@ export const LiveClassroomModal: React.FC<LiveClassroomModalProps> = ({
     }
     pendingIceRef.current.delete(remotePeerId);
     makingOfferRef.current.delete(remotePeerId);
+    pendingOfferRef.current.delete(remotePeerId);
+    remoteStreamsMapRef.current.delete(remotePeerId);
     setRemoteStreams((prev) => {
       if (!prev[remotePeerId]) return prev;
       const next = { ...prev };
@@ -163,48 +264,98 @@ export const LiveClassroomModal: React.FC<LiveClassroomModalProps> = ({
     });
   }, []);
 
-  const syncLocalTracksToPc = useCallback((pc: RTCPeerConnection) => {
+  const syncLocalTracksToPc = useCallback(async (pc: RTCPeerConnection): Promise<boolean> => {
     const activeVideoTrack =
-      screenStreamRef.current?.getVideoTracks()[0] ||
-      localStreamRef.current?.getVideoTracks()[0] ||
+      screenStreamRef.current?.getVideoTracks().find((t) => t.readyState === 'live') ||
+      localStreamRef.current?.getVideoTracks().find((t) => t.readyState === 'live') ||
       null;
-    const activeAudioTrack = localStreamRef.current?.getAudioTracks()[0] || null;
+    const activeAudioTrack =
+      localStreamRef.current?.getAudioTracks().find((t) => t.readyState === 'live') || null;
 
-    const senders = pc.getSenders();
-    const videoSender = senders.find((s) => s.track?.kind === 'video');
-    const audioSender = senders.find((s) => s.track?.kind === 'audio');
+    if (activeAudioTrack) activeAudioTrack.enabled = true;
+    if (activeVideoTrack) activeVideoTrack.enabled = true;
 
-    if (activeVideoTrack) {
-      if (videoSender) {
-        videoSender.replaceTrack(activeVideoTrack).catch(() => {});
-      } else {
-        const stream = screenStreamRef.current || localStreamRef.current!;
+    const transceivers = pc.getTransceivers();
+    // Match by receiver.track.kind (always 'audio'/'video' even when sender.track is null)
+    const audioTransceiver = transceivers.find(
+      (t) => t.receiver.track?.kind === 'audio' || t.sender.track?.kind === 'audio'
+    );
+    const videoTransceiver = transceivers.find(
+      (t) => t.receiver.track?.kind === 'video' || t.sender.track?.kind === 'video'
+    );
+
+    let addedNewTransceiver = false;
+
+    if (audioTransceiver) {
+      try {
+        if (audioTransceiver.direction !== 'sendrecv') {
+          audioTransceiver.direction = 'sendrecv';
+          addedNewTransceiver = true;
+        }
+      } catch {
+        // ignore direction errors on closed pc
+      }
+      if (audioTransceiver.sender.track !== activeAudioTrack) {
+        const hadNoTrack = !audioTransceiver.sender.track;
+        await audioTransceiver.sender.replaceTrack(activeAudioTrack).catch(() => {});
+        if (hadNoTrack && activeAudioTrack) {
+          addedNewTransceiver = true;
+        }
+      }
+      if (audioTransceiver.currentDirection && audioTransceiver.currentDirection !== 'sendrecv') {
+        addedNewTransceiver = true;
+      }
+    } else if (activeAudioTrack && localStreamRef.current) {
+      pc.addTrack(activeAudioTrack, localStreamRef.current);
+      addedNewTransceiver = true;
+    }
+
+    if (videoTransceiver) {
+      try {
+        if (videoTransceiver.direction !== 'sendrecv') {
+          videoTransceiver.direction = 'sendrecv';
+          addedNewTransceiver = true;
+        }
+      } catch {
+        // ignore
+      }
+      if (videoTransceiver.sender.track !== activeVideoTrack) {
+        const hadNoTrack = !videoTransceiver.sender.track;
+        await videoTransceiver.sender.replaceTrack(activeVideoTrack).catch(() => {});
+        if (hadNoTrack && activeVideoTrack) {
+          addedNewTransceiver = true;
+        }
+      }
+      if (videoTransceiver.currentDirection && videoTransceiver.currentDirection !== 'sendrecv') {
+        addedNewTransceiver = true;
+      }
+    } else if (activeVideoTrack) {
+      const stream = screenStreamRef.current || localStreamRef.current;
+      if (stream) {
         pc.addTrack(activeVideoTrack, stream);
+        addedNewTransceiver = true;
       }
-    } else if (videoSender) {
-      videoSender.replaceTrack(null).catch(() => {});
     }
 
-    if (activeAudioTrack && localStreamRef.current) {
-      if (audioSender) {
-        audioSender.replaceTrack(activeAudioTrack).catch(() => {});
-      } else {
-        pc.addTrack(activeAudioTrack, localStreamRef.current);
-      }
-    } else if (audioSender) {
-      audioSender.replaceTrack(null).catch(() => {});
-    }
+    return addedNewTransceiver;
   }, []);
 
   const sendOfferToPeer = useCallback(
-    async (remotePeerId: string, pc: RTCPeerConnection) => {
-      if (!roomToken) return;
+    async (remotePeerId: string, pc: RTCPeerConnection, iceRestart = false) => {
+      if (!roomToken || pc.signalingState === 'closed') return;
+      if (makingOfferRef.current.get(remotePeerId) || pc.signalingState !== 'stable') {
+        pendingOfferRef.current.set(remotePeerId, true);
+        return;
+      }
       try {
         makingOfferRef.current.set(remotePeerId, true);
-        const offer = await pc.createOffer({
-          offerToReceiveAudio: true,
-          offerToReceiveVideo: true,
-        });
+        pendingOfferRef.current.delete(remotePeerId);
+        await syncLocalTracksToPc(pc);
+        const offer = await pc.createOffer(iceRestart ? { iceRestart: true } : undefined);
+        if (pc.signalingState !== 'stable') {
+          pendingOfferRef.current.set(remotePeerId, true);
+          return;
+        }
         await pc.setLocalDescription(offer);
         await sendRoomSignal(classId, {
           roomToken,
@@ -216,19 +367,20 @@ export const LiveClassroomModal: React.FC<LiveClassroomModalProps> = ({
         // ignore transient negotiation errors
       } finally {
         makingOfferRef.current.set(remotePeerId, false);
+        if (pendingOfferRef.current.get(remotePeerId) && pc.signalingState === 'stable') {
+          pendingOfferRef.current.delete(remotePeerId);
+          void sendOfferToPeer(remotePeerId, pc);
+        }
       }
     },
-    [classId, roomToken, selfPeerId]
+    [classId, roomToken, selfPeerId, syncLocalTracksToPc]
   );
 
   const ensurePeerConnection = useCallback(
-    (remotePeerId: string, shouldOfferImmediately = false) => {
+    (remotePeerId: string, isInitiator: boolean) => {
       if (remotePeerId === selfPeerId) return null;
       const existing = pcsRef.current.get(remotePeerId);
       if (existing) {
-        if (shouldOfferImmediately) {
-          void sendOfferToPeer(remotePeerId, existing);
-        }
         return existing;
       }
 
@@ -237,15 +389,24 @@ export const LiveClassroomModal: React.FC<LiveClassroomModalProps> = ({
       const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
       pcsRef.current.set(remotePeerId, pc);
 
-      // Ensure receive-only capability even before user turns on cam/mic
-      try {
-        pc.addTransceiver('audio', { direction: 'sendrecv' });
-        pc.addTransceiver('video', { direction: 'sendrecv' });
-      } catch {
-        // fallback handled dynamically
+      // Only the initiator creates the two canonical sendrecv transceivers upfront.
+      // The answerer receives matching transceivers automatically via setRemoteDescription(offer),
+      // preventing unmatched mid collisions that caused one-way audio / missing video.
+      if (isInitiator) {
+        try {
+          pc.addTransceiver('audio', { direction: 'sendrecv' });
+          pc.addTransceiver('video', { direction: 'sendrecv' });
+        } catch {
+          // fallback handled dynamically in syncLocalTracksToPc
+        }
       }
 
-      syncLocalTracksToPc(pc);
+      pc.onsignalingstatechange = () => {
+        if (pc.signalingState === 'stable' && pendingOfferRef.current.get(remotePeerId)) {
+          pendingOfferRef.current.delete(remotePeerId);
+          void sendOfferToPeer(remotePeerId, pc);
+        }
+      };
 
       pc.onicecandidate = (event) => {
         if (event.candidate && roomToken) {
@@ -258,30 +419,61 @@ export const LiveClassroomModal: React.FC<LiveClassroomModalProps> = ({
         }
       };
 
-      pc.ontrack = (event) => {
-        const stream = event.streams?.[0] || new MediaStream([event.track]);
-        setRemoteStreams((prev) => ({ ...prev, [remotePeerId]: stream }));
-      };
-
-      pc.onconnectionstatechange = () => {
-        if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
-          // keep chat alive even if media peer drops
+      pc.oniceconnectionstatechange = () => {
+        if (pc.iceConnectionState === 'failed' && isInitiator) {
+          void sendOfferToPeer(remotePeerId, pc, true);
         }
       };
 
-      if (shouldOfferImmediately) {
+      pc.ontrack = (event) => {
+        const track = event.track;
+        let peerStream = remoteStreamsMapRef.current.get(remotePeerId);
+        if (!peerStream) {
+          peerStream = new MediaStream();
+          remoteStreamsMapRef.current.set(remotePeerId, peerStream);
+        }
+
+        // Replace any older track of the same kind instead of overwriting the whole stream (preserves both audio + video!)
+        for (const existingTrack of peerStream.getTracks()) {
+          if (existingTrack.kind === track.kind && existingTrack.id !== track.id) {
+            peerStream.removeTrack(existingTrack);
+          }
+        }
+        if (!peerStream.getTracks().some((t) => t.id === track.id)) {
+          peerStream.addTrack(track);
+        }
+
+        const publishSnapshot = () => {
+          const current = remoteStreamsMapRef.current.get(remotePeerId);
+          if (!current) return;
+          setRemoteStreams((prev) => ({
+            ...prev,
+            [remotePeerId]: new MediaStream(current.getTracks()),
+          }));
+        };
+
+        publishSnapshot();
+        track.addEventListener('unmute', publishSnapshot);
+        track.addEventListener('ended', publishSnapshot);
+      };
+
+      if (isInitiator) {
         void sendOfferToPeer(remotePeerId, pc);
       }
 
       return pc;
     },
-    [classId, roomToken, selfPeerId, sendOfferToPeer, syncLocalTracksToPc]
+    [classId, roomToken, selfPeerId, sendOfferToPeer]
   );
 
-  const renegotiateAllPeers = useCallback(() => {
+  const renegotiateAllPeers = useCallback(async () => {
     for (const [remotePeerId, pc] of pcsRef.current.entries()) {
-      syncLocalTracksToPc(pc);
-      void sendOfferToPeer(remotePeerId, pc);
+      const needsRenegotiate = await syncLocalTracksToPc(pc);
+      // Only send an SDP offer if direction wasn't already negotiated as sendrecv,
+      // because replaceTrack() swaps live media immediately without needing SDP glare.
+      if (needsRenegotiate) {
+        void sendOfferToPeer(remotePeerId, pc);
+      }
     }
   }, [sendOfferToPeer, syncLocalTracksToPc]);
 
@@ -313,10 +505,23 @@ export const LiveClassroomModal: React.FC<LiveClassroomModalProps> = ({
         setChatMessages(Array.isArray(data.chat) ? data.chat : []);
         initialPeers.forEach((p) => {
           if (p.peerId !== selfPeerId) {
-            const iInitiate = selfPeerId < p.peerId;
-            ensurePeerConnection(p.peerId, iInitiate);
+            const isInitiator = selfPeerId < p.peerId;
+            ensurePeerConnection(p.peerId, isInitiator);
           }
         });
+
+        // Re-sync local media flags after SSE connect/reconnect
+        const cur = mediaStateRef.current;
+        if (cur.camOn || cur.micOn || cur.screenSharing || cur.handRaised) {
+          void updateRoomMedia(classId, {
+            roomToken,
+            peerId: selfPeerId,
+            camOn: cur.camOn,
+            micOn: cur.micOn,
+            screenSharing: cur.screenSharing,
+            handRaised: cur.handRaised,
+          }).catch(() => {});
+        }
       } catch {
         // ignore malformed state
       }
@@ -331,8 +536,12 @@ export const LiveClassroomModal: React.FC<LiveClassroomModalProps> = ({
           const filtered = prev.filter((p) => p.peerId !== peer.peerId);
           return [...filtered, peer];
         });
-        const iInitiate = selfPeerId < peer.peerId;
-        ensurePeerConnection(peer.peerId, iInitiate);
+        const isInitiator = selfPeerId < peer.peerId;
+        // Close stale connection if peer rejoined with same ID
+        if (pcsRef.current.has(peer.peerId)) {
+          closePeerConnection(peer.peerId);
+        }
+        ensurePeerConnection(peer.peerId, isInitiator);
       } catch {
         // ignore
       }
@@ -390,17 +599,21 @@ export const LiveClassroomModal: React.FC<LiveClassroomModalProps> = ({
         const signal = data.signal;
         if (!fromPeerId || !signal || fromPeerId === selfPeerId) return;
 
+        const isInitiator = selfPeerId < fromPeerId;
         const pc = ensurePeerConnection(fromPeerId, false);
-        if (!pc) return;
+        if (!pc || pc.signalingState === 'closed') return;
 
         if (signal.type === 'sdp' && signal.description) {
           const desc = signal.description as RTCSessionDescriptionInit;
-          const isPolite = selfPeerId > fromPeerId;
+          const isPolite = !isInitiator; // selfPeerId > fromPeerId
           const offerCollision =
             desc.type === 'offer' &&
             (makingOfferRef.current.get(fromPeerId) || pc.signalingState !== 'stable');
           if (offerCollision && !isPolite) {
             return;
+          }
+          if (offerCollision && isPolite && pc.signalingState === 'have-local-offer') {
+            await pc.setLocalDescription({ type: 'rollback' }).catch(() => {});
           }
 
           await pc.setRemoteDescription(new RTCSessionDescription(desc));
@@ -411,7 +624,7 @@ export const LiveClassroomModal: React.FC<LiveClassroomModalProps> = ({
           }
 
           if (desc.type === 'offer') {
-            syncLocalTracksToPc(pc);
+            await syncLocalTracksToPc(pc);
             const answer = await pc.createAnswer();
             await pc.setLocalDescription(answer);
             await sendRoomSignal(classId, {
@@ -461,14 +674,28 @@ export const LiveClassroomModal: React.FC<LiveClassroomModalProps> = ({
   ]);
 
   const toggleMic = async () => {
+    if (mediaBusyRef.current) return;
+    mediaBusyRef.current = true;
     try {
       if (!micOn) {
         if (!navigator.mediaDevices?.getUserMedia) {
           showToast('Microphone is not supported on this browser.', 'error');
           return;
         }
-        const audioStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        let audioStream: MediaStream;
+        try {
+          audioStream = await navigator.mediaDevices.getUserMedia({
+            audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+          });
+        } catch {
+          audioStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        }
         const audioTrack = audioStream.getAudioTracks()[0];
+        if (!audioTrack) {
+          showToast('No active microphone track found.', 'error');
+          return;
+        }
+        audioTrack.enabled = true;
         if (!localStreamRef.current) {
           localStreamRef.current = new MediaStream();
         }
@@ -476,10 +703,10 @@ export const LiveClassroomModal: React.FC<LiveClassroomModalProps> = ({
           localStreamRef.current?.removeTrack(t);
           t.stop();
         });
-        if (audioTrack) localStreamRef.current.addTrack(audioTrack);
+        localStreamRef.current.addTrack(audioTrack);
         setLocalStream(new MediaStream(localStreamRef.current.getTracks()));
         setMicOn(true);
-        renegotiateAllPeers();
+        await renegotiateAllPeers();
         void updateRoomMedia(classId, { roomToken, peerId: selfPeerId, micOn: true }).catch(() => {});
       } else {
         localStreamRef.current?.getAudioTracks().forEach((t) => {
@@ -492,25 +719,39 @@ export const LiveClassroomModal: React.FC<LiveClassroomModalProps> = ({
             : null
         );
         setMicOn(false);
-        renegotiateAllPeers();
+        await renegotiateAllPeers();
         void updateRoomMedia(classId, { roomToken, peerId: selfPeerId, micOn: false }).catch(() => {});
       }
     } catch {
-      showToast('Microphone access denied or unavailable.', 'error');
+      showToast('Microphone access denied or unavailable. Check browser mic permissions.', 'error');
+    } finally {
+      mediaBusyRef.current = false;
     }
   };
 
   const toggleCam = async () => {
+    if (mediaBusyRef.current) return;
+    mediaBusyRef.current = true;
     try {
       if (!camOn) {
         if (!navigator.mediaDevices?.getUserMedia) {
           showToast('Camera is not supported on this browser.', 'error');
           return;
         }
-        const videoStream = await navigator.mediaDevices.getUserMedia({
-          video: { width: { ideal: 1280 }, height: { ideal: 720 } },
-        });
+        let videoStream: MediaStream;
+        try {
+          videoStream = await navigator.mediaDevices.getUserMedia({
+            video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' },
+          });
+        } catch {
+          videoStream = await navigator.mediaDevices.getUserMedia({ video: true });
+        }
         const videoTrack = videoStream.getVideoTracks()[0];
+        if (!videoTrack) {
+          showToast('No camera feed found on this device.', 'error');
+          return;
+        }
+        videoTrack.enabled = true;
         if (!localStreamRef.current) {
           localStreamRef.current = new MediaStream();
         }
@@ -518,10 +759,10 @@ export const LiveClassroomModal: React.FC<LiveClassroomModalProps> = ({
           localStreamRef.current?.removeTrack(t);
           t.stop();
         });
-        if (videoTrack) localStreamRef.current.addTrack(videoTrack);
+        localStreamRef.current.addTrack(videoTrack);
         setLocalStream(new MediaStream(localStreamRef.current.getTracks()));
         setCamOn(true);
-        renegotiateAllPeers();
+        await renegotiateAllPeers();
         void updateRoomMedia(classId, { roomToken, peerId: selfPeerId, camOn: true }).catch(() => {});
       } else {
         localStreamRef.current?.getVideoTracks().forEach((t) => {
@@ -534,44 +775,62 @@ export const LiveClassroomModal: React.FC<LiveClassroomModalProps> = ({
             : null
         );
         setCamOn(false);
-        renegotiateAllPeers();
+        await renegotiateAllPeers();
         void updateRoomMedia(classId, { roomToken, peerId: selfPeerId, camOn: false }).catch(() => {});
       }
     } catch {
-      showToast('Camera unavailable or permission denied. You can still stay in audio/chat.', 'info');
+      showToast('Camera unavailable or permission denied. Check browser camera permissions.', 'error');
+    } finally {
+      mediaBusyRef.current = false;
     }
   };
 
+  const stopScreenShareInternal = useCallback(async () => {
+    screenStreamRef.current?.getTracks().forEach((t) => t.stop());
+    screenStreamRef.current = null;
+    setLocalScreenStream(null);
+    setScreenSharing(false);
+    await renegotiateAllPeers();
+    void updateRoomMedia(classId, { roomToken, peerId: selfPeerId, screenSharing: false }).catch(() => {});
+  }, [classId, renegotiateAllPeers, roomToken, selfPeerId]);
+
   const toggleScreenShare = async () => {
+    if (mediaBusyRef.current) return;
+    mediaBusyRef.current = true;
     try {
       if (!screenSharing) {
         if (!navigator.mediaDevices?.getDisplayMedia) {
-          showToast('Screen sharing is not supported on this device/browser.', 'error');
+          showToast('Screen sharing is not supported on this browser or device.', 'error');
           return;
         }
-        const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
-        screenStreamRef.current = stream;
+        const stream = await navigator.mediaDevices.getDisplayMedia({
+          video: true,
+          audio: false,
+        });
         const track = stream.getVideoTracks()[0];
-        if (track) {
-          track.onended = () => {
-            screenStreamRef.current = null;
-            setScreenSharing(false);
-            renegotiateAllPeers();
-            void updateRoomMedia(classId, { roomToken, peerId: selfPeerId, screenSharing: false }).catch(() => {});
-          };
+        if (!track) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
         }
+        screenStreamRef.current = stream;
+        setLocalScreenStream(new MediaStream([track]));
+        track.onended = () => {
+          void stopScreenShareInternal();
+        };
         setScreenSharing(true);
-        renegotiateAllPeers();
+        await renegotiateAllPeers();
         void updateRoomMedia(classId, { roomToken, peerId: selfPeerId, screenSharing: true }).catch(() => {});
       } else {
-        screenStreamRef.current?.getTracks().forEach((t) => t.stop());
-        screenStreamRef.current = null;
-        setScreenSharing(false);
-        renegotiateAllPeers();
-        void updateRoomMedia(classId, { roomToken, peerId: selfPeerId, screenSharing: false }).catch(() => {});
+        await stopScreenShareInternal();
       }
-    } catch {
-      // User cancelled share picker
+    } catch (err: any) {
+      if (err?.name !== 'AbortError' && err?.name !== 'NotAllowedError') {
+        showToast('Could not start screen share. Check browser screen-capture permissions.', 'error');
+      } else if (err?.name === 'NotAllowedError' && String(err?.message || '').toLowerCase().includes('policy')) {
+        showToast('Screen share is blocked by browser/iframe permission policy.', 'error');
+      }
+    } finally {
+      mediaBusyRef.current = false;
     }
   };
 
@@ -610,30 +869,57 @@ export const LiveClassroomModal: React.FC<LiveClassroomModalProps> = ({
     }
   };
 
-  // Spotlight peer priority: someone screen-sharing -> Mentor -> Self (if mentor) -> any active video peer
+  // Spotlight priority: someone screen-sharing -> pinned peer -> mentor with cam -> anyone with cam -> mentor -> first peer
   const spotlightPeer = useMemo(() => {
     const screenPeer = peers.find((p) => p.screenSharing);
     if (screenPeer) return screenPeer;
+    if (pinnedPeerId) {
+      const pinned = peers.find((p) => p.peerId === pinnedPeerId);
+      if (pinned) return pinned;
+    }
+    const mentorWithCam = peers.find((p) => p.role === 'mentor' && p.camOn);
+    if (mentorWithCam) return mentorWithCam;
+    const anyWithCam = peers.find((p) => p.camOn);
+    if (anyWithCam) return anyWithCam;
     const mentorPeer = peers.find((p) => p.role === 'mentor');
     if (mentorPeer) return mentorPeer;
     return peers[0] || null;
-  }, [peers]);
+  }, [peers, pinnedPeerId]);
 
   const spotlightStream = useMemo(() => {
     if (!spotlightPeer) return null;
     if (spotlightPeer.peerId === selfPeerId) {
-      return screenSharing ? screenStreamRef.current : localStream;
+      return screenSharing ? localScreenStream : localStream;
     }
     return remoteStreams[spotlightPeer.peerId] || null;
-  }, [spotlightPeer, selfPeerId, screenSharing, localStream, remoteStreams]);
+  }, [spotlightPeer, selfPeerId, screenSharing, localScreenStream, localStream, remoteStreams]);
 
   const otherPeers = useMemo(
     () => peers.filter((p) => p.peerId !== spotlightPeer?.peerId),
     [peers, spotlightPeer]
   );
 
+  const remotePeers = useMemo(
+    () => peers.filter((p) => p.peerId !== selfPeerId),
+    [peers, selfPeerId]
+  );
+
+  const handleAutoplayBlocked = useCallback(() => {
+    setAudioBlocked(true);
+  }, []);
+
   return (
     <div className="fixed inset-0 z-[6500] bg-zinc-950 text-white flex flex-col">
+      {/* Dedicated Remote Audio Players for ALL peers (independent of camera/spotlight) */}
+      {remotePeers.map((peer) => (
+        <RemoteAudioPlayer
+          key={peer.peerId}
+          stream={remoteStreams[peer.peerId] || null}
+          onAutoplayBlocked={handleAutoplayBlocked}
+          unlockNonce={audioUnlockNonce}
+        />
+      ))}
+
       {/* Top Classroom Header */}
       <header className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-6 py-3 bg-zinc-900/95 border-b border-zinc-800">
         <div className="flex items-center gap-3 min-w-0">
@@ -646,13 +932,26 @@ export const LiveClassroomModal: React.FC<LiveClassroomModalProps> = ({
             <p className="text-[11px] text-zinc-400 truncate">
               {session.courseTitle} • Mentor: {session.instructorName || 'HamroLms Mentor'} •{' '}
               <span className="text-emerald-400 font-semibold">
-                Zero-Login Room ({selfRole === 'mentor' ? 'Host' : 'Student'}: {selfName})
+                In-App Live Room ({selfRole === 'mentor' ? 'Host' : 'Student'}: {selfName})
               </span>
             </p>
           </div>
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          {audioBlocked && (
+            <button
+              type="button"
+              onClick={() => {
+                setAudioBlocked(false);
+                setAudioUnlockNonce((n) => n + 1);
+              }}
+              className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-black flex items-center gap-1.5 animate-pulse cursor-pointer"
+            >
+              <Volume2 className="w-3.5 h-3.5" />
+              <span>Tap to Enable Audio</span>
+            </button>
+          )}
           <span
             className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border flex items-center gap-1.5 ${
               connected
@@ -665,7 +964,7 @@ export const LiveClassroomModal: React.FC<LiveClassroomModalProps> = ({
           </span>
           <span className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-zinc-800 border border-zinc-700 text-[11px] font-bold text-zinc-300">
             <ShieldCheck className="w-3.5 h-3.5 text-blue-400" />
-            No Google Sign-In Required
+            Inside HamroLms
           </span>
           <button
             type="button"
@@ -701,22 +1000,15 @@ export const LiveClassroomModal: React.FC<LiveClassroomModalProps> = ({
           <div className="relative flex-1 min-h-[260px] sm:min-h-[380px] rounded-3xl bg-zinc-900 border border-zinc-800 overflow-hidden flex items-center justify-center">
             {spotlightPeer &&
             spotlightStream &&
-            (spotlightPeer.camOn || spotlightPeer.screenSharing) ? (
+            (spotlightPeer.camOn || spotlightPeer.screenSharing) &&
+            spotlightStream.getVideoTracks().length > 0 ? (
               <VideoTileStream
                 stream={spotlightStream}
-                muted={spotlightPeer.peerId === selfPeerId}
                 mirrored={spotlightPeer.peerId === selfPeerId && !spotlightPeer.screenSharing}
                 className="w-full h-full object-contain bg-black"
               />
             ) : (
               <div className="text-center px-6 py-10 space-y-3 max-w-md">
-                {spotlightStream && (
-                  <VideoTileStream
-                    stream={spotlightStream}
-                    muted={spotlightPeer?.peerId === selfPeerId}
-                    className="hidden"
-                  />
-                )}
                 <div className="w-20 h-20 rounded-full bg-gradient-to-tr from-blue-600 to-purple-600 flex items-center justify-center text-2xl font-black mx-auto shadow-xl shadow-blue-900/30">
                   {(spotlightPeer?.displayName || session.instructorName || 'M').slice(0, 2).toUpperCase()}
                 </div>
@@ -724,13 +1016,13 @@ export const LiveClassroomModal: React.FC<LiveClassroomModalProps> = ({
                   <div className="text-base font-black text-white">
                     {spotlightPeer?.role === 'mentor'
                       ? `${spotlightPeer.displayName} (Mentor)`
-                      : session.instructorName || 'Mentor Stage'}
+                      : spotlightPeer?.displayName || session.instructorName || 'Live Stage'}
                   </div>
                   <p className="text-xs text-zinc-400 leading-relaxed">
                     {selfRole === 'mentor'
-                      ? 'You are connected as Mentor with zero extra sign-in. Turn on your Camera, Microphone, or Screen Share below to begin teaching.'
+                      ? 'You are connected as Host inside the app. Turn on your Camera, Microphone, or Screen Share below.'
                       : peers.some((p) => p.role === 'mentor')
-                      ? 'Mentor is in the room! Audio & Live Chat are active — video/screen appears here automatically when Mentor turns it on.'
+                      ? 'Two-way audio, video, screen share, and live chat are active inside the app.'
                       : 'You are in the Live Room! Live Chat is active while waiting for the Mentor to join.'}
                   </p>
                 </div>
@@ -746,37 +1038,55 @@ export const LiveClassroomModal: React.FC<LiveClassroomModalProps> = ({
                 >
                   {spotlightPeer.role === 'mentor' ? 'Mentor' : 'Student'}
                 </span>
-                <span>{spotlightPeer.displayName}</span>
-                {!spotlightPeer.micOn && <MicOff className="w-3.5 h-3.5 text-rose-400" />}
+                <span>
+                  {spotlightPeer.displayName}
+                  {spotlightPeer.peerId === selfPeerId ? ' (You)' : ''}
+                </span>
+                {spotlightPeer.screenSharing && (
+                  <span className="px-1.5 py-0.5 rounded bg-emerald-600/30 text-emerald-300 text-[10px]">
+                    Sharing Screen
+                  </span>
+                )}
+                {spotlightPeer.micOn ? (
+                  <Mic className="w-3.5 h-3.5 text-emerald-400" />
+                ) : (
+                  <MicOff className="w-3.5 h-3.5 text-rose-400" />
+                )}
               </div>
             )}
           </div>
 
-          {/* Participant Strip */}
+          {/* Participant Strip (Click any tile to Pin to Main Stage) */}
           {otherPeers.length > 0 && (
             <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 gap-2.5">
               {otherPeers.map((peer) => {
                 const isSelf = peer.peerId === selfPeerId;
-                const stream = isSelf ? localStream : remoteStreams[peer.peerId] || null;
+                const stream = isSelf
+                  ? peer.screenSharing
+                    ? localScreenStream
+                    : localStream
+                  : remoteStreams[peer.peerId] || null;
+                const hasVideo =
+                  Boolean(stream && (peer.camOn || peer.screenSharing) && stream.getVideoTracks().length > 0);
+
                 return (
-                  <div
+                  <button
                     key={peer.peerId}
-                    className="relative h-28 rounded-2xl bg-zinc-900 border border-zinc-800 overflow-hidden flex items-center justify-center"
+                    type="button"
+                    onClick={() => setPinnedPeerId((prev) => (prev === peer.peerId ? null : peer.peerId))}
+                    title="Click to spotlight this participant"
+                    className="relative h-28 rounded-2xl bg-zinc-900 border border-zinc-800 hover:border-blue-500/50 overflow-hidden flex items-center justify-center cursor-pointer transition text-left"
                   >
-                    {stream && peer.camOn ? (
+                    {hasVideo && stream ? (
                       <VideoTileStream
                         stream={stream}
-                        muted={isSelf}
-                        mirrored={isSelf}
+                        mirrored={isSelf && !peer.screenSharing}
                         className="w-full h-full object-cover"
                       />
                     ) : (
-                      <>
-                        {stream && <VideoTileStream stream={stream} muted={isSelf} className="hidden" />}
-                        <div className="w-10 h-10 rounded-full bg-zinc-800 border border-zinc-700 flex items-center justify-center text-xs font-black text-zinc-200">
-                          {peer.displayName.slice(0, 2).toUpperCase()}
-                        </div>
-                      </>
+                      <div className="w-10 h-10 rounded-full bg-zinc-800 border border-zinc-700 flex items-center justify-center text-xs font-black text-zinc-200">
+                        {peer.displayName.slice(0, 2).toUpperCase()}
+                      </div>
                     )}
                     <div className="absolute bottom-1.5 left-1.5 right-1.5 flex items-center justify-between gap-1 px-2 py-0.5 rounded-lg bg-black/70 text-[10px] font-bold">
                       <span className="truncate">
@@ -785,10 +1095,14 @@ export const LiveClassroomModal: React.FC<LiveClassroomModalProps> = ({
                       </span>
                       <div className="flex items-center gap-1 shrink-0">
                         {peer.handRaised && <Hand className="w-3 h-3 text-amber-400" />}
-                        {!peer.micOn && <MicOff className="w-3 h-3 text-rose-400" />}
+                        {peer.micOn ? (
+                          <Mic className="w-3 h-3 text-emerald-400" />
+                        ) : (
+                          <MicOff className="w-3 h-3 text-rose-400" />
+                        )}
                       </div>
                     </div>
-                  </div>
+                  </button>
                 );
               })}
             </div>
@@ -890,20 +1204,18 @@ export const LiveClassroomModal: React.FC<LiveClassroomModalProps> = ({
           <span>{camOn ? 'Cam On' : 'Cam Off'}</span>
         </button>
 
-        {selfRole === 'mentor' && (
-          <button
-            type="button"
-            onClick={toggleScreenShare}
-            className={`px-3.5 py-2.5 rounded-xl text-xs font-black flex items-center gap-2 transition cursor-pointer ${
-              screenSharing
-                ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
-                : 'bg-zinc-800 hover:bg-zinc-700 text-zinc-200 border border-zinc-700'
-            }`}
-          >
-            {screenSharing ? <MonitorOff className="w-4 h-4" /> : <MonitorUp className="w-4 h-4" />}
-            <span>{screenSharing ? 'Stop Share' : 'Share Screen'}</span>
-          </button>
-        )}
+        <button
+          type="button"
+          onClick={toggleScreenShare}
+          className={`px-3.5 py-2.5 rounded-xl text-xs font-black flex items-center gap-2 transition cursor-pointer ${
+            screenSharing
+              ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
+              : 'bg-zinc-800 hover:bg-zinc-700 text-zinc-200 border border-zinc-700'
+          }`}
+        >
+          {screenSharing ? <MonitorOff className="w-4 h-4" /> : <MonitorUp className="w-4 h-4" />}
+          <span>{screenSharing ? 'Stop Share' : 'Share Screen'}</span>
+        </button>
 
         {selfRole === 'student' && (
           <button

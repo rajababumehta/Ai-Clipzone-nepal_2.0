@@ -1185,3 +1185,151 @@ test('In-app Live Classroom: google_meet & manual join mint roomToken and client
   }
 });
 
+test('LiveClassroom bidirectional media & signaling: student cam/mic/screenSharing & mentor<->student signal relay', async () => {
+  resetRoomHubForTests();
+  const ctx = await startTestApp({ zoomShouldFail: true });
+  try {
+    const createRes = await reqJson(ctx.baseUrl, '/', {
+      method: 'POST',
+      headers: ADMIN_HEADERS,
+      body: JSON.stringify({
+        courseId: 'ai-masterclass',
+        title: 'Two-Way WebRTC Classroom Test',
+        provider: 'builtin',
+        scheduledStartAt: Date.now() + 60_000,
+        publishImmediately: true,
+      }),
+    });
+    assert.equal(createRes.status, 201);
+    const classId = createRes.data.liveClass.id;
+
+    const studentJoin = await reqJson(ctx.baseUrl, `/${classId}/join`, {
+      method: 'POST',
+      headers: ENROLLED_HEADERS,
+    });
+    assert.equal(studentJoin.status, 200);
+
+    const mentorJoin = await reqJson(ctx.baseUrl, `/${classId}/join`, {
+      method: 'POST',
+      headers: ADMIN_HEADERS,
+      body: JSON.stringify({ displayName: 'Main Admin' }),
+    });
+    assert.equal(mentorJoin.status, 200);
+
+    const studentSse = await fetch(
+      `${ctx.baseUrl}/${classId}/room/events?roomToken=${encodeURIComponent(
+        studentJoin.data.roomToken
+      )}&peerId=student_test1&camOn=0&micOn=0`
+    );
+    assert.equal(studentSse.status, 200);
+
+    const mentorSse = await fetch(
+      `${ctx.baseUrl}/${classId}/room/events?roomToken=${encodeURIComponent(
+        mentorJoin.data.roomToken
+      )}&peerId=mentor_test1&camOn=0&micOn=0`
+    );
+    assert.equal(mentorSse.status, 200);
+
+    const studentReader = studentSse.body!.getReader();
+    const mentorReader = mentorSse.body!.getReader();
+    const decoder = new TextDecoder();
+
+    async function readChunkUntil(
+      reader: ReadableStreamDefaultReader<Uint8Array>,
+      needle: string,
+      timeoutMs = 2000
+    ): Promise<string> {
+      let acc = '';
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        const res = await Promise.race([
+          reader.read(),
+          new Promise<{ done: true; value: undefined }>((r) =>
+            setTimeout(() => r({ done: true, value: undefined }), Math.max(50, deadline - Date.now()))
+          ),
+        ]);
+        if (res.value) {
+          acc += decoder.decode(res.value, { stream: true });
+          if (acc.includes(needle)) return acc;
+        }
+        if (res.done) break;
+      }
+      return acc;
+    }
+
+    // Drain initial room_state
+    await readChunkUntil(studentReader, 'event: peer_joined');
+    await readChunkUntil(mentorReader, 'event: room_state');
+
+    // Student enables mic, camera, and screen share -> mentor receives media_state
+    const studentMediaRes = await reqJson(ctx.baseUrl, `/${classId}/room/media`, {
+      method: 'POST',
+      body: JSON.stringify({
+        roomToken: studentJoin.data.roomToken,
+        peerId: 'student_test1',
+        micOn: true,
+        camOn: true,
+        screenSharing: true,
+      }),
+    });
+    assert.equal(studentMediaRes.status, 200);
+    assert.equal(studentMediaRes.data.peer.micOn, true);
+    assert.equal(studentMediaRes.data.peer.camOn, true);
+    assert.equal(studentMediaRes.data.peer.screenSharing, true);
+
+    const mentorMediaChunk = await readChunkUntil(mentorReader, '"screenSharing":true');
+    assert.ok(mentorMediaChunk.includes('"micOn":true'), 'Mentor must receive student micOn=true event');
+    assert.ok(mentorMediaChunk.includes('"camOn":true'), 'Mentor must receive student camOn=true event');
+
+    // Bidirectional SDP relay: mentor -> student and student -> mentor
+    const m2s = await reqJson(ctx.baseUrl, `/${classId}/room/signal`, {
+      method: 'POST',
+      body: JSON.stringify({
+        roomToken: mentorJoin.data.roomToken,
+        peerId: 'mentor_test1',
+        toPeerId: 'student_test1',
+        signal: { type: 'sdp', description: { type: 'offer', sdp: 'v=0-mentor' } },
+      }),
+    });
+    assert.equal(m2s.status, 200);
+    const studentSigChunk = await readChunkUntil(studentReader, 'v=0-mentor');
+    assert.ok(studentSigChunk.includes('v=0-mentor'));
+
+    const s2m = await reqJson(ctx.baseUrl, `/${classId}/room/signal`, {
+      method: 'POST',
+      body: JSON.stringify({
+        roomToken: studentJoin.data.roomToken,
+        peerId: 'student_test1',
+        toPeerId: 'mentor_test1',
+        signal: { type: 'sdp', description: { type: 'offer', sdp: 'v=0-student' } },
+      }),
+    });
+    assert.equal(s2m.status, 200);
+    const mentorSigChunk = await readChunkUntil(mentorReader, 'v=0-student');
+    assert.ok(mentorSigChunk.includes('v=0-student'));
+
+    await studentReader.cancel();
+    await mentorReader.cancel();
+  } finally {
+    resetRoomHubForTests();
+    await ctx.close();
+  }
+
+  const fsMod = await import('node:fs');
+  const pathMod = await import('node:path');
+  const modalSrc = fsMod.readFileSync(
+    pathMod.join(process.cwd(), 'src/components/LiveClassroomModal.tsx'),
+    'utf8'
+  );
+  assert.ok(
+    modalSrc.includes('RemoteAudioPlayer'),
+    'LiveClassroomModal must decouple remote audio playback from hidden video elements'
+  );
+  assert.equal(
+    modalSrc.includes("selfRole === 'mentor' && (\n          <button\n            type=\"button\"\n            onClick={toggleScreenShare}"),
+    false,
+    'Screen sharing must be accessible to students as well as mentors'
+  );
+});
+
+
