@@ -649,13 +649,55 @@ export const LiveSessionsPanel: React.FC<LiveSessionsPanelProps> = ({
   };
 
   // =========================
-  // RENDER: STUDENT MODE (SIMPLE & DIRECT)
+  // RENDER: STUDENT MODE (LIVE SECTION & FULL SESSION INFORMATION)
   // =========================
   if (mode === 'student') {
     const lockedStudentName = (studentName || 'Student').trim() || 'Student';
+    const liveNowCount = studentCourseSessions.filter((s) => s.status === 'live').length;
+    const scheduledCount = studentCourseSessions.filter((s) => s.status === 'scheduled').length;
+    const endedCount = studentCourseSessions.filter((s) => s.status === 'ended').length;
+
+    const formatAccessLabel = (accessType?: string) => {
+      if (accessType === 'RESTRICTED') return 'Restricted (Invited Only)';
+      if (accessType === 'TRUSTED') return 'Trusted Google Account';
+      return 'Open Course Access';
+    };
 
     return (
       <div className="space-y-4 text-left">
+        {/* Live Section Overview Strip */}
+        <div className="rounded-2xl bg-zinc-950/90 border border-zinc-800/90 p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-500/15 border border-rose-500/30 text-rose-300 text-[11px] font-black uppercase tracking-wider">
+              <Radio className={`w-3.5 h-3.5 ${liveNowCount > 0 ? 'animate-pulse text-emerald-400' : 'text-rose-400'}`} />
+              Live Sessions ({studentCourseSessions.length})
+            </span>
+            {liveNowCount > 0 && (
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[11px] font-bold">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                {liveNowCount} Live Now
+              </span>
+            )}
+            {scheduledCount > 0 && (
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-500/15 border border-blue-500/30 text-blue-300 text-[11px] font-bold">
+                <Calendar className="w-3 h-3" />
+                {scheduledCount} Upcoming
+              </span>
+            )}
+            {endedCount > 0 && (
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-400 text-[11px] font-semibold">
+                {endedCount} Completed
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1.5 text-[11px] text-zinc-400 bg-zinc-900/90 border border-zinc-800 px-3 py-1.5 rounded-xl self-start sm:self-auto">
+            <Lock className="w-3 h-3 text-emerald-400 shrink-0" />
+            <span>Joined As:</span>
+            <span className="font-bold text-zinc-100 truncate max-w-[180px]">{lockedStudentName}</span>
+          </div>
+        </div>
+
         {/* Sessions List */}
         {studentCourseSessions.length > 0 ? (
           <div className="space-y-3">
@@ -667,99 +709,142 @@ export const LiveSessionsPanel: React.FC<LiveSessionsPanelProps> = ({
               const isMeetSession =
                 session.provider === 'google_meet' ||
                 Boolean(session.meetCode || session.meetSpaceName);
+              const dateDisplay =
+                session.scheduledDate || (isLive ? 'Today (Live Now)' : 'To be announced');
+              const timeDisplay =
+                session.scheduledTime || (isLive ? 'In Progress' : 'Check instructor update');
+              const durationDisplay = session.durationMinutes || '60 mins';
+              const hostDisplay = session.hostName || 'Course Instructor';
 
               return (
                 <div
                   key={session.id}
-                  className={`rounded-2xl p-4 sm:p-5 border transition flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
+                  className={`rounded-2xl p-4 sm:p-5 border transition space-y-4 ${
                     isLive
                       ? 'bg-zinc-950 border-emerald-500/50 shadow-lg shadow-emerald-950/20'
                       : isScheduled
                       ? 'bg-zinc-950/90 border-zinc-800 hover:border-blue-500/40'
-                      : 'bg-zinc-950/50 border-zinc-900 opacity-75'
+                      : 'bg-zinc-950/50 border-zinc-900 opacity-80'
                   }`}
                 >
-                  <div className="space-y-1.5 min-w-0 flex-1">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      {isLive && (
-                        <span className="inline-flex items-center gap-1.5 text-[10px] font-black uppercase tracking-wider px-2.5 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
-                          <Radio className="w-3 h-3 animate-pulse" />
-                          Live Now
-                        </span>
-                      )}
-                      {isScheduled && (
-                        <span className="inline-flex items-center gap-1.5 text-[10px] font-black uppercase tracking-wider px-2.5 py-0.5 rounded-md bg-blue-500/15 text-blue-300 border border-blue-500/30">
-                          <Calendar className="w-3 h-3" />
-                          Scheduled
-                        </span>
-                      )}
-                      {isEnded && (
-                        <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-md bg-zinc-800 text-zinc-400 border border-zinc-700">
-                          Ended
-                        </span>
-                      )}
-                      {isMeetSession && (
-                        <span className="inline-flex items-center gap-1 text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-md bg-teal-500/15 text-teal-300 border border-teal-500/30">
+                  <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+                    <div className="space-y-2 min-w-0 flex-1">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        {isLive && (
+                          <span className="inline-flex items-center gap-1.5 text-[10px] font-black uppercase tracking-wider px-2.5 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
+                            <Radio className="w-3 h-3 animate-pulse" />
+                            Live Now
+                          </span>
+                        )}
+                        {isScheduled && (
+                          <span className="inline-flex items-center gap-1.5 text-[10px] font-black uppercase tracking-wider px-2.5 py-0.5 rounded-md bg-blue-500/15 text-blue-300 border border-blue-500/30">
+                            <Calendar className="w-3 h-3" />
+                            Scheduled
+                          </span>
+                        )}
+                        {isEnded && (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-md bg-zinc-800 text-zinc-400 border border-zinc-700">
+                            <CheckCircle2 className="w-3 h-3" />
+                            Ended
+                          </span>
+                        )}
+                        <span
+                          className={`inline-flex items-center gap-1 text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-md border ${
+                            isMeetSession
+                              ? 'bg-teal-500/15 text-teal-300 border-teal-500/30'
+                              : 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30'
+                          }`}
+                        >
                           <Video className="w-3 h-3" />
-                          Google Meet
+                          {isMeetSession ? 'Google Meet' : 'Zoom Live'}
                         </span>
-                      )}
-                      {(session.scheduledDate || session.scheduledTime) && (
-                        <span className="text-[11px] text-zinc-400 font-medium">
-                          {[session.scheduledDate, session.scheduledTime].filter(Boolean).join(' • ')}
-                        </span>
+                        {isMeetSession && session.meetAccessType && (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md bg-zinc-900 text-zinc-300 border border-zinc-700">
+                            <ShieldCheck className="w-3 h-3 text-teal-400" />
+                            {formatAccessLabel(session.meetAccessType)}
+                          </span>
+                        )}
+                      </div>
+
+                      <h6 className="text-base sm:text-lg font-black text-white leading-snug">
+                        {session.title}
+                      </h6>
+
+                      {session.description && (
+                        <p className="text-xs sm:text-[13px] text-zinc-300 leading-relaxed whitespace-pre-line">
+                          {session.description}
+                        </p>
                       )}
                     </div>
 
-                    <h6 className="text-sm sm:text-base font-black text-white leading-snug">
-                      {session.title}
-                    </h6>
-
-                    {session.description && (
-                      <p className="text-xs text-zinc-400 leading-relaxed line-clamp-2">
-                        {session.description}
-                      </p>
-                    )}
-
-                    <div className="flex items-center gap-1.5 text-[11px] text-zinc-400 pt-0.5">
-                      <Lock className="w-3 h-3 text-emerald-400 shrink-0" />
-                      <span>Name:</span>
-                      <span className="font-bold text-zinc-200 truncate">{lockedStudentName}</span>
+                    {/* Primary Join Action */}
+                    <div className="shrink-0 flex items-center justify-end">
+                      {isEnded ? (
+                        <span className="px-4 py-2.5 rounded-xl bg-zinc-900 border border-zinc-800 text-zinc-500 text-xs font-bold">
+                          Session Ended
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={isResolving}
+                          onClick={() => handleJoinInsideWebsite(session)}
+                          title={isMeetSession ? 'Join Google Meet' : 'Join Live Session'}
+                          className={`w-full sm:w-auto px-6 py-3 rounded-xl font-black text-xs sm:text-sm transition flex items-center justify-center gap-2 shadow-lg cursor-pointer select-none active:scale-95 disabled:opacity-60 ${
+                            isLive
+                              ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-emerald-600/25'
+                              : 'bg-blue-600 hover:bg-blue-500 text-white shadow-blue-600/25'
+                          }`}
+                        >
+                          {isResolving ? (
+                            <RefreshCw className="w-4 h-4 animate-spin" />
+                          ) : (
+                            <Play className="w-4 h-4 fill-current" />
+                          )}
+                          <span>
+                            {isResolving
+                              ? 'Joining...'
+                              : isMeetSession
+                              ? 'Join Google Meet'
+                              : 'Join Class'}
+                          </span>
+                        </button>
+                      )}
                     </div>
                   </div>
 
-                  {/* Single Simple Join Action */}
-                  <div className="shrink-0 flex items-center justify-end">
-                    {isEnded ? (
-                      <span className="px-4 py-2.5 rounded-xl bg-zinc-900 border border-zinc-800 text-zinc-500 text-xs font-bold">
-                        Ended
+                  {/* Detailed Live Session Information Grid */}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-3 border-t border-zinc-800/80 text-xs">
+                    <div className="bg-zinc-900/75 border border-zinc-800/80 rounded-xl px-3 py-2">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 flex items-center gap-1">
+                        <Calendar className="w-3 h-3 text-blue-400" />
+                        Date
                       </span>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={isResolving}
-                        onClick={() => handleJoinInsideWebsite(session)}
-                        title={isMeetSession ? 'Join Google Meet' : 'Join Live Session'}
-                        className={`w-full sm:w-auto px-6 py-3 rounded-xl font-black text-xs sm:text-sm transition flex items-center justify-center gap-2 shadow-lg cursor-pointer select-none active:scale-95 disabled:opacity-60 ${
-                          isLive
-                            ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-emerald-600/25'
-                            : 'bg-blue-600 hover:bg-blue-500 text-white shadow-blue-600/25'
-                        }`}
-                      >
-                        {isResolving ? (
-                          <RefreshCw className="w-4 h-4 animate-spin" />
-                        ) : (
-                          <Play className="w-4 h-4 fill-current" />
-                        )}
-                        <span>
-                          {isResolving
-                            ? 'Joining...'
-                            : isMeetSession
-                            ? 'Join Google Meet'
-                            : 'Join Class'}
-                        </span>
-                      </button>
-                    )}
+                      <p className="text-zinc-100 font-bold mt-0.5 truncate">{dateDisplay}</p>
+                    </div>
+
+                    <div className="bg-zinc-900/75 border border-zinc-800/80 rounded-xl px-3 py-2">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 flex items-center gap-1">
+                        <Clock className="w-3 h-3 text-amber-400" />
+                        Time
+                      </span>
+                      <p className="text-zinc-100 font-bold mt-0.5 truncate">{timeDisplay}</p>
+                    </div>
+
+                    <div className="bg-zinc-900/75 border border-zinc-800/80 rounded-xl px-3 py-2">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 flex items-center gap-1">
+                        <Clock className="w-3 h-3 text-emerald-400" />
+                        Duration
+                      </span>
+                      <p className="text-zinc-100 font-bold mt-0.5 truncate">{durationDisplay}</p>
+                    </div>
+
+                    <div className="bg-zinc-900/75 border border-zinc-800/80 rounded-xl px-3 py-2">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 flex items-center gap-1">
+                        <Users className="w-3 h-3 text-purple-400" />
+                        Instructor
+                      </span>
+                      <p className="text-zinc-100 font-bold mt-0.5 truncate">{hostDisplay}</p>
+                    </div>
                   </div>
                 </div>
               );
@@ -784,10 +869,10 @@ export const LiveSessionsPanel: React.FC<LiveSessionsPanelProps> = ({
               <Video className="w-5 h-5" />
             </div>
             <h5 className="text-sm font-bold text-zinc-200">
-              No Live Class right now
+              No Live Session Scheduled Yet
             </h5>
             <p className="text-xs text-zinc-500 max-w-sm mx-auto leading-relaxed">
-              When your instructor starts a Live Class, the Join Class button will appear here.
+              This course includes Live Classes. As soon as your instructor schedules or starts a session, its schedule, topic, instructor details, and Join button will appear here.
             </p>
           </div>
         )}

@@ -826,7 +826,7 @@ export default function App() {
     fileSize?: string;
     courseTitle?: string;
   } | null>(null);
-  const [classroomTab, setClassroomTab] = useState<'videos' | 'pdfs'>('videos');
+  const [classroomTab, setClassroomTab] = useState<'videos' | 'pdfs' | 'live'>('videos');
   const [courseDetailTab, setCourseDetailTab] = useState<'videos' | 'pdfs'>('videos');
 
   // Process Firestore course documents into sorted active courses
@@ -4180,7 +4180,24 @@ export default function App() {
     () => (isSubAdmin && subAdminSession?.courseId ? courses.find(c => c.id === subAdminSession.courseId) : undefined),
     [isSubAdmin, subAdminSession?.courseId, courses]
   );
-  const canSubAdminAccessLive = Boolean(isSubAdmin && subAdminAssignedCourse?.includeLive === true);
+  const isCourseLiveEnabled = useCallback(
+    (c?: Course | null) => Boolean(c && (c.includeLive === true || c.hasLiveSessions === true)),
+    []
+  );
+  const canSubAdminAccessLive = Boolean(isSubAdmin && isCourseLiveEnabled(subAdminAssignedCourse));
+  const activeLiveCourses = useMemo(
+    () => courses.filter((c) => activeCourseIds.includes(c.id) && isCourseLiveEnabled(c)),
+    [courses, activeCourseIds, isCourseLiveEnabled]
+  );
+  const hasStudentLiveAccess = Boolean(!canSubAdminAccessLive && activeLiveCourses.length > 0);
+  const activeLiveSessionsCount = useMemo(() => {
+    const liveIds = new Set(activeLiveCourses.map((c) => c.id));
+    return liveSessions.filter((s) => liveIds.has(s.courseId) && s.status === 'live').length;
+  }, [activeLiveCourses, liveSessions]);
+  const studentScheduledOrLiveCount = useMemo(() => {
+    const liveIds = new Set(activeLiveCourses.map((c) => c.id));
+    return liveSessions.filter((s) => liveIds.has(s.courseId) && s.status !== 'ended').length;
+  }, [activeLiveCourses, liveSessions]);
   const canEditCourse = useCallback(
     (courseId: string) => isMainAdmin || (isSubAdmin && subAdminSession?.courseId === courseId),
     [isMainAdmin, isSubAdmin, subAdminSession?.courseId]
@@ -4193,7 +4210,7 @@ export default function App() {
       (c) =>
         activeCourseIds.includes(c.id) &&
         !secondaryCourseIds.includes(c.id) &&
-        !c.includeLive &&
+        !isCourseLiveEnabled(c) &&
         c.includeCertificate !== false
     )
   );
@@ -4264,7 +4281,7 @@ export default function App() {
     const isAllowed = isMainAdmin || (
       isSubAdmin &&
       subAdminSession?.courseId === data.courseId &&
-      targetCourse?.includeLive === true
+      isCourseLiveEnabled(targetCourse)
     );
     if (!isAllowed) {
       showToast('तपाईंलाई Live Session बनाउने अनुमति छैन।', 'error');
@@ -4469,7 +4486,7 @@ export default function App() {
   // 2. Student MUST have uploaded a photo for the certificate
   const handleOpenStudentCertificate = (targetCourseId?: string) => {
     const enrolledCourses = courses.filter(
-      c => activeCourseIds.includes(c.id) && !secondaryCourseIds.includes(c.id) && !c.includeLive && c.includeCertificate !== false
+      c => activeCourseIds.includes(c.id) && !secondaryCourseIds.includes(c.id) && !isCourseLiveEnabled(c) && c.includeCertificate !== false
     );
     if (enrolledCourses.length === 0) {
       showToast('🔒 प्रमाणपत्र केवल Certificate समावेश सक्रिय कोर्सका विद्यार्थीहरूका लागि मात्र उपलब्ध छ।', 'error');
@@ -5778,13 +5795,15 @@ export default function App() {
           </section>
         ) : currentView === 'course-live' && isCourseActiveUser ? (
           (() => {
-            const activeLiveCourses = courses.filter(
-              c => activeCourseIds.includes(c.id) && c.includeLive === true
-            );
+            const liveCoursesList = activeLiveCourses.length > 0
+              ? activeLiveCourses
+              : isMainAdmin
+              ? courses.filter((c) => isCourseLiveEnabled(c))
+              : [];
             const targetLiveCourse =
-              activeLiveCourses.find(c => c.id === selectedLiveCourseId) ||
-              activeLiveCourses.find(c => c.id === selectedClassroomCourseId) ||
-              activeLiveCourses[0];
+              liveCoursesList.find(c => c.id === selectedLiveCourseId) ||
+              liveCoursesList.find(c => c.id === selectedClassroomCourseId) ||
+              liveCoursesList[0];
 
             const courseLiveStudentName = (() => {
               const forThisCourse = userActivationKeys.find(
@@ -5817,20 +5836,26 @@ export default function App() {
                   {/* Compact Back + Course Title Header */}
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-zinc-800/80 pb-3.5">
                     <div className="space-y-1 text-left">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (targetLiveCourse) {
-                            setSelectedClassroomCourseId(targetLiveCourse.id);
-                          }
-                          setCurrentView('classroom');
-                          window.scrollTo({ top: 0, behavior: 'smooth' });
-                        }}
-                        className="inline-flex items-center gap-1.5 text-xs font-bold text-zinc-400 hover:text-white bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 px-3 py-1.5 rounded-xl transition cursor-pointer"
-                      >
-                        <ArrowLeft className="w-3.5 h-3.5" />
-                        <span>Back</span>
-                      </button>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (targetLiveCourse) {
+                              setSelectedClassroomCourseId(targetLiveCourse.id);
+                            }
+                            setCurrentView('classroom');
+                            window.scrollTo({ top: 0, behavior: 'smooth' });
+                          }}
+                          className="inline-flex items-center gap-1.5 text-xs font-bold text-zinc-400 hover:text-white bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 px-3 py-1.5 rounded-xl transition cursor-pointer"
+                        >
+                          <ArrowLeft className="w-3.5 h-3.5" />
+                          <span>Course Classroom</span>
+                        </button>
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-500/15 border border-rose-500/30 text-rose-300 text-[10px] font-black uppercase tracking-wider">
+                          <Video className="w-3 h-3 text-rose-400" />
+                          Live Class Section
+                        </span>
+                      </div>
 
                       {targetLiveCourse && (
                         <h2 className="text-base sm:text-xl font-black text-white pt-1 leading-snug">
@@ -5839,9 +5864,9 @@ export default function App() {
                       )}
                     </div>
 
-                    {activeLiveCourses.length > 1 && targetLiveCourse && (
+                    {liveCoursesList.length > 1 && targetLiveCourse && (
                       <div className="flex flex-wrap gap-1.5">
-                        {activeLiveCourses.map((c) => (
+                        {liveCoursesList.map((c) => (
                           <button
                             key={c.id}
                             type="button"
@@ -6274,7 +6299,7 @@ export default function App() {
                               </div>
 
                               <div className="flex items-center gap-2 shrink-0 justify-end">
-                                {course.includeLive ? (
+                                {isCourseLiveEnabled(course) ? (
                                   <button
                                     type="button"
                                     onClick={() => {
@@ -6484,13 +6509,12 @@ export default function App() {
                           </div>
 
                           <div className="flex flex-wrap items-center gap-2">
-                            {currentClassroomCourse.includeLive ? (
+                            {isCourseLiveEnabled(currentClassroomCourse) ? (
                               <button
                                 type="button"
                                 onClick={() => {
                                   setSelectedLiveCourseId(currentClassroomCourse.id);
-                                  setCurrentView('course-live');
-                                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                                  setClassroomTab('live');
                                 }}
                                 className="bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-500 hover:to-red-500 text-white text-xs font-black px-4 py-2.5 rounded-xl transition shadow-lg shadow-rose-500/20 flex items-center gap-1.5 cursor-pointer font-sans active:scale-95"
                                 title="Open Live Session Page"
@@ -6531,7 +6555,7 @@ export default function App() {
                           </div>
                         </div>
 
-                        {/* Classroom Tab Switcher: Videos vs PDFs & Notes */}
+                        {/* Classroom Tab Switcher: Videos vs PDFs & Notes vs Live Sessions */}
                         <div className="flex items-center gap-2 mt-6 border-b border-zinc-800/80 pb-3 overflow-x-auto">
                           <button
                             type="button"
@@ -6563,10 +6587,35 @@ export default function App() {
                               {currentClassroomCourse.pdfs?.length || 0}
                             </span>
                           </button>
+
+                          {isCourseLiveEnabled(currentClassroomCourse) && (() => {
+                            const courseLiveList = liveSessions.filter((s) => s.courseId === currentClassroomCourse.id);
+                            const hasLiveRightNow = courseLiveList.some((s) => s.status === 'live');
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedLiveCourseId(currentClassroomCourse.id);
+                                  setClassroomTab('live');
+                                }}
+                                className={`px-4 py-2.5 rounded-xl text-xs font-black transition-all flex items-center gap-2 cursor-pointer font-sans whitespace-nowrap ${
+                                  classroomTab === 'live'
+                                    ? 'bg-rose-600 text-white shadow-md shadow-rose-500/25'
+                                    : 'bg-zinc-900 hover:bg-zinc-800 text-rose-200 border border-rose-500/30'
+                                }`}
+                              >
+                                <Video className={`w-3.5 h-3.5 ${hasLiveRightNow ? 'animate-pulse text-emerald-300' : ''}`} />
+                                <span>Live Session</span>
+                                <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${classroomTab === 'live' ? 'bg-zinc-950 text-rose-300' : 'bg-rose-500/15 text-rose-300'}`}>
+                                  {courseLiveList.length}
+                                </span>
+                              </button>
+                            );
+                          })()}
                         </div>
 
                         {/* TAB 1: VIDEOS PLAYLIST */}
-                        {classroomTab === 'videos' && (
+                        {(classroomTab === 'videos' || (classroomTab === 'live' && !isCourseLiveEnabled(currentClassroomCourse))) && (
                           <div className="space-y-3 mt-6">
                             {activePlaylist.length > 0 ? (
                               activePlaylist.map((video, idx) => {
@@ -6722,6 +6771,32 @@ export default function App() {
                             )}
                           </div>
                         )}
+
+                        {/* TAB 3: LIVE SESSIONS & SESSION DETAILS (INLINE IN CLASSROOM) */}
+                        {classroomTab === 'live' && isCourseLiveEnabled(currentClassroomCourse) && (() => {
+                          const keyForCourse = userActivationKeys.find(
+                            (k: any) => k.courseId === currentClassroomCourse.id && Boolean(cleanRealName(k.studentName))
+                          );
+                          const classroomStudentName =
+                            cleanRealName(keyForCourse?.studentName) ||
+                            cleanRealName(currentUser?.displayName) ||
+                            cleanRealName(authName) ||
+                            cleanRealName(localStorage.getItem('clipzone_student_name')) ||
+                            'Student';
+
+                          return (
+                            <div className="mt-6">
+                              <LiveSessionsPanel
+                                mode="student"
+                                course={currentClassroomCourse}
+                                courses={courses}
+                                sessions={liveSessions}
+                                studentName={classroomStudentName}
+                                showToast={showToast}
+                              />
+                            </div>
+                          );
+                        })()}
                       </motion.div>
                     </div>
                   );
@@ -7464,7 +7539,7 @@ export default function App() {
                         📺 Expand to Fullscreen
                       </button>
 
-                      {selectedCourse.includeLive ? (
+                      {isCourseLiveEnabled(selectedCourse) ? (
                         <button
                           onClick={() => {
                             const targetId = selectedCourse.id;
@@ -9355,7 +9430,7 @@ export default function App() {
       {showCertificateModal && (() => {
         // Enrolled courses with certificate enabled (excluding secondary logins and live-replaced courses):
         const enrolledCourses = courses.filter(
-          c => activeCourseIds.includes(c.id) && !secondaryCourseIds.includes(c.id) && !c.includeLive && c.includeCertificate !== false
+          c => activeCourseIds.includes(c.id) && !secondaryCourseIds.includes(c.id) && !isCourseLiveEnabled(c) && c.includeCertificate !== false
         );
         if (enrolledCourses.length === 0) {
           return null;
@@ -9662,35 +9737,59 @@ export default function App() {
               window.scrollTo({ top: 0, behavior: 'smooth' });
             }}
             className={`flex-1 md:max-w-[210px] flex flex-col md:flex-row items-center justify-center gap-0.5 md:gap-2.5 py-1.5 md:py-2.5 px-1.5 md:px-4 rounded-xl md:rounded-2xl transition-all duration-150 cursor-pointer active:scale-95 relative ${
-              currentView === 'classroom' || currentView === 'course-live'
+              currentView === 'classroom' || (currentView === 'course-live' && !hasStudentLiveAccess)
                 ? 'text-blue-400 font-bold bg-blue-500/10 md:bg-blue-600/15 md:border md:border-blue-500/40 md:shadow-md md:shadow-blue-500/15'
                 : 'text-zinc-400 hover:text-zinc-200 md:hover:bg-zinc-900/80 md:hover:border-zinc-700/60 md:border md:border-transparent'
             }`}
           >
             <div className="relative flex items-center justify-center shrink-0">
-              <BookOpen className={`w-5 h-5 mb-0.5 md:mb-0 ${currentView === 'classroom' || currentView === 'course-live' ? 'stroke-[2.5] text-blue-400' : 'stroke-[1.8]'}`} />
+              <BookOpen className={`w-5 h-5 mb-0.5 md:mb-0 ${currentView === 'classroom' || (currentView === 'course-live' && !hasStudentLiveAccess) ? 'stroke-[2.5] text-blue-400' : 'stroke-[1.8]'}`} />
               <span className="w-2 h-2 bg-emerald-500 rounded-full ring-2 ring-black absolute -top-1 -right-1.5 animate-pulse shadow-xs" />
             </div>
             <span className="text-[10.5px] md:text-sm font-semibold md:font-extrabold tracking-tight">Course</span>
           </button>
 
-          {/* 2b. Live Menu - STRICTLY ONLY for Sub-Admins whose assigned course includes Live (NEVER shown to regular users) */}
-          {canSubAdminAccessLive && (
+          {/* 2b. Live Menu - Shown to Sub-Admins of live courses AND enrolled students of live-included courses */}
+          {(canSubAdminAccessLive || hasStudentLiveAccess) && (
             <button
               id="app-nav-live"
               onClick={() => {
                 setShowProfileModal(false);
-                setCurrentView('live');
+                if (canSubAdminAccessLive) {
+                  setCurrentView('live');
+                } else {
+                  const targetLiveId =
+                    (selectedLiveCourseId && activeLiveCourses.some((c) => c.id === selectedLiveCourseId)
+                      ? selectedLiveCourseId
+                      : activeLiveCourses.find((c) => c.id === selectedClassroomCourseId)?.id) ||
+                    activeLiveCourses[0]?.id ||
+                    null;
+                  if (targetLiveId) {
+                    setSelectedLiveCourseId(targetLiveId);
+                  }
+                  setCurrentView('course-live');
+                }
                 window.scrollTo({ top: 0, behavior: 'smooth' });
               }}
               className={`flex-1 md:max-w-[210px] flex flex-col md:flex-row items-center justify-center gap-0.5 md:gap-2.5 py-1.5 md:py-2.5 px-1.5 md:px-4 rounded-xl md:rounded-2xl transition-all duration-150 cursor-pointer active:scale-95 relative ${
-                currentView === 'live'
+                currentView === 'live' || currentView === 'course-live'
                   ? 'text-rose-400 font-bold bg-rose-500/10 md:bg-rose-600/15 md:border md:border-rose-500/40 md:shadow-md md:shadow-rose-500/15'
                   : 'text-zinc-400 hover:text-rose-300 md:hover:bg-zinc-900/80 md:hover:border-zinc-700/60 md:border md:border-transparent'
               }`}
             >
               <div className="relative flex items-center justify-center shrink-0">
-                <Video className={`w-5 h-5 mb-0.5 md:mb-0 ${currentView === 'live' ? 'stroke-[2.5] text-rose-400' : 'stroke-[1.8]'}`} />
+                <Video className={`w-5 h-5 mb-0.5 md:mb-0 ${currentView === 'live' || currentView === 'course-live' ? 'stroke-[2.5] text-rose-400' : 'stroke-[1.8]'}`} />
+                {hasStudentLiveAccess && activeLiveSessionsCount > 0 && (
+                  <span
+                    className="w-2.5 h-2.5 bg-emerald-500 rounded-full ring-2 ring-black absolute -top-1 -right-1.5 animate-pulse shadow-xs"
+                    title="Live session active now"
+                  />
+                )}
+                {hasStudentLiveAccess && activeLiveSessionsCount === 0 && studentScheduledOrLiveCount > 0 && (
+                  <span className="min-w-[16px] h-[16px] px-1 bg-rose-600 text-white text-[9px] font-black rounded-full flex items-center justify-center ring-2 ring-black absolute -top-2 -right-2.5">
+                    {studentScheduledOrLiveCount}
+                  </span>
+                )}
               </div>
               <span className="text-[10.5px] md:text-sm font-semibold md:font-extrabold tracking-tight">Live</span>
             </button>
