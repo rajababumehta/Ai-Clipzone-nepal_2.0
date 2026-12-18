@@ -22,6 +22,10 @@ import {
   verifyStudentEnrollment,
 } from './authAndEnrollment.ts';
 import { createLiveClassRouter } from './liveClassRoutes.ts';
+import {
+  isGoogleMeetUrl,
+  extractGoogleMeetCode,
+} from './googleMeetService.ts';
 import { ensureFirebaseAdminReady, getAdminAuth, getAdminDb } from './firebaseAdmin.ts';
 import { createRestFirestore, verifyFirebaseIdTokenViaRest } from './firestoreRest.ts';
 import { mountSeoRoutes } from './seoRoutes.ts';
@@ -1975,9 +1979,14 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
         c: String(courseTitle || 'HamroLms Live').slice(0, 100),
         exp: Date.now() + 15 * 60 * 1000,
       });
+      const isMeet = isGoogleMeetUrl(decrypted);
+      const meetCode = isMeet ? extractGoogleMeetCode(decrypted) : '';
       const encoded = encodeURIComponent(token);
       res.setHeader('Cache-Control', 'no-store');
       res.json({
+        provider: isMeet ? 'google_meet' : 'zoom',
+        ...(meetCode ? { meetCode } : {}),
+        directUrl: `/api/live-embed?t=${encoded}`,
         embedUrl: `/api/live-embed?t=${encoded}`,
         launchUrl: `/api/live-launch?t=${encoded}`,
       });

@@ -15,6 +15,7 @@ export interface CreateLiveClassPayload {
   description: string;
   instructorName?: string;
   provider?: LiveClassProvider;
+  meetAccessType?: 'OPEN' | 'TRUSTED' | 'RESTRICTED';
   manualMeetingUrl?: string;
   manualMeetingId?: string;
   manualPasscode?: string;
@@ -364,3 +365,67 @@ export async function triggerRemindersCron(): Promise<{
     method: 'POST',
   });
 }
+
+export interface GoogleMeetSpaceInfo {
+  spaceName: string;
+  meetingUri: string;
+  meetingCode: string;
+  accessType?: 'OPEN' | 'TRUSTED' | 'RESTRICTED';
+  entryPointAccess?: 'ALL' | 'CREATOR_APP_ONLY';
+}
+
+export interface GoogleMeetSpaceDetailsResponse {
+  spaceName: string;
+  meetingUri: string;
+  meetingCode: string;
+  accessType: 'OPEN' | 'TRUSTED' | 'RESTRICTED';
+  entryPointAccess: 'ALL' | 'CREATOR_APP_ONLY';
+  activeConferenceName?: string;
+  conferenceRecords: Array<{
+    name: string;
+    startTime?: string;
+    endTime?: string;
+    expireTime?: string;
+    isActive: boolean;
+  }>;
+}
+
+export async function createGoogleMeetSpaceApi(options?: {
+  accessType?: 'OPEN' | 'TRUSTED' | 'RESTRICTED';
+  entryPointAccess?: 'ALL' | 'CREATOR_APP_ONLY';
+}): Promise<{ success: boolean; space: GoogleMeetSpaceInfo }> {
+  return apiRequest('/meet/create-space', {
+    method: 'POST',
+    body: JSON.stringify(options || {}),
+  });
+}
+
+export async function fetchGoogleMeetSpaceDetails(
+  space: string
+): Promise<{ success: boolean; details: GoogleMeetSpaceDetailsResponse }> {
+  return apiRequest(`/meet/space-details?space=${encodeURIComponent(space)}`, {
+    method: 'GET',
+  });
+}
+
+export async function updateGoogleMeetSpaceSettingsApi(payload: {
+  space: string;
+  accessType?: 'OPEN' | 'TRUSTED' | 'RESTRICTED';
+  entryPointAccess?: 'ALL' | 'CREATOR_APP_ONLY';
+  liveClassId?: string;
+}): Promise<{ success: boolean; space: GoogleMeetSpaceInfo }> {
+  return apiRequest('/meet/space-settings', {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function endGoogleMeetConferenceApi(
+  space: string
+): Promise<{ success: boolean; ended: boolean; spaceName: string }> {
+  return apiRequest('/meet/end-conference', {
+    method: 'POST',
+    body: JSON.stringify({ space }),
+  });
+}
+

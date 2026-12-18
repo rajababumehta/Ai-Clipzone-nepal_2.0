@@ -16,6 +16,8 @@ try {
   // ignore
 }
 
+const configuredDatabaseId = (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId;
+
 // Initialize Firestore with persistent IndexedDB offline cache and reliable long-polling transport
 export const db = initializeFirestore(
   app,
@@ -26,7 +28,7 @@ export const db = initializeFirestore(
     experimentalForceLongPolling: true,
     ignoreUndefinedProperties: true,
   },
-  firebaseConfig.firestoreDatabaseId
+  configuredDatabaseId
 );
 
 export enum OperationType {

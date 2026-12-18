@@ -22,6 +22,11 @@ import {
 } from './zoomService.ts';
 import {
   createGoogleMeetSpace,
+  getGoogleMeetSpaceDetails,
+  updateGoogleMeetSpaceSettings,
+  endGoogleMeetActiveConference,
+  normalizeAccessType,
+  normalizeEntryPointAccess,
   GoogleMeetApiError,
 } from './googleMeetService.ts';
 import {
@@ -53,6 +58,9 @@ export interface LiveClassRouterDeps {
     verifyConnection?: typeof verifyZoomConnection;
   };
   createGoogleMeetSpace?: typeof createGoogleMeetSpace;
+  getGoogleMeetSpaceDetails?: typeof getGoogleMeetSpaceDetails;
+  updateGoogleMeetSpaceSettings?: typeof updateGoogleMeetSpaceSettings;
+  endGoogleMeetActiveConference?: typeof endGoogleMeetActiveConference;
 }
 
 type ResolvedProvider = 'builtin' | 'google_meet' | 'manual' | 'zoom';
@@ -299,6 +307,9 @@ export function createLiveClassRouter(deps: LiveClassRouterDeps = {}): Router {
     verifyConnection: verifyZoomConnection,
   };
   const createMeetSpaceFn = deps.createGoogleMeetSpace || createGoogleMeetSpace;
+  const getMeetSpaceFn = deps.getGoogleMeetSpaceDetails || getGoogleMeetSpaceDetails;
+  const updateMeetSettingsFn = deps.updateGoogleMeetSpaceSettings || updateGoogleMeetSpaceSettings;
+  const endMeetConferenceFn = deps.endGoogleMeetActiveConference || endGoogleMeetActiveConference;
 
   const joinLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 25, keyPrefix: 'join' });
   const adminMutationLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 30, keyPrefix: 'admin' });
@@ -317,6 +328,116 @@ export function createLiveClassRouter(deps: LiveClassRouterDeps = {}): Router {
       databaseId: getConfiguredDatabaseId(),
       initError: db ? null : getFirebaseAdminInitError(),
     });
+  });
+
+  // Google Meet Direct Space Management (used by Live Sessions Manager & Admin Live Tab)
+  router.post('/meet/create-space', adminMutationLimiter, async (req: Request, res: Response) => {
+    try {
+      const db = getRequestDb(req);
+      const adminCtx = await verifyAdminIdentity(req, db, resolveAuth());
+      if (!adminCtx) {
+        return res.status(403).json({ error: 'Only verified Admin or Sub-Admin can create Google Meet spaces.' });
+      }
+      const accessToken = extractGoogleMeetToken(req);
+      const accessType = req.body?.accessType
+        ? normalizeAccessType(req.body.accessType, 'OPEN')
+        : 'OPEN';
+      const entryPointAccess = req.body?.entryPointAccess
+        ? normalizeEntryPointAccess(req.body.entryPointAccess, 'ALL')
+        : undefined;
+      const space = await createMeetSpaceFn(accessToken, { accessType, entryPointAccess });
+      return res.status(201).json({ success: true, space });
+    } catch (err: any) {
+      if (err instanceof GoogleMeetApiError) {
+        return res.status(err.statusCode).json({ error: err.message, code: err.code });
+      }
+      return handleRouteError(res, 'Failed to create Google Meet space.', err);
+    }
+  });
+
+  router.get('/meet/space-details', async (req: Request, res: Response) => {
+    try {
+      const db = getRequestDb(req);
+      const adminCtx = await verifyAdminIdentity(req, db, resolveAuth());
+      if (!adminCtx) {
+        return res.status(403).json({ error: 'Only verified Admin or Sub-Admin can inspect Google Meet spaces.' });
+      }
+      const space = String(req.query?.space || req.query?.spaceName || '').trim();
+      const accessToken = extractGoogleMeetToken(req);
+      const details = await getMeetSpaceFn(accessToken, space);
+      return res.json({ success: true, details });
+    } catch (err: any) {
+      if (err instanceof GoogleMeetApiError) {
+        return res.status(err.statusCode).json({ error: err.message, code: err.code });
+      }
+      return handleRouteError(res, 'Failed to read Google Meet space details.', err);
+    }
+  });
+
+  router.patch('/meet/space-settings', adminMutationLimiter, async (req: Request, res: Response) => {
+    try {
+      const db = getRequestDb(req);
+      const adminCtx = await verifyAdminIdentity(req, db, resolveAuth());
+      if (!adminCtx) {
+        return res.status(403).json({ error: 'Only verified Admin or Sub-Admin can update Google Meet settings.' });
+      }
+      const space = String(req.body?.space || req.body?.spaceName || '').trim();
+      const accessToken = extractGoogleMeetToken(req);
+      const accessType =
+        req.body?.accessType !== undefined ? normalizeAccessType(req.body.accessType, 'OPEN') : undefined;
+      const entryPointAccess =
+        req.body?.entryPointAccess !== undefined
+          ? normalizeEntryPointAccess(req.body.entryPointAccess, 'ALL')
+          : undefined;
+
+      const spaceResult = await updateMeetSettingsFn(accessToken, space, {
+        accessType,
+        entryPointAccess,
+      });
+
+      const liveClassId = req.body?.liveClassId ? sanitizeId(String(req.body.liveClassId)) : '';
+      if (liveClassId) {
+        await db
+          .collection('liveClasses')
+          .doc(liveClassId)
+          .set(
+            {
+              meetSpaceName: spaceResult.spaceName,
+              meetAccessType: spaceResult.accessType || accessType || 'OPEN',
+              meetEntryPointAccess: spaceResult.entryPointAccess || entryPointAccess || 'ALL',
+              updatedAt: Date.now(),
+            },
+            { merge: true }
+          )
+          .catch(() => {});
+      }
+
+      return res.json({ success: true, space: spaceResult });
+    } catch (err: any) {
+      if (err instanceof GoogleMeetApiError) {
+        return res.status(err.statusCode).json({ error: err.message, code: err.code });
+      }
+      return handleRouteError(res, 'Failed to update Google Meet space settings.', err);
+    }
+  });
+
+  router.post('/meet/end-conference', adminMutationLimiter, async (req: Request, res: Response) => {
+    try {
+      const db = getRequestDb(req);
+      const adminCtx = await verifyAdminIdentity(req, db, resolveAuth());
+      if (!adminCtx) {
+        return res.status(403).json({ error: 'Only verified Admin or Sub-Admin can end a Google Meet conference.' });
+      }
+      const space = String(req.body?.space || req.body?.spaceName || '').trim();
+      const accessToken = extractGoogleMeetToken(req);
+      const result = await endMeetConferenceFn(accessToken, space);
+      return res.json({ success: true, ...result });
+    } catch (err: any) {
+      if (err instanceof GoogleMeetApiError) {
+        return res.status(err.statusCode).json({ error: err.message, code: err.code });
+      }
+      return handleRouteError(res, 'Failed to end Google Meet conference.', err);
+    }
   });
 
   // Admin-only live verification of Zoom Server-to-Server OAuth credentials
@@ -511,6 +632,9 @@ export function createLiveClassRouter(deps: LiveClassRouterDeps = {}): Router {
           zoomCreated: Boolean(data.zoomCreated),
           zoomMeetingStatus: data.zoomMeetingStatus || (data.zoomCreated ? 'created' : 'pending'),
           zoomMeetingIdMasked: data.zoomMeetingIdMasked || '',
+          meetSpaceName: adminCtx ? data.meetSpaceName || undefined : undefined,
+          meetAccessType: data.meetAccessType || undefined,
+          meetEntryPointAccess: data.meetEntryPointAccess || undefined,
           zoomError: adminCtx ? data.zoomError || '' : undefined,
           sendReminder30m: Boolean(data.sendReminder30m),
           sendReminder5m: Boolean(data.sendReminder5m),
@@ -530,6 +654,7 @@ export function createLiveClassRouter(deps: LiveClassRouterDeps = {}): Router {
               safeItem.zoomMeetingId = sec.zoomMeetingId || '';
               safeItem.zoomPasscode = sec.zoomPasscode || '';
               safeItem.zoomStartUrl = sec.zoomStartUrl || '';
+              if (sec.meetSpaceName) safeItem.meetSpaceName = sec.meetSpaceName;
             }
           } catch {
             // In REST fallback mode without Firebase Admin email JWT, skip secret hydration safely
@@ -669,6 +794,8 @@ export function createLiveClassRouter(deps: LiveClassRouterDeps = {}): Router {
         password: string;
         hostEmail?: string;
         meetSpaceName?: string;
+        meetAccessType?: string;
+        meetEntryPointAccess?: string;
       } | null = null;
       let providerError = '';
 
@@ -684,7 +811,10 @@ export function createLiveClassRouter(deps: LiveClassRouterDeps = {}): Router {
       } else if (provider === 'google_meet') {
         try {
           const accessToken = extractGoogleMeetToken(req);
-          const space = await createMeetSpaceFn(accessToken);
+          const requestedAccessType = req.body?.meetAccessType
+            ? normalizeAccessType(req.body.meetAccessType, 'OPEN')
+            : 'OPEN';
+          const space = await createMeetSpaceFn(accessToken, { accessType: requestedAccessType });
           meetingResult = {
             meetingId: space.meetingCode,
             joinUrl: space.meetingUri,
@@ -692,6 +822,8 @@ export function createLiveClassRouter(deps: LiveClassRouterDeps = {}): Router {
             password: '',
             hostEmail: adminCtx.email || '',
             meetSpaceName: space.spaceName,
+            meetAccessType: space.accessType || requestedAccessType,
+            meetEntryPointAccess: space.entryPointAccess || 'ALL',
           };
         } catch (mErr: any) {
           providerError = mErr?.message || 'Google Meet space creation failed.';
@@ -760,6 +892,9 @@ export function createLiveClassRouter(deps: LiveClassRouterDeps = {}): Router {
         zoomCreated: Boolean(meetingResult),
         zoomMeetingStatus: meetingResult ? 'created' : 'failed',
         zoomMeetingIdMasked: meetingResult ? maskMeetingId(meetingResult.meetingId) : '',
+        ...(meetingResult?.meetSpaceName ? { meetSpaceName: meetingResult.meetSpaceName } : {}),
+        ...(meetingResult?.meetAccessType ? { meetAccessType: meetingResult.meetAccessType } : {}),
+        ...(meetingResult?.meetEntryPointAccess ? { meetEntryPointAccess: meetingResult.meetEntryPointAccess } : {}),
         zoomError: providerError || '',
         idempotencyKey: idempotencyKey || classId,
         sendReminder30m,

@@ -11,7 +11,13 @@ import {
 } from '../server/zoomService.ts';
 import {
   createGoogleMeetSpace,
+  endGoogleMeetActiveConference,
+  extractGoogleMeetCode,
+  getGoogleMeetSpaceDetails,
   GoogleMeetApiError,
+  isGoogleMeetUrl,
+  normalizeMeetSpaceName,
+  updateGoogleMeetSpaceSettings,
 } from '../server/googleMeetService.ts';
 import { resetRoomHubForTests } from '../server/liveRoomHub.ts';
 
@@ -269,7 +275,7 @@ async function startTestApp(opts: {
       getAuth: () => null,
       getMessaging: () => mockMessaging,
       zoomApi,
-      createGoogleMeetSpace: async (token: string) => {
+      createGoogleMeetSpace: async (token: string, options?: any) => {
         if (!token || token === 'expired-token') {
           throw new GoogleMeetApiError('Re-auth required', 401, 'GOOGLE_MEET_REAUTH');
         }
@@ -277,6 +283,51 @@ async function startTestApp(opts: {
           spaceName: 'spaces/abc-defg-hij',
           meetingUri: 'https://meet.google.com/abc-defg-hij',
           meetingCode: 'abc-defg-hij',
+          accessType: options?.accessType || 'OPEN',
+          entryPointAccess: options?.entryPointAccess || 'ALL',
+        };
+      },
+      getGoogleMeetSpaceDetails: async (token: string, space: string) => {
+        if (!token || token === 'expired-token') {
+          throw new GoogleMeetApiError('Re-auth required', 401, 'GOOGLE_MEET_REAUTH');
+        }
+        const norm = normalizeMeetSpaceName(space);
+        return {
+          spaceName: norm,
+          meetingUri: `https://meet.google.com/${norm.replace('spaces/', '')}`,
+          meetingCode: norm.replace('spaces/', ''),
+          accessType: 'TRUSTED',
+          entryPointAccess: 'ALL',
+          activeConferenceName: 'conferenceRecords/conf-live-1',
+          conferenceRecords: [
+            {
+              name: 'conferenceRecords/conf-live-1',
+              startTime: '2026-12-18T08:00:00Z',
+              isActive: true,
+            },
+          ],
+        };
+      },
+      updateGoogleMeetSpaceSettings: async (token: string, space: string, settings: any) => {
+        if (!token || token === 'expired-token') {
+          throw new GoogleMeetApiError('Re-auth required', 401, 'GOOGLE_MEET_REAUTH');
+        }
+        const norm = normalizeMeetSpaceName(space);
+        return {
+          spaceName: norm,
+          meetingUri: `https://meet.google.com/${norm.replace('spaces/', '')}`,
+          meetingCode: norm.replace('spaces/', ''),
+          accessType: settings?.accessType || 'OPEN',
+          entryPointAccess: settings?.entryPointAccess || 'ALL',
+        };
+      },
+      endGoogleMeetActiveConference: async (token: string, space: string) => {
+        if (!token || token === 'expired-token') {
+          throw new GoogleMeetApiError('Re-auth required', 401, 'GOOGLE_MEET_REAUTH');
+        }
+        return {
+          ended: true,
+          spaceName: normalizeMeetSpaceName(space),
         };
       },
     })
@@ -922,6 +973,171 @@ test('Zero-Login Built-in Live Classroom: Sub-Admin creates, Student & Mentor jo
     assert.equal(updatedSnap.data().status, 'completed');
   } finally {
     resetRoomHubForTests();
+    await ctx.close();
+  }
+});
+
+test('Google Meet Service: URL parsing, Space creation options, Space inspection, Settings PATCH, and End Conference', async () => {
+  assert.equal(isGoogleMeetUrl('https://meet.google.com/abc-defg-hij'), true);
+  assert.equal(isGoogleMeetUrl('https://zoom.us/j/123456'), false);
+  assert.equal(extractGoogleMeetCode('https://meet.google.com/abc-defg-hij?authuser=0'), 'abc-defg-hij');
+  assert.equal(normalizeMeetSpaceName('https://meet.google.com/abc-defg-hij'), 'spaces/abc-defg-hij');
+  assert.equal(normalizeMeetSpaceName('spaces/xyz-123'), 'spaces/xyz-123');
+
+  const apiCalls: Array<{ url: string; method: string; body?: any }> = [];
+  const fakeFetch: any = async (url: string, init: any) => {
+    const body = init?.body ? JSON.parse(init.body) : undefined;
+    apiCalls.push({ url, method: init?.method || 'GET', body });
+    if (url.endsWith('/v2/spaces') && init?.method === 'POST') {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          name: 'spaces/meet-room-01',
+          meetingUri: 'https://meet.google.com/mee-troo-m01',
+          meetingCode: 'mee-troo-m01',
+          config: body.config,
+        }),
+      };
+    }
+    if (url.includes('/v2/spaces/meet-room-01?updateMask=')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          name: 'spaces/meet-room-01',
+          meetingUri: 'https://meet.google.com/mee-troo-m01',
+          meetingCode: 'mee-troo-m01',
+          config: body.config,
+        }),
+      };
+    }
+    if (url.endsWith('/v2/spaces/meet-room-01:endActiveConference')) {
+      return { ok: true, status: 200, json: async () => ({}) };
+    }
+    if (url.includes('/v2/conferenceRecords')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          conferenceRecords: [
+            { name: 'conferenceRecords/rec-1', startTime: '2026-12-18T05:00:00Z' },
+          ],
+        }),
+      };
+    }
+    if (url.endsWith('/v2/spaces/meet-room-01')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          name: 'spaces/meet-room-01',
+          meetingUri: 'https://meet.google.com/mee-troo-m01',
+          meetingCode: 'mee-troo-m01',
+          config: { accessType: 'TRUSTED', entryPointAccess: 'ALL' },
+          activeConference: { conferenceRecord: 'conferenceRecords/rec-1' },
+        }),
+      };
+    }
+    return { ok: false, status: 404, json: async () => ({ error: { message: 'Not found' } }) };
+  };
+
+  const created = await createGoogleMeetSpace('meet-tok-1', { accessType: 'TRUSTED' }, fakeFetch);
+  assert.equal(created.spaceName, 'spaces/meet-room-01');
+  assert.equal(created.accessType, 'TRUSTED');
+
+  const details = await getGoogleMeetSpaceDetails('meet-tok-1', 'meet-room-01', fakeFetch);
+  assert.equal(details.activeConferenceName, 'conferenceRecords/rec-1');
+  assert.equal(details.conferenceRecords.length, 1);
+  assert.equal(details.conferenceRecords[0].isActive, true);
+
+  const patched = await updateGoogleMeetSpaceSettings(
+    'meet-tok-1',
+    'spaces/meet-room-01',
+    { accessType: 'RESTRICTED', entryPointAccess: 'CREATOR_APP_ONLY' },
+    fakeFetch
+  );
+  assert.equal(patched.accessType, 'RESTRICTED');
+  assert.equal(patched.entryPointAccess, 'CREATOR_APP_ONLY');
+
+  const ended = await endGoogleMeetActiveConference('meet-tok-1', 'spaces/meet-room-01', fakeFetch);
+  assert.equal(ended.ended, true);
+  assert.equal(ended.spaceName, 'spaces/meet-room-01');
+  assert.ok(apiCalls.some((c) => c.url.includes('updateMask=config.accessType%2Cconfig.entryPointAccess')));
+});
+
+test('Google Meet Routes: Admin can create space, inspect details, update settings, and end active call; students blocked (403)', async () => {
+  const ctx = await startTestApp({ zoomShouldFail: false });
+  try {
+    // Student cannot invoke admin Meet management endpoints
+    const studentTry = await reqJson(ctx.baseUrl, '/meet/create-space', {
+      method: 'POST',
+      headers: { ...ENROLLED_HEADERS, 'x-google-meet-token': 'Bearer tok-1' },
+      body: JSON.stringify({ accessType: 'OPEN' }),
+    });
+    assert.equal(studentTry.status, 403);
+
+    // Admin creates space directly (used by LiveSessionsPanel generator)
+    const createRes = await reqJson(ctx.baseUrl, '/meet/create-space', {
+      method: 'POST',
+      headers: { ...ADMIN_HEADERS, 'x-google-meet-token': 'Bearer tok-1' },
+      body: JSON.stringify({ accessType: 'OPEN' }),
+    });
+    assert.equal(createRes.status, 201);
+    assert.equal(createRes.data.space.meetingCode, 'abc-defg-hij');
+
+    // Create a liveClass record to verify settings PATCH persists back onto DB doc
+    const clsRes = await reqJson(ctx.baseUrl, '/', {
+      method: 'POST',
+      headers: { ...ADMIN_HEADERS, 'x-google-meet-token': 'Bearer tok-1' },
+      body: JSON.stringify({
+        courseId: 'ai-masterclass',
+        title: 'Meet Managed Session',
+        provider: 'google_meet',
+        meetAccessType: 'OPEN',
+        scheduledStartAt: Date.now() + 60_000,
+        publishImmediately: true,
+      }),
+    });
+    assert.equal(clsRes.status, 201);
+    const liveClassId = clsRes.data.liveClass.id;
+
+    const detailsRes = await reqJson(
+      ctx.baseUrl,
+      '/meet/space-details?space=spaces%2Fabc-defg-hij',
+      {
+        method: 'GET',
+        headers: { ...ADMIN_HEADERS, 'x-google-meet-token': 'Bearer tok-1' },
+      }
+    );
+    assert.equal(detailsRes.status, 200);
+    assert.equal(detailsRes.data.details.activeConferenceName, 'conferenceRecords/conf-live-1');
+
+    const patchRes = await reqJson(ctx.baseUrl, '/meet/space-settings', {
+      method: 'PATCH',
+      headers: { ...ADMIN_HEADERS, 'x-google-meet-token': 'Bearer tok-1' },
+      body: JSON.stringify({
+        space: 'spaces/abc-defg-hij',
+        accessType: 'RESTRICTED',
+        entryPointAccess: 'CREATOR_APP_ONLY',
+        liveClassId,
+      }),
+    });
+    assert.equal(patchRes.status, 200);
+    assert.equal(patchRes.data.space.accessType, 'RESTRICTED');
+
+    const updatedDoc = await ctx.db.collection('liveClasses').doc(liveClassId).get();
+    assert.equal(updatedDoc.data().meetAccessType, 'RESTRICTED');
+    assert.equal(updatedDoc.data().meetEntryPointAccess, 'CREATOR_APP_ONLY');
+
+    const endRes = await reqJson(ctx.baseUrl, '/meet/end-conference', {
+      method: 'POST',
+      headers: { ...ADMIN_HEADERS, 'x-google-meet-token': 'Bearer tok-1' },
+      body: JSON.stringify({ space: 'spaces/abc-defg-hij' }),
+    });
+    assert.equal(endRes.status, 200);
+    assert.equal(endRes.data.ended, true);
+  } finally {
     await ctx.close();
   }
 });

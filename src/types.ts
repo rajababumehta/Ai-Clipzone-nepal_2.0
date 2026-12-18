@@ -98,6 +98,11 @@ export interface LiveSession {
   durationMinutes?: string;
   status: 'live' | 'scheduled' | 'ended';
   hostName: string;
+  provider?: 'google_meet' | 'zoom' | 'custom';
+  meetCode?: string;
+  meetSpaceName?: string;
+  meetAccessType?: 'OPEN' | 'TRUSTED' | 'RESTRICTED';
+  meetEntryPointAccess?: 'ALL' | 'CREATOR_APP_ONLY';
   createdByRole: 'main_admin' | 'sub_admin';
   createdBySubAdminCode?: string;
   createdAt: number;

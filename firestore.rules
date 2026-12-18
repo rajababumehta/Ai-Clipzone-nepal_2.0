@@ -228,7 +228,9 @@ service cloud.firestore {
         data.keys().hasOnly([
           'id', 'courseId', 'courseTitle', 'title', 'description',
           'scheduledDate', 'scheduledTime', 'durationMinutes', 'status',
-          'hostName', 'createdByRole', 'createdBySubAdminCode', 'createdAt', 'updatedAt'
+          'hostName', 'provider', 'meetCode', 'meetSpaceName',
+          'meetAccessType', 'meetEntryPointAccess',
+          'createdByRole', 'createdBySubAdminCode', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.id) &&
         isValidCourseId(data.courseId) &&
@@ -240,6 +242,11 @@ service cloud.firestore {
         (!('durationMinutes' in data) || (data.durationMinutes is string && data.durationMinutes.size() <= 32)) &&
         data.status in ['live', 'scheduled', 'ended'] &&
         data.hostName is string && data.hostName.size() <= 160 &&
+        (!('provider' in data) || data.provider in ['google_meet', 'zoom', 'custom']) &&
+        (!('meetCode' in data) || (data.meetCode is string && data.meetCode.size() <= 64)) &&
+        (!('meetSpaceName' in data) || (data.meetSpaceName is string && data.meetSpaceName.size() <= 200)) &&
+        (!('meetAccessType' in data) || data.meetAccessType in ['OPEN', 'TRUSTED', 'RESTRICTED']) &&
+        (!('meetEntryPointAccess' in data) || data.meetEntryPointAccess in ['ALL', 'CREATOR_APP_ONLY']) &&
         data.createdByRole in ['main_admin', 'sub_admin'] &&
         (!('createdBySubAdminCode' in data) || (data.createdBySubAdminCode is string && data.createdBySubAdminCode.size() <= 128)) &&
         isValidTimestamp(data.createdAt) &&
