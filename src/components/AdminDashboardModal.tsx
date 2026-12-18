@@ -81,6 +81,7 @@ interface AdminDashboardModalProps {
   // Course management actions
   onCreateCourseClick: () => void;
   onEditCourseClick: (course: Course) => void;
+  onOpenCoursePage?: (courseId: string) => void;
   onDeleteCourseClick: (courseId: string) => Promise<void>;
   onBatchDeleteCourses?: (courseIds: string[]) => Promise<void>;
   onSaveCourse?: (course: Course) => Promise<void>;
@@ -132,6 +133,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
   onSaveSiteSettings,
   onCreateCourseClick,
   onEditCourseClick,
+  onOpenCoursePage,
   onDeleteCourseClick,
   onBatchDeleteCourses,
   onSaveCourse,
@@ -3245,6 +3247,18 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                               </button>
                             </div>
                           )}
+                          {isSubAdmin && onOpenCoursePage && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onClose();
+                                onOpenCoursePage(course.id);
+                              }}
+                              className="bg-blue-600 hover:bg-blue-500 text-white font-bold px-2.5 py-1 rounded-lg text-[10px] transition cursor-pointer flex items-center gap-1"
+                            >
+                              <BookOpen className="w-3 h-3" /> Course Page (Videos &amp; PDFs)
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => {
@@ -3253,7 +3267,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                             }}
                             className="bg-slate-100 hover:bg-purple-100 text-purple-700 font-bold px-2.5 py-1 rounded-lg text-[10px] transition cursor-pointer flex items-center gap-1"
                           >
-                            <Edit3 className="w-3 h-3" /> Edit Course Details
+                            <Edit3 className="w-3 h-3" /> {isMainAdmin ? 'Edit Course Details' : 'Course Info'}
                           </button>
                           {isMainAdmin && (
                             <button

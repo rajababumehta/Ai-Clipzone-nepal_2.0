@@ -826,8 +826,24 @@ export default function App() {
     fileSize?: string;
     courseTitle?: string;
   } | null>(null);
-  const [classroomTab, setClassroomTab] = useState<'videos' | 'pdfs' | 'live'>('videos');
+  const [classroomTab, setClassroomTab] = useState<'videos' | 'pdfs'>('videos');
   const [courseDetailTab, setCourseDetailTab] = useState<'videos' | 'pdfs'>('videos');
+
+  // Direct Course-Page Video & PDF Management states (for Sub-Admin & Main Admin directly on Course Page)
+  const [showDirectAddVideoForm, setShowDirectAddVideoForm] = useState(false);
+  const [directVideoChapter, setDirectVideoChapter] = useState('');
+  const [directVideoTitle, setDirectVideoTitle] = useState('');
+  const [directVideoDuration, setDirectVideoDuration] = useState('10:00');
+  const [directVideoUrl, setDirectVideoUrl] = useState('');
+  const [confirmRemoveVideoIdx, setConfirmRemoveVideoIdx] = useState<number | null>(null);
+
+  const [showDirectAddPdfForm, setShowDirectAddPdfForm] = useState(false);
+  const [directPdfChapter, setDirectPdfChapter] = useState('');
+  const [directPdfTitle, setDirectPdfTitle] = useState('');
+  const [directPdfUrl, setDirectPdfUrl] = useState('');
+  const [directPdfFileSize, setDirectPdfFileSize] = useState('');
+  const [confirmRemovePdfIdx, setConfirmRemovePdfIdx] = useState<number | null>(null);
+  const [isSavingDirectMedia, setIsSavingDirectMedia] = useState(false);
 
   // Process Firestore course documents into sorted active courses
   const processCourseSnapshotDocs = useCallback((docs: any[]): Course[] => {
@@ -3348,6 +3364,138 @@ export default function App() {
     }
   };
 
+  const handleDirectAddVideo = async (course: Course, e: FormEvent) => {
+    e.preventDefault();
+    if (!canEditCourse(course.id)) {
+      showToast('तपाईंलाई केवल आफ्नो तोकिएको कोर्षमा मात्र भिडियो थप्ने अनुमति छ।', 'error');
+      return;
+    }
+    const title = directVideoTitle.trim();
+    const videoUrl = directVideoUrl.trim();
+    if (!title || !videoUrl) {
+      showToast('कृपया भिडियोको शीर्षक (Title) र Link भर्नुहोस्।', 'error');
+      return;
+    }
+    const existingVideos = Array.isArray(course.videos) ? course.videos : [];
+    const nextVideo: CourseVideo = {
+      title,
+      duration: directVideoDuration.trim() || '10:00',
+      videoUrl,
+      ...(directVideoChapter.trim() ? { chapterTitle: directVideoChapter.trim() } : {}),
+    };
+    const nextVideos = [...existingVideos, nextVideo];
+
+    setIsSavingDirectMedia(true);
+    try {
+      await handleSaveCourseDirect({
+        ...course,
+        videos: nextVideos,
+        updatedAt: Date.now(),
+      });
+      setDirectVideoTitle('');
+      setDirectVideoDuration('10:00');
+      setDirectVideoUrl('');
+      setShowDirectAddVideoForm(false);
+      showToast('✅ भिडियो कोर्ष पेजमा सफलतापूर्वक थपियो!', 'success');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'भिडियो सेभ गर्न समस्या भयो।';
+      showToast(msg, 'error');
+    } finally {
+      setIsSavingDirectMedia(false);
+    }
+  };
+
+  const handleDirectRemoveVideo = async (course: Course, videoIdx: number) => {
+    if (!canEditCourse(course.id)) {
+      showToast('तपाईंलाई केवल आफ्नो तोकिएको कोर्षबाट मात्र भिडियो हटाउने अनुमति छ।', 'error');
+      return;
+    }
+    const existingVideos = Array.isArray(course.videos) ? course.videos : [];
+    const nextVideos = existingVideos.filter((_, idx) => idx !== videoIdx);
+
+    setIsSavingDirectMedia(true);
+    try {
+      await handleSaveCourseDirect({
+        ...course,
+        videos: nextVideos,
+        updatedAt: Date.now(),
+      });
+      setConfirmRemoveVideoIdx(null);
+      showToast('🗑️ भिडियो कोर्ष पेजबाट हटाइयो!', 'success');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'भिडियो हटाउन समस्या भयो।';
+      showToast(msg, 'error');
+    } finally {
+      setIsSavingDirectMedia(false);
+    }
+  };
+
+  const handleDirectAddPdf = async (course: Course, e: FormEvent) => {
+    e.preventDefault();
+    if (!canEditCourse(course.id)) {
+      showToast('तपाईंलाई केवल आफ्नो तोकिएको कोर्षमा मात्र PDF थप्ने अनुमति छ।', 'error');
+      return;
+    }
+    const title = directPdfTitle.trim();
+    const pdfUrl = directPdfUrl.trim();
+    if (!title || !pdfUrl) {
+      showToast('कृपया PDF को शीर्षक (Title) र Link भर्नुहोस्।', 'error');
+      return;
+    }
+    const existingPdfs = Array.isArray(course.pdfs) ? course.pdfs : [];
+    const nextPdf: CoursePdf = {
+      title,
+      pdfUrl,
+      ...(directPdfChapter.trim() ? { chapterTitle: directPdfChapter.trim() } : {}),
+      fileSize: directPdfFileSize.trim() || 'PDF Document',
+    };
+    const nextPdfs = [...existingPdfs, nextPdf];
+
+    setIsSavingDirectMedia(true);
+    try {
+      await handleSaveCourseDirect({
+        ...course,
+        pdfs: nextPdfs,
+        updatedAt: Date.now(),
+      });
+      setDirectPdfTitle('');
+      setDirectPdfUrl('');
+      setDirectPdfFileSize('');
+      setShowDirectAddPdfForm(false);
+      showToast('✅ PDF नोट कोर्ष पेजमा सफलतापूर्वक थपियो!', 'success');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'PDF सेभ गर्न समस्या भयो।';
+      showToast(msg, 'error');
+    } finally {
+      setIsSavingDirectMedia(false);
+    }
+  };
+
+  const handleDirectRemovePdf = async (course: Course, pdfIdx: number) => {
+    if (!canEditCourse(course.id)) {
+      showToast('तपाईंलाई केवल आफ्नो तोकिएको कोर्षबाट मात्र PDF हटाउने अनुमति छ।', 'error');
+      return;
+    }
+    const existingPdfs = Array.isArray(course.pdfs) ? course.pdfs : [];
+    const nextPdfs = existingPdfs.filter((_, idx) => idx !== pdfIdx);
+
+    setIsSavingDirectMedia(true);
+    try {
+      await handleSaveCourseDirect({
+        ...course,
+        pdfs: nextPdfs,
+        updatedAt: Date.now(),
+      });
+      setConfirmRemovePdfIdx(null);
+      showToast('🗑️ PDF नोट कोर्ष पेजबाट हटाइयो!', 'success');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'PDF हटाउन समस्या भयो।';
+      showToast(msg, 'error');
+    } finally {
+      setIsSavingDirectMedia(false);
+    }
+  };
+
   // MAIN ADMIN: Move Course Up or Down in Catalog Order (persisted atomically to Firestore)
   const isReorderingCoursesRef = useRef(false);
   const handleMoveCourse = async (courseId: string, direction: 'up' | 'down') => {
@@ -3895,6 +4043,13 @@ export default function App() {
   const [isAskChatOpen, setIsAskChatOpen] = useState(false);
   const [selectedClassroomCourseId, setSelectedClassroomCourseId] = useState<string | null>(null);
   const [selectedLiveCourseId, setSelectedLiveCourseId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setShowDirectAddVideoForm(false);
+    setConfirmRemoveVideoIdx(null);
+    setShowDirectAddPdfForm(false);
+    setConfirmRemovePdfIdx(null);
+  }, [selectedClassroomCourseId, currentView]);
 
   useEffect(() => {
     if (currentView !== 'ask') {
@@ -6299,21 +6454,7 @@ export default function App() {
                               </div>
 
                               <div className="flex items-center gap-2 shrink-0 justify-end">
-                                {isCourseLiveEnabled(course) ? (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setSelectedLiveCourseId(course.id);
-                                      setCurrentView('course-live');
-                                      window.scrollTo({ top: 0, behavior: 'auto' });
-                                    }}
-                                    className="bg-rose-950/70 hover:bg-rose-900 text-rose-200 border border-rose-500/40 font-semibold text-xs px-3 py-2 rounded-xl transition cursor-pointer flex items-center gap-1.5"
-                                    title="Live Session"
-                                  >
-                                    <Video className="w-3.5 h-3.5 text-rose-400" />
-                                    <span>Live Session</span>
-                                  </button>
-                                ) : (!secondaryCourseIds.includes(course.id) && course.includeCertificate !== false) && (
+                                {!isCourseLiveEnabled(course) && !secondaryCourseIds.includes(course.id) && course.includeCertificate !== false && (
                                   <button
                                     type="button"
                                     onClick={() => handleOpenStudentCertificate(course.id)}
@@ -6441,18 +6582,25 @@ export default function App() {
                 </div>
               )}
 
-          {/* Courses Cards Grid or Live Embedded Classroom */}
+          {/* Courses Cards Grid or Course Classroom */}
           {currentView === 'classroom' ? (
-            activeCourseIds.length > 0 ? (
+            (() => {
+              const activeCourses = courses.filter((course) => {
+                if (activeCourseIds.includes(course.id)) return true;
+                if (isSubAdmin && subAdminSession?.courseId === course.id) return true;
+                return false;
+              });
+              if (activeCourses.length > 0) {
+                return (
               <div className="space-y-8 text-left">
                 {/* Active Courses Tab bar/Switcher - rendered only if user has multiple active courses */}
                 {(() => {
-                  const activeCourses = courses.filter(course => activeCourseIds.includes(course.id));
                   const currentClassroomCourse = activeCourses.find(c => c.id === selectedClassroomCourseId) || activeCourses[0];
                   
                   if (!currentClassroomCourse) return null;
 
                   const activePlaylist = currentClassroomCourse.videos || [];
+                  const canManageCourseMedia = canEditCourse(currentClassroomCourse.id);
 
                   return (
                     <div className="space-y-8">
@@ -6489,14 +6637,16 @@ export default function App() {
                       <motion.div
                         initial={{ opacity: 0, y: 20 }}
                         animate={{ opacity: 1, y: 0 }}
-                        className="bg-black border border-zinc-800 rounded-3xl p-6 sm:p-8 md:p-10 shadow-2xl relative overflow-hidden text-zinc-100"
+                        className="bg-black border border-zinc-800 rounded-3xl p-5 sm:p-8 md:p-10 shadow-2xl relative overflow-hidden text-zinc-100"
                       >
                         {/* Course Header Banner */}
                         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-6 border-b border-zinc-800/80">
                           <div className="space-y-2 text-left">
-                            <div className="flex items-center gap-2">
+                            <div className="flex items-center gap-2 flex-wrap">
                               <span className="bg-emerald-500/15 text-emerald-400 text-[10px] font-black uppercase tracking-wider px-2.5 py-1 rounded-md border border-emerald-500/30 font-sans">
-                                🟢 Active Program
+                                {isSubAdmin && subAdminSession?.courseId === currentClassroomCourse.id
+                                  ? '🛡️ Sub-Admin Course Manager'
+                                  : '🟢 Active Program'}
                               </span>
                               <span className="text-xs text-zinc-400 font-bold font-sans">({activePlaylist.length} Total Lectures)</span>
                             </div>
@@ -6504,25 +6654,14 @@ export default function App() {
                               {currentClassroomCourse.title}
                             </h4>
                             <p className="text-xs text-zinc-400 font-medium font-sans">
-                              कुनै पनि भिडियोमा क्लिक गरी सिधै Full Screen मा हेरेर सिक्न सुरु गर्नुहोस्!
+                              {canManageCourseMedia
+                                ? 'भिडियो र PDF हरू सिधै यही Course Page बाट थप्न वा हटाउन सक्नुहुन्छ।'
+                                : 'कुनै पनि भिडियोमा क्लिक गरी सिधै Full Screen मा हेरेर सिक्न सुरु गर्नुहोस्!'}
                             </p>
                           </div>
 
                           <div className="flex flex-wrap items-center gap-2">
-                            {isCourseLiveEnabled(currentClassroomCourse) ? (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setSelectedLiveCourseId(currentClassroomCourse.id);
-                                  setClassroomTab('live');
-                                }}
-                                className="bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-500 hover:to-red-500 text-white text-xs font-black px-4 py-2.5 rounded-xl transition shadow-lg shadow-rose-500/20 flex items-center gap-1.5 cursor-pointer font-sans active:scale-95"
-                                title="Open Live Session Page"
-                              >
-                                <Video className="w-3.5 h-3.5" />
-                                <span>Live Session</span>
-                              </button>
-                            ) : (!secondaryCourseIds.includes(currentClassroomCourse.id) && currentClassroomCourse.includeCertificate !== false) && (
+                            {!isCourseLiveEnabled(currentClassroomCourse) && !secondaryCourseIds.includes(currentClassroomCourse.id) && currentClassroomCourse.includeCertificate !== false && (
                               <button
                                 onClick={() => handleOpenStudentCertificate(currentClassroomCourse.id)}
                                 className="bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white text-xs font-black px-4 py-2.5 rounded-xl transition shadow-lg shadow-blue-500/20 flex items-center gap-1.5 cursor-pointer font-sans active:scale-95"
@@ -6532,30 +6671,26 @@ export default function App() {
                               </button>
                             )}
 
-                            {(canEditCourse(currentClassroomCourse.id) || isMainAdmin) && (
+                            {isMainAdmin && (
                               <div className="flex gap-2">
-                                {canEditCourse(currentClassroomCourse.id) && (
-                                  <button
-                                    onClick={() => handleEditCourseClick(currentClassroomCourse)}
-                                    className="bg-zinc-900 border border-zinc-700 hover:bg-zinc-800 text-blue-300 text-xs font-black px-4 py-2.5 rounded-xl transition shadow-xs flex items-center gap-1.5 cursor-pointer font-sans"
-                                  >
-                                    ✏️ Edit Playlist & Videos
-                                  </button>
-                                )}
-                                {isMainAdmin && (
-                                  <button
-                                    onClick={() => handlePromptDeleteCourse(currentClassroomCourse.id)}
-                                    className="bg-rose-600 hover:bg-rose-700 text-white text-xs font-black px-4 py-2.5 rounded-xl transition shadow-xs flex items-center gap-1.5 cursor-pointer font-sans"
-                                  >
-                                    🗑️ Delete
-                                  </button>
-                                )}
+                                <button
+                                  onClick={() => handleEditCourseClick(currentClassroomCourse)}
+                                  className="bg-zinc-900 border border-zinc-700 hover:bg-zinc-800 text-blue-300 text-xs font-black px-4 py-2.5 rounded-xl transition shadow-xs flex items-center gap-1.5 cursor-pointer font-sans"
+                                >
+                                  ✏️ Edit Playlist & Videos
+                                </button>
+                                <button
+                                  onClick={() => handlePromptDeleteCourse(currentClassroomCourse.id)}
+                                  className="bg-rose-600 hover:bg-rose-700 text-white text-xs font-black px-4 py-2.5 rounded-xl transition shadow-xs flex items-center gap-1.5 cursor-pointer font-sans"
+                                >
+                                  🗑️ Delete
+                                </button>
                               </div>
                             )}
                           </div>
                         </div>
 
-                        {/* Classroom Tab Switcher: Videos vs PDFs & Notes vs Live Sessions */}
+                        {/* Classroom Tab Switcher: Videos vs PDFs & Notes */}
                         <div className="flex items-center gap-2 mt-6 border-b border-zinc-800/80 pb-3 overflow-x-auto">
                           <button
                             type="button"
@@ -6587,38 +6722,130 @@ export default function App() {
                               {currentClassroomCourse.pdfs?.length || 0}
                             </span>
                           </button>
-
-                          {isCourseLiveEnabled(currentClassroomCourse) && (() => {
-                            const courseLiveList = liveSessions.filter((s) => s.courseId === currentClassroomCourse.id);
-                            const hasLiveRightNow = courseLiveList.some((s) => s.status === 'live');
-                            return (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setSelectedLiveCourseId(currentClassroomCourse.id);
-                                  setClassroomTab('live');
-                                }}
-                                className={`px-4 py-2.5 rounded-xl text-xs font-black transition-all flex items-center gap-2 cursor-pointer font-sans whitespace-nowrap ${
-                                  classroomTab === 'live'
-                                    ? 'bg-rose-600 text-white shadow-md shadow-rose-500/25'
-                                    : 'bg-zinc-900 hover:bg-zinc-800 text-rose-200 border border-rose-500/30'
-                                }`}
-                              >
-                                <Video className={`w-3.5 h-3.5 ${hasLiveRightNow ? 'animate-pulse text-emerald-300' : ''}`} />
-                                <span>Live Session</span>
-                                <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${classroomTab === 'live' ? 'bg-zinc-950 text-rose-300' : 'bg-rose-500/15 text-rose-300'}`}>
-                                  {courseLiveList.length}
-                                </span>
-                              </button>
-                            );
-                          })()}
                         </div>
 
                         {/* TAB 1: VIDEOS PLAYLIST */}
-                        {(classroomTab === 'videos' || (classroomTab === 'live' && !isCourseLiveEnabled(currentClassroomCourse))) && (
-                          <div className="space-y-3 mt-6">
+                        {classroomTab === 'videos' && (
+                          <div className="space-y-4 mt-6">
+                            {/* Direct Add Video Toolbar & Inline Form (Sub-Admin & Main Admin) */}
+                            {canManageCourseMedia && (
+                              <div className="space-y-3">
+                                <div className="flex flex-wrap items-center justify-between gap-2 bg-zinc-950 border border-zinc-800 rounded-2xl p-3.5">
+                                  <div className="text-xs text-zinc-300 font-semibold">
+                                    🎬 Direct Video Manager ({activePlaylist.length} Lectures)
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setShowDirectAddVideoForm((prev) => {
+                                        const next = !prev;
+                                        if (next && !directVideoChapter.trim() && activePlaylist.length > 0) {
+                                          setDirectVideoChapter(activePlaylist[activePlaylist.length - 1]?.chapterTitle || '');
+                                        }
+                                        return next;
+                                      });
+                                    }}
+                                    className="bg-blue-600 hover:bg-blue-500 text-white text-xs font-black px-3.5 py-2 rounded-xl transition flex items-center gap-1.5 cursor-pointer shadow-md shadow-blue-500/20"
+                                  >
+                                    {showDirectAddVideoForm ? <X className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
+                                    <span>{showDirectAddVideoForm ? 'Cancel' : 'Add Video'}</span>
+                                  </button>
+                                </div>
+
+                                {showDirectAddVideoForm && (
+                                  <form
+                                    onSubmit={(e) => handleDirectAddVideo(currentClassroomCourse, e)}
+                                    className="bg-zinc-950 border border-blue-500/40 rounded-2xl p-4 sm:p-5 space-y-3 shadow-lg"
+                                  >
+                                    <div className="flex items-center justify-between">
+                                      <h5 className="text-xs font-black uppercase tracking-wider text-blue-400">
+                                        Add New Video Lecture
+                                      </h5>
+                                      <span className="text-[10px] text-zinc-500 font-semibold">
+                                        Saved directly to Course Page
+                                      </span>
+                                    </div>
+
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                      <div>
+                                        <label className="block text-[10px] font-bold uppercase text-zinc-400 mb-1">
+                                          Chapter / Section (Optional)
+                                        </label>
+                                        <input
+                                          type="text"
+                                          value={directVideoChapter}
+                                          onChange={(e) => setDirectVideoChapter(e.target.value)}
+                                          placeholder="e.g. Chapter 1: Introduction"
+                                          className="w-full bg-black border border-zinc-800 focus:border-blue-500 rounded-xl px-3 py-2 text-xs text-white outline-hidden"
+                                        />
+                                      </div>
+                                      <div>
+                                        <label className="block text-[10px] font-bold uppercase text-zinc-400 mb-1">
+                                          Duration
+                                        </label>
+                                        <input
+                                          type="text"
+                                          value={directVideoDuration}
+                                          onChange={(e) => setDirectVideoDuration(e.target.value)}
+                                          placeholder="e.g. 12:15"
+                                          className="w-full bg-black border border-zinc-800 focus:border-blue-500 rounded-xl px-3 py-2 text-xs text-white outline-hidden"
+                                        />
+                                      </div>
+                                    </div>
+
+                                    <div>
+                                      <label className="block text-[10px] font-bold uppercase text-zinc-400 mb-1">
+                                        Video Title *
+                                      </label>
+                                      <input
+                                        type="text"
+                                        required
+                                        value={directVideoTitle}
+                                        onChange={(e) => setDirectVideoTitle(e.target.value)}
+                                        placeholder="e.g. Lesson 1: Complete Setup Guide"
+                                        className="w-full bg-black border border-zinc-800 focus:border-blue-500 rounded-xl px-3 py-2 text-xs text-white outline-hidden"
+                                      />
+                                    </div>
+
+                                    <div>
+                                      <label className="block text-[10px] font-bold uppercase text-zinc-400 mb-1">
+                                        Video Link (Google Drive Preview / YouTube URL) *
+                                      </label>
+                                      <input
+                                        type="text"
+                                        required
+                                        value={directVideoUrl}
+                                        onChange={(e) => setDirectVideoUrl(e.target.value)}
+                                        placeholder="https://drive.google.com/file/d/.../preview or YouTube link"
+                                        className="w-full bg-black border border-zinc-800 focus:border-blue-500 rounded-xl px-3 py-2 text-xs font-mono text-white outline-hidden"
+                                      />
+                                    </div>
+
+                                    <div className="flex items-center justify-end gap-2 pt-1">
+                                      <button
+                                        type="button"
+                                        onClick={() => setShowDirectAddVideoForm(false)}
+                                        className="bg-zinc-900 hover:bg-zinc-800 text-zinc-300 text-xs font-bold px-4 py-2 rounded-xl border border-zinc-800 transition cursor-pointer"
+                                      >
+                                        Cancel
+                                      </button>
+                                      <button
+                                        type="submit"
+                                        disabled={isSavingDirectMedia}
+                                        className="bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-xs font-black px-4 py-2 rounded-xl transition cursor-pointer flex items-center gap-1.5"
+                                      >
+                                        <Plus className="w-3.5 h-3.5" />
+                                        <span>{isSavingDirectMedia ? 'Saving...' : 'Save Video'}</span>
+                                      </button>
+                                    </div>
+                                  </form>
+                                )}
+                              </div>
+                            )}
+
                             {activePlaylist.length > 0 ? (
                               activePlaylist.map((video, idx) => {
+                                const isConfirmingRemove = confirmRemoveVideoIdx === idx;
                                 return (
                                   <motion.div
                                     key={idx}
@@ -6638,34 +6865,89 @@ export default function App() {
                                       });
                                       showToast(`Opening Lecture ${idx + 1} in Fullscreen! 🎥`, 'success');
                                     }}
-                                    className="group bg-zinc-950/80 hover:bg-zinc-900 border border-zinc-800/80 hover:border-blue-500/40 rounded-2xl p-3 cursor-pointer transition-all duration-150 flex items-center gap-3 sm:gap-4 text-left shadow-md"
+                                    className="group bg-zinc-950/80 hover:bg-zinc-900 border border-zinc-800/80 hover:border-blue-500/40 rounded-2xl p-3 cursor-pointer transition-all duration-150 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-left shadow-md"
                                   >
-                                    {/* Left: Elegant play icon box */}
-                                    <div className="w-10 h-10 sm:w-12 sm:h-12 border border-blue-500/30 bg-blue-500/10 rounded-xl flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform text-blue-400">
-                                      <Play className="w-4 h-4 text-blue-400 fill-blue-400 ml-0.5" />
+                                    <div className="flex items-center gap-3 sm:gap-4 min-w-0 flex-1">
+                                      {/* Left: Elegant play icon box */}
+                                      <div className="w-10 h-10 sm:w-12 sm:h-12 border border-blue-500/30 bg-blue-500/10 rounded-xl flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform text-blue-400">
+                                        <Play className="w-4 h-4 text-blue-400 fill-blue-400 ml-0.5" />
+                                      </div>
+
+                                      {/* Center: Text Info */}
+                                      <div className="flex-1 min-w-0">
+                                        {video.chapterTitle && (
+                                          <span className="text-[10px] text-blue-300 bg-blue-500/10 font-bold px-2 py-0.5 rounded border border-blue-500/20 inline-block mb-1">
+                                            {video.chapterTitle}
+                                          </span>
+                                        )}
+                                        <h5 className="text-xs sm:text-base font-bold text-zinc-100 group-hover:text-blue-300 transition-colors leading-snug font-sans">
+                                          {video.title}
+                                        </h5>
+                                        {video.duration && (
+                                          <span className="text-[10px] sm:text-xs text-zinc-400 font-sans font-medium">
+                                            ⏱️ {video.duration} mins
+                                          </span>
+                                        )}
+                                      </div>
                                     </div>
 
-                                    {/* Center: Text Info */}
-                                    <div className="flex-1 min-w-0">
-                                      <h5 className="text-xs sm:text-base font-bold text-zinc-100 group-hover:text-blue-300 transition-colors leading-snug font-sans">
-                                        {video.title}
-                                      </h5>
-                                      {video.duration && (
-                                        <span className="text-[10px] sm:text-xs text-zinc-400 font-sans font-medium">
-                                          ⏱️ {video.duration} mins
-                                        </span>
-                                      )}
-                                    </div>
+                                    {canManageCourseMedia && (
+                                      <div
+                                        className="flex items-center gap-1.5 shrink-0 self-end sm:self-center"
+                                        onClick={(e) => e.stopPropagation()}
+                                      >
+                                        {isConfirmingRemove ? (
+                                          <>
+                                            <button
+                                              type="button"
+                                              disabled={isSavingDirectMedia}
+                                              onClick={() => handleDirectRemoveVideo(currentClassroomCourse, idx)}
+                                              className="bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-[11px] font-black px-3 py-1.5 rounded-xl transition cursor-pointer"
+                                            >
+                                              {isSavingDirectMedia ? 'Removing...' : 'Confirm Remove'}
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() => setConfirmRemoveVideoIdx(null)}
+                                              className="bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-[11px] font-bold px-2.5 py-1.5 rounded-xl transition cursor-pointer"
+                                            >
+                                              Cancel
+                                            </button>
+                                          </>
+                                        ) : (
+                                          <button
+                                            type="button"
+                                            onClick={() => setConfirmRemoveVideoIdx(idx)}
+                                            className="bg-rose-950/60 hover:bg-rose-900/80 text-rose-300 border border-rose-800/70 text-xs font-bold px-3 py-1.5 rounded-xl transition flex items-center gap-1 cursor-pointer"
+                                            title="Remove Video"
+                                          >
+                                            <Trash2 className="w-3.5 h-3.5" />
+                                            <span>Remove</span>
+                                          </button>
+                                        )}
+                                      </div>
+                                    )}
                                   </motion.div>
                                 );
                               })
                             ) : (
-                              <div className="text-center py-12 bg-zinc-950/80 rounded-2xl border border-zinc-800 p-6 space-y-2">
+                              <div className="text-center py-12 bg-zinc-950/80 rounded-2xl border border-zinc-800 p-6 space-y-3">
                                 <div className="text-3xl">📹</div>
                                 <h5 className="text-sm font-bold text-zinc-300 font-sans">कुनै भिडियो लेक्चरहरू उपलब्ध छैनन्</h5>
                                 <p className="text-xs text-zinc-500 font-sans">
-                                  एडमिनले प्लेलिस्टमा भिडियो थपेपछि यहाँ देखिनेछ। (Videos added by admin will appear here.)
+                                  {canManageCourseMedia
+                                    ? 'माथिको Add Video बटन थिचेर सिधै यही पेजबाट भिडियो थप्नुहोस्।'
+                                    : 'एडमिनले प्लेलिस्टमा भिडियो थपेपछि यहाँ देखिनेछ। (Videos added by admin will appear here.)'}
                                 </p>
+                                {canManageCourseMedia && !showDirectAddVideoForm && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setShowDirectAddVideoForm(true)}
+                                    className="inline-flex items-center gap-1.5 bg-blue-600 hover:bg-blue-500 text-white text-xs font-extrabold px-4 py-2 rounded-xl transition shadow-md shadow-blue-500/20 cursor-pointer"
+                                  >
+                                    <Plus className="w-3.5 h-3.5" /> Add Video to this Course
+                                  </button>
+                                )}
                               </div>
                             )}
                           </div>
@@ -6674,6 +6956,123 @@ export default function App() {
                         {/* TAB 2: COURSE PDF DOCUMENTS & STUDY NOTES */}
                         {classroomTab === 'pdfs' && (
                           <div className="space-y-4 mt-6">
+                            {/* Direct Add PDF Toolbar & Inline Form (Sub-Admin & Main Admin) */}
+                            {canManageCourseMedia && (
+                              <div className="space-y-3">
+                                <div className="flex flex-wrap items-center justify-between gap-2 bg-zinc-950 border border-zinc-800 rounded-2xl p-3.5">
+                                  <div className="text-xs text-zinc-300 font-semibold">
+                                    📕 Direct PDF Manager ({currentClassroomCourse.pdfs?.length || 0} PDFs)
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setShowDirectAddPdfForm((prev) => {
+                                        const next = !prev;
+                                        const pdfList = currentClassroomCourse.pdfs || [];
+                                        if (next && !directPdfChapter.trim() && pdfList.length > 0) {
+                                          setDirectPdfChapter(pdfList[pdfList.length - 1]?.chapterTitle || '');
+                                        }
+                                        return next;
+                                      });
+                                    }}
+                                    className="bg-rose-600 hover:bg-rose-500 text-white text-xs font-black px-3.5 py-2 rounded-xl transition flex items-center gap-1.5 cursor-pointer shadow-md shadow-rose-500/20"
+                                  >
+                                    {showDirectAddPdfForm ? <X className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
+                                    <span>{showDirectAddPdfForm ? 'Cancel' : 'Add PDF'}</span>
+                                  </button>
+                                </div>
+
+                                {showDirectAddPdfForm && (
+                                  <form
+                                    onSubmit={(e) => handleDirectAddPdf(currentClassroomCourse, e)}
+                                    className="bg-zinc-950 border border-rose-500/40 rounded-2xl p-4 sm:p-5 space-y-3 shadow-lg"
+                                  >
+                                    <div className="flex items-center justify-between">
+                                      <h5 className="text-xs font-black uppercase tracking-wider text-rose-400">
+                                        Add New PDF Note
+                                      </h5>
+                                      <span className="text-[10px] text-zinc-500 font-semibold">
+                                        Saved directly to Course Page
+                                      </span>
+                                    </div>
+
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                      <div>
+                                        <label className="block text-[10px] font-bold uppercase text-zinc-400 mb-1">
+                                          Chapter / Section (Optional)
+                                        </label>
+                                        <input
+                                          type="text"
+                                          value={directPdfChapter}
+                                          onChange={(e) => setDirectPdfChapter(e.target.value)}
+                                          placeholder="e.g. Chapter 1: Official Notes"
+                                          className="w-full bg-black border border-zinc-800 focus:border-rose-500 rounded-xl px-3 py-2 text-xs text-white outline-hidden"
+                                        />
+                                      </div>
+                                      <div>
+                                        <label className="block text-[10px] font-bold uppercase text-zinc-400 mb-1">
+                                          File Size / Pages (Optional)
+                                        </label>
+                                        <input
+                                          type="text"
+                                          value={directPdfFileSize}
+                                          onChange={(e) => setDirectPdfFileSize(e.target.value)}
+                                          placeholder="e.g. 2.4 MB (18 Pages)"
+                                          className="w-full bg-black border border-zinc-800 focus:border-rose-500 rounded-xl px-3 py-2 text-xs text-white outline-hidden"
+                                        />
+                                      </div>
+                                    </div>
+
+                                    <div>
+                                      <label className="block text-[10px] font-bold uppercase text-zinc-400 mb-1">
+                                        PDF Title *
+                                      </label>
+                                      <input
+                                        type="text"
+                                        required
+                                        value={directPdfTitle}
+                                        onChange={(e) => setDirectPdfTitle(e.target.value)}
+                                        placeholder="e.g. Complete Study Guide.pdf"
+                                        className="w-full bg-black border border-zinc-800 focus:border-rose-500 rounded-xl px-3 py-2 text-xs text-white outline-hidden"
+                                      />
+                                    </div>
+
+                                    <div>
+                                      <label className="block text-[10px] font-bold uppercase text-zinc-400 mb-1">
+                                        Google Drive Share Link / Direct PDF URL *
+                                      </label>
+                                      <input
+                                        type="text"
+                                        required
+                                        value={directPdfUrl}
+                                        onChange={(e) => setDirectPdfUrl(e.target.value)}
+                                        placeholder="https://drive.google.com/file/d/.../view?usp=sharing"
+                                        className="w-full bg-black border border-zinc-800 focus:border-rose-500 rounded-xl px-3 py-2 text-xs font-mono text-white outline-hidden"
+                                      />
+                                    </div>
+
+                                    <div className="flex items-center justify-end gap-2 pt-1">
+                                      <button
+                                        type="button"
+                                        onClick={() => setShowDirectAddPdfForm(false)}
+                                        className="bg-zinc-900 hover:bg-zinc-800 text-zinc-300 text-xs font-bold px-4 py-2 rounded-xl border border-zinc-800 transition cursor-pointer"
+                                      >
+                                        Cancel
+                                      </button>
+                                      <button
+                                        type="submit"
+                                        disabled={isSavingDirectMedia}
+                                        className="bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-black px-4 py-2 rounded-xl transition cursor-pointer flex items-center gap-1.5"
+                                      >
+                                        <Plus className="w-3.5 h-3.5" />
+                                        <span>{isSavingDirectMedia ? 'Saving...' : 'Save PDF'}</span>
+                                      </button>
+                                    </div>
+                                  </form>
+                                )}
+                              </div>
+                            )}
+
                             {/* Direct Access Notification Banner */}
                             <div className="bg-zinc-900 border border-blue-500/25 rounded-2xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-left">
                               <div className="flex items-center gap-3">
@@ -6697,57 +7096,92 @@ export default function App() {
                             {/* PDF List */}
                             {(currentClassroomCourse.pdfs && currentClassroomCourse.pdfs.length > 0) ? (
                               <div className="space-y-3">
-                                {currentClassroomCourse.pdfs.map((pdf, pidx) => (
-                                  <motion.div
-                                    key={pidx}
-                                    whileHover={{ scale: 1.005, x: 2 }}
-                                    className="bg-zinc-950/80 hover:bg-zinc-900 border border-zinc-800/80 hover:border-blue-500/40 rounded-2xl p-3.5 sm:p-4 transition-all duration-150 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-left shadow-md"
-                                  >
-                                    {/* Left: Document icon & details */}
-                                    <div className="flex items-start sm:items-center gap-3.5 min-w-0 flex-1">
-                                      <div className="w-11 h-11 border border-blue-500/30 bg-blue-500/10 rounded-xl flex items-center justify-center shrink-0 text-blue-400 mt-0.5 sm:mt-0">
-                                        <FileText className="w-5 h-5" />
-                                      </div>
-                                      <div className="min-w-0 flex-1">
-                                        {pdf.chapterTitle && (
-                                          <span className="text-[10px] text-blue-300 bg-blue-500/15 font-bold px-2 py-0.5 rounded border border-blue-500/30 inline-block mb-1">
-                                            📁 {pdf.chapterTitle}
-                                          </span>
-                                        )}
-                                        <h5 className="text-xs sm:text-sm font-black text-zinc-100 hover:text-blue-300 transition leading-snug">
-                                          {pdf.title}
-                                        </h5>
-                                        <div className="flex items-center gap-2 mt-1 text-[10px] text-zinc-400 font-medium">
-                                          {pdf.fileSize && <span>📄 {pdf.fileSize}</span>}
-                                          <span>•</span>
-                                          <span className="text-emerald-400 font-bold">Direct Access PDF</span>
+                                {currentClassroomCourse.pdfs.map((pdf, pidx) => {
+                                  const isConfirmingRemove = confirmRemovePdfIdx === pidx;
+                                  return (
+                                    <motion.div
+                                      key={pidx}
+                                      whileHover={{ scale: 1.005, x: 2 }}
+                                      className="bg-zinc-950/80 hover:bg-zinc-900 border border-zinc-800/80 hover:border-blue-500/40 rounded-2xl p-3.5 sm:p-4 transition-all duration-150 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-left shadow-md"
+                                    >
+                                      {/* Left: Document icon & details */}
+                                      <div className="flex items-start sm:items-center gap-3.5 min-w-0 flex-1">
+                                        <div className="w-11 h-11 border border-blue-500/30 bg-blue-500/10 rounded-xl flex items-center justify-center shrink-0 text-blue-400 mt-0.5 sm:mt-0">
+                                          <FileText className="w-5 h-5" />
+                                        </div>
+                                        <div className="min-w-0 flex-1">
+                                          {pdf.chapterTitle && (
+                                            <span className="text-[10px] text-blue-300 bg-blue-500/15 font-bold px-2 py-0.5 rounded border border-blue-500/30 inline-block mb-1">
+                                              📁 {pdf.chapterTitle}
+                                            </span>
+                                          )}
+                                          <h5 className="text-xs sm:text-sm font-black text-zinc-100 hover:text-blue-300 transition leading-snug">
+                                            {pdf.title}
+                                          </h5>
+                                          <div className="flex items-center gap-2 mt-1 text-[10px] text-zinc-400 font-medium">
+                                            {pdf.fileSize && <span>📄 {pdf.fileSize}</span>}
+                                            <span>•</span>
+                                            <span className="text-emerald-400 font-bold">Direct Access PDF</span>
+                                          </div>
                                         </div>
                                       </div>
-                                    </div>
 
-                                    {/* Right: Action Buttons (Only Full Screen View, No Download) */}
-                                    <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
-                                      {/* Direct In-App Fullscreen Viewer */}
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          setSelectedPdfForView({
-                                            title: pdf.title,
-                                            pdfUrl: pdf.pdfUrl,
-                                            chapterTitle: pdf.chapterTitle,
-                                            fileSize: pdf.fileSize,
-                                            courseTitle: currentClassroomCourse.title
-                                          });
-                                          showToast(`Opening Full Screen PDF: ${pdf.title}`, 'info');
-                                        }}
-                                        className="bg-blue-600 hover:bg-blue-500 text-white text-xs font-black px-4 py-2.5 rounded-xl transition flex items-center gap-2 shadow-md shadow-blue-500/20 cursor-pointer"
-                                      >
-                                        <Maximize2 className="w-4 h-4" />
-                                        <span>Full Screen मा पढ्नुहोस्</span>
-                                      </button>
-                                    </div>
-                                  </motion.div>
-                                ))}
+                                      {/* Right: Action Buttons */}
+                                      <div className="flex flex-wrap items-center gap-2 shrink-0 self-end sm:self-center">
+                                        {/* Direct In-App Fullscreen Viewer */}
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setSelectedPdfForView({
+                                              title: pdf.title,
+                                              pdfUrl: pdf.pdfUrl,
+                                              chapterTitle: pdf.chapterTitle,
+                                              fileSize: pdf.fileSize,
+                                              courseTitle: currentClassroomCourse.title
+                                            });
+                                            showToast(`Opening Full Screen PDF: ${pdf.title}`, 'info');
+                                          }}
+                                          className="bg-blue-600 hover:bg-blue-500 text-white text-xs font-black px-4 py-2.5 rounded-xl transition flex items-center gap-2 shadow-md shadow-blue-500/20 cursor-pointer"
+                                        >
+                                          <Maximize2 className="w-4 h-4" />
+                                          <span>Full Screen मा पढ्नुहोस्</span>
+                                        </button>
+
+                                        {canManageCourseMedia && (
+                                          isConfirmingRemove ? (
+                                            <>
+                                              <button
+                                                type="button"
+                                                disabled={isSavingDirectMedia}
+                                                onClick={() => handleDirectRemovePdf(currentClassroomCourse, pidx)}
+                                                className="bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-[11px] font-black px-3 py-2 rounded-xl transition cursor-pointer"
+                                              >
+                                                {isSavingDirectMedia ? 'Removing...' : 'Confirm Remove'}
+                                              </button>
+                                              <button
+                                                type="button"
+                                                onClick={() => setConfirmRemovePdfIdx(null)}
+                                                className="bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-[11px] font-bold px-2.5 py-2 rounded-xl transition cursor-pointer"
+                                              >
+                                                Cancel
+                                              </button>
+                                            </>
+                                          ) : (
+                                            <button
+                                              type="button"
+                                              onClick={() => setConfirmRemovePdfIdx(pidx)}
+                                              className="bg-rose-950/60 hover:bg-rose-900/80 text-rose-300 border border-rose-800/70 text-xs font-bold px-3 py-2.5 rounded-xl transition flex items-center gap-1 cursor-pointer"
+                                              title="Remove PDF"
+                                            >
+                                              <Trash2 className="w-3.5 h-3.5" />
+                                              <span>Remove</span>
+                                            </button>
+                                          )
+                                        )}
+                                      </div>
+                                    </motion.div>
+                                  );
+                                })}
                               </div>
                             ) : (
                               <div className="text-center py-12 bg-zinc-950/80 rounded-2xl border border-zinc-800 p-6 space-y-3">
@@ -6758,11 +7192,11 @@ export default function App() {
                                 <p className="text-xs text-zinc-500 font-sans max-w-sm mx-auto">
                                   एडमिनले Google Drive बाट PDF नोटहरू लिङ्क गरेपछि यहाँ सिधै Full Screen मा पढ्न सकिनेछ।
                                 </p>
-                                {canEditCourse(currentClassroomCourse.id) && (
+                                {canManageCourseMedia && !showDirectAddPdfForm && (
                                   <button
                                     type="button"
-                                    onClick={() => handleEditCourseClick(currentClassroomCourse)}
-                                    className="mt-2 inline-flex items-center gap-1.5 bg-blue-600 hover:bg-blue-500 text-white text-xs font-extrabold px-4 py-2 rounded-xl transition shadow-md shadow-blue-500/20 cursor-pointer"
+                                    onClick={() => setShowDirectAddPdfForm(true)}
+                                    className="mt-2 inline-flex items-center gap-1.5 bg-rose-600 hover:bg-rose-500 text-white text-xs font-extrabold px-4 py-2 rounded-xl transition shadow-md shadow-rose-500/20 cursor-pointer"
                                   >
                                     <Plus className="w-3.5 h-3.5" /> Add PDF Notes to this Course
                                   </button>
@@ -6771,32 +7205,6 @@ export default function App() {
                             )}
                           </div>
                         )}
-
-                        {/* TAB 3: LIVE SESSIONS & SESSION DETAILS (INLINE IN CLASSROOM) */}
-                        {classroomTab === 'live' && isCourseLiveEnabled(currentClassroomCourse) && (() => {
-                          const keyForCourse = userActivationKeys.find(
-                            (k: any) => k.courseId === currentClassroomCourse.id && Boolean(cleanRealName(k.studentName))
-                          );
-                          const classroomStudentName =
-                            cleanRealName(keyForCourse?.studentName) ||
-                            cleanRealName(currentUser?.displayName) ||
-                            cleanRealName(authName) ||
-                            cleanRealName(localStorage.getItem('clipzone_student_name')) ||
-                            'Student';
-
-                          return (
-                            <div className="mt-6">
-                              <LiveSessionsPanel
-                                mode="student"
-                                course={currentClassroomCourse}
-                                courses={courses}
-                                sessions={liveSessions}
-                                studentName={classroomStudentName}
-                                showToast={showToast}
-                              />
-                            </div>
-                          );
-                        })()}
                       </motion.div>
                     </div>
                   );
@@ -6814,7 +7222,10 @@ export default function App() {
                 </div>
               )}
             </div>
-          ) : (
+                );
+              }
+              return null;
+            })() || (
             /* ==================== CLASSROOM EMPTY / EXPIRED STATE ==================== */
             (() => {
               const expiredKeysList = userActivationKeys.filter(k => isCourseKeyExpired(k));
@@ -7023,15 +7434,16 @@ export default function App() {
             })()
           )
         ) : isCoursesLoading && (!courses || courses.length === 0) ? (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-8 lg:gap-10">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-8 lg:gap-10 -mx-4 sm:mx-0">
             {[1, 2, 3, 4].map((n) => (
               <div 
                 key={n}
-                className="bg-zinc-950 rounded-3xl overflow-hidden shadow-2xl border border-zinc-800/80 p-6 animate-pulse flex flex-col h-[480px]"
+                className="bg-zinc-950 rounded-none sm:rounded-3xl overflow-hidden shadow-2xl border-y sm:border border-zinc-800/80 animate-pulse flex flex-col h-[480px]"
               >
-                <div className="w-full h-52 bg-zinc-900/80 rounded-2xl mb-5 flex items-center justify-center">
+                <div className="w-full aspect-video bg-zinc-900/80 mb-2 flex items-center justify-center">
                   <div className="w-8 h-8 border-2 border-blue-500/30 border-t-blue-500 rounded-full animate-spin" />
                 </div>
+                <div className="p-6 flex flex-col flex-1">
                 <div className="h-6 bg-zinc-800/80 rounded-lg w-3/4 mb-3" />
                 <div className="h-4 bg-zinc-900 rounded-lg w-1/2 mb-6" />
                 <div className="space-y-2.5 mb-6 flex-1">
@@ -7042,6 +7454,7 @@ export default function App() {
                 <div className="pt-4 border-t border-zinc-900 flex items-center justify-between">
                   <div className="h-8 bg-zinc-900 rounded-xl w-28" />
                   <div className="h-10 bg-blue-600/20 rounded-xl w-36" />
+                </div>
                 </div>
               </div>
             ))}
@@ -7082,7 +7495,7 @@ export default function App() {
             )}
 
             {filteredHomeCourses.length > 0 ? (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-8 lg:gap-10">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-8 lg:gap-10 -mx-4 sm:mx-0">
                 {filteredHomeCourses.map((course, index) => (
                   <motion.div
                     key={course.id}
@@ -7092,7 +7505,7 @@ export default function App() {
                     viewport={{ once: true, margin: '-40px' }}
                     transition={{ duration: 0.4, delay: Math.min(index * 0.05, 0.25) }}
                     whileHover={{ y: -6 }}
-                    className="group bg-zinc-950 rounded-3xl overflow-hidden shadow-2xl border border-zinc-800 hover:border-blue-500/40 hover:shadow-blue-500/10 transition-all duration-300 relative flex flex-col h-full scroll-mt-28"
+                    className="group bg-zinc-950 rounded-none sm:rounded-3xl overflow-hidden shadow-2xl border-y sm:border border-zinc-800 hover:border-blue-500/40 hover:shadow-blue-500/10 transition-all duration-300 relative flex flex-col h-full scroll-mt-28"
                   >
                     {course.isPopular && (
                       <div className="absolute top-0 inset-x-0 bg-gradient-to-r from-red-600 via-rose-600 to-red-600 text-white text-center py-2 text-xs md:text-sm font-black tracking-widest uppercase z-10 shadow-md">
@@ -7101,13 +7514,13 @@ export default function App() {
                     )}
 
                     {/* Course Thumbnail Image */}
-                    <div className="relative aspect-video overflow-hidden bg-black">
+                    <div className="relative w-full aspect-video overflow-hidden bg-black">
                       <img 
                         src={course.image} 
                         alt={`${course.title} – Online Course on HamroLms Nepal`}
                         loading={index > 1 ? 'lazy' : 'eager'}
                         referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                        className="block w-full h-full object-cover object-center group-hover:scale-105 transition-transform duration-500"
                       />
                       <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-transparent"></div>
                       <div className="absolute bottom-4 left-4 right-4 flex items-center justify-end">
@@ -7164,15 +7577,11 @@ export default function App() {
                           <span className="bg-zinc-800 text-zinc-300 text-xs font-bold px-2.5 py-1 rounded-xl border border-zinc-700">
                             🌐 {course.language || (course.id.includes('rathee') || course.id.includes('presentation') ? 'Hindi & Nepali' : 'Nepali')}
                           </span>
-                          {course.includeLive ? (
-                            <span className="bg-rose-950/60 text-rose-300 text-xs font-bold px-2.5 py-1 rounded-xl border border-rose-500/40">
-                              🎥 Live Class
-                            </span>
-                          ) : course.includeCertificate !== false ? (
+                          {!course.includeLive && course.includeCertificate !== false && (
                             <span className="bg-blue-950/50 text-blue-300 text-xs font-bold px-2.5 py-1 rounded-xl border border-blue-500/30">
                               📜 Certificate
                             </span>
-                          ) : null}
+                          )}
                         </div>
 
                         {/* Highlights checklist */}
@@ -7200,6 +7609,18 @@ export default function App() {
                             🎓 Go to Course
                             <ArrowRight className="w-4 h-4" />
                           </button>
+                        ) : (isSubAdmin && subAdminSession?.courseId === course.id) ? (
+                          <button
+                            onClick={() => {
+                              setSelectedClassroomCourseId(course.id);
+                              setCurrentView('classroom');
+                              window.scrollTo({ top: 0, behavior: 'smooth' });
+                            }}
+                            className="flex-1 font-black text-xs md:text-sm py-3.5 px-4 rounded-2xl transition duration-150 flex items-center justify-center gap-2 cursor-pointer shadow-lg active:scale-[0.99] font-sans bg-blue-600 hover:bg-blue-500 text-white shadow-blue-500/20"
+                          >
+                            🎓 Open Course Page (Videos & PDFs)
+                            <ArrowRight className="w-4 h-4" />
+                          </button>
                         ) : userActivationKeys.some((k: any) => (k.courseId === course.id || (k.courseTitle && k.courseTitle.toLowerCase() === course.title.toLowerCase())) && isCourseKeyExpired(k)) ? (
                           <button
                             onClick={() => {
@@ -7222,10 +7643,10 @@ export default function App() {
                           </button>
                         )}
 
-                        {/* Admin Inline Controls (Course Sub-Admin sees edit ONLY on assigned course) */}
-                        {(canEditCourse(course.id) || isMainAdmin) && (
+                        {/* Main Admin Inline Controls (Sub-Admins manage Videos & PDFs directly on Course Page) */}
+                        {isMainAdmin && (
                           <div className="flex items-center gap-1">
-                            {isMainAdmin && !courseSearchQuery.trim() && (
+                            {!courseSearchQuery.trim() && (
                               <>
                                 <button
                                   type="button"
@@ -7249,24 +7670,20 @@ export default function App() {
                                 </button>
                               </>
                             )}
-                            {canEditCourse(course.id) && (
-                              <button
-                                onClick={() => handleEditCourseClick(course)}
-                                className="bg-zinc-800 hover:bg-zinc-700 text-blue-300 p-3 rounded-2xl transition cursor-pointer font-sans border border-zinc-700"
-                                title="Edit Course"
-                              >
-                                ✏️
-                              </button>
-                            )}
-                            {isMainAdmin && (
-                              <button
-                                onClick={() => handlePromptDeleteCourse(course.id)}
-                                className="bg-rose-950/60 hover:bg-rose-900/80 text-rose-300 p-3 rounded-2xl transition cursor-pointer font-sans border border-rose-800"
-                                title="Delete Course"
-                              >
-                                🗑️
-                              </button>
-                            )}
+                            <button
+                              onClick={() => handleEditCourseClick(course)}
+                              className="bg-zinc-800 hover:bg-zinc-700 text-blue-300 p-3 rounded-2xl transition cursor-pointer font-sans border border-zinc-700"
+                              title="Edit Course"
+                            >
+                              ✏️
+                            </button>
+                            <button
+                              onClick={() => handlePromptDeleteCourse(course.id)}
+                              className="bg-rose-950/60 hover:bg-rose-900/80 text-rose-300 p-3 rounded-2xl transition cursor-pointer font-sans border border-rose-800"
+                              title="Delete Course"
+                            >
+                              🗑️
+                            </button>
                           </div>
                         )}
                       </div>
@@ -7412,7 +7829,7 @@ export default function App() {
                           🔑 + Add Course (कोड हाल्नुहोस्)
                         </button>
                       </div>
-                      {canEditCourse(selectedCourse.id) && (
+                      {isMainAdmin && (
                         <button
                           onClick={() => {
                             const courseToEdit = selectedCourse;
@@ -7539,21 +7956,7 @@ export default function App() {
                         📺 Expand to Fullscreen
                       </button>
 
-                      {isCourseLiveEnabled(selectedCourse) ? (
-                        <button
-                          onClick={() => {
-                            const targetId = selectedCourse.id;
-                            setSelectedCourse(null);
-                            setSelectedLiveCourseId(targetId);
-                            setCurrentView('course-live');
-                            window.scrollTo({ top: 0, behavior: 'smooth' });
-                          }}
-                          className="bg-rose-600 hover:bg-rose-500 text-white text-[10px] font-black uppercase tracking-wider px-3.5 py-2.5 rounded-xl transition flex items-center gap-1.5 shadow-md shadow-rose-500/20 cursor-pointer"
-                        >
-                          <Video className="w-3.5 h-3.5" />
-                          <span>Live Session</span>
-                        </button>
-                      ) : (!secondaryCourseIds.includes(selectedCourse.id) && selectedCourse.includeCertificate !== false) && (
+                      {!isCourseLiveEnabled(selectedCourse) && !secondaryCourseIds.includes(selectedCourse.id) && selectedCourse.includeCertificate !== false && (
                         <button
                           onClick={() => handleOpenStudentCertificate(selectedCourse.id)}
                           className="bg-blue-600 hover:bg-blue-500 text-white text-[10px] font-black uppercase tracking-wider px-3.5 py-2.5 rounded-xl transition flex items-center gap-1.5 shadow-md shadow-blue-500/20 cursor-pointer"
@@ -7815,15 +8218,11 @@ export default function App() {
                   <span className="bg-zinc-900 text-zinc-300 text-[11px] font-extrabold px-2.5 py-1 rounded-md border border-zinc-750 flex items-center gap-1">
                     🌐 Language: {selectedCourse.language || (selectedCourse.id.includes('rathee') || selectedCourse.id.includes('presentation') ? 'Hindi & Nepali' : 'Nepali')}
                   </span>
-                  {selectedCourse.includeLive ? (
-                    <span className="bg-zinc-900 text-rose-400 text-[11px] font-extrabold px-2.5 py-1 rounded-md border border-rose-500/30">
-                      🎥 Live Class
-                    </span>
-                  ) : selectedCourse.includeCertificate !== false ? (
+                  {!selectedCourse.includeLive && selectedCourse.includeCertificate !== false && (
                     <span className="bg-zinc-900 text-emerald-400 text-[11px] font-extrabold px-2.5 py-1 rounded-md border border-emerald-500/30">
                       📜 Certificate
                     </span>
-                  ) : null}
+                  )}
                 </div>
                 
                 <p className="text-3xl font-black text-emerald-400 mt-3 text-left">
@@ -8251,6 +8650,11 @@ export default function App() {
         onSaveSiteSettings={handleSaveSiteSettings}
         onCreateCourseClick={handleCreateCourseClick}
         onEditCourseClick={handleEditCourseClick}
+        onOpenCoursePage={(courseId) => {
+          setSelectedClassroomCourseId(courseId);
+          setCurrentView('classroom');
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }}
         onDeleteCourseClick={handleDeleteCourse}
         onBatchDeleteCourses={handleBatchDeleteCourses}
         onSaveCourse={handleSaveCourseDirect}
@@ -8810,16 +9214,16 @@ export default function App() {
                   />
 
                   {formImage ? (
-                    <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-3 space-y-2.5">
-                      <div className="relative aspect-video w-full rounded-lg overflow-hidden bg-black border border-zinc-800">
+                    <div className="bg-zinc-900 border border-zinc-800 rounded-xl overflow-hidden">
+                      <div className="relative w-full aspect-video bg-black border-b border-zinc-800">
                         <img
                           src={formImage}
                           alt="Course thumbnail preview"
                           referrerPolicy="no-referrer"
-                          className="w-full h-full object-cover"
+                          className="block w-full h-full object-cover object-center"
                         />
                       </div>
-                      <div className="flex items-center gap-2">
+                      <div className="p-3 flex items-center gap-2">
                         <button
                           type="button"
                           disabled={isUploadingCourseThumbnail}
@@ -8917,9 +9321,9 @@ export default function App() {
                         className="rounded border-zinc-700 text-rose-600 focus:ring-rose-500 w-4 h-4 bg-black mt-0.5"
                       />
                       <div>
-                        <span>🎥 Include Live Session (Zoom Live Class)</span>
+                        <span>🎥 Include Live Session (Live Class)</span>
                         <span className="block text-[10px] text-zinc-400 font-medium mt-0.5">
-                          सक्रिय विद्यार्थीहरूलाई Course Section मा Certificate को सट्टा Live Session देखा पर्नेछ र Sub-Admin लाई Live मेनु खुल्नेछ।
+                          सक्रिय विद्यार्थीहरूलाई Live Section (Live मेनु) मा Live Session विवरण र Join विकल्प देखिनेछ र Sub-Admin लाई Live मेनु खुल्नेछ।
                         </span>
                       </div>
                     </label>
@@ -8954,6 +9358,8 @@ export default function App() {
                   />
                 </div>
 
+                {isMainAdmin ? (
+                  <>
                 {/* Video Lectures Manager */}
                 <div className="bg-slate-50 p-4 rounded-xl border border-slate-200">
                   <div className="flex items-center justify-between mb-3">
@@ -9192,6 +9598,33 @@ export default function App() {
                     )}
                   </div>
                 </div>
+                  </>
+                ) : (
+                  <div className="bg-blue-950/30 border border-blue-500/30 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="text-xs text-blue-200 space-y-1">
+                      <p className="font-bold text-white">🎬 भिडियो र PDF व्यवस्थापन (Direct Course Page)</p>
+                      <p className="text-[11px] text-blue-200/80">
+                        Sub-Admin ले भिडियो र PDF थप्ने वा हटाउने काम सिधै Course Page बाट गर्न सक्नुहुन्छ।
+                      </p>
+                    </div>
+                    {editingCourse && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const targetCourseId = editingCourse.id;
+                          setShowCourseFormModal(false);
+                          setEditingCourse(null);
+                          setSelectedClassroomCourseId(targetCourseId);
+                          setCurrentView('classroom');
+                          window.scrollTo({ top: 0, behavior: 'smooth' });
+                        }}
+                        className="bg-blue-600 hover:bg-blue-500 text-white text-xs font-black px-3.5 py-2 rounded-xl transition shrink-0 cursor-pointer"
+                      >
+                        Open Course Page
+                      </button>
+                    )}
+                  </div>
+                )}
 
                 <div className="pt-4 flex gap-3">
                   <button

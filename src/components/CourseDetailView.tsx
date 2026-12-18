@@ -11,7 +11,6 @@ import {
   Lock,
   Sparkles,
   UserCheck,
-  Video,
   Zap,
 } from 'lucide-react';
 import { Course, PublicInstructorProfile, SupportedLocale } from '../types';
@@ -109,8 +108,8 @@ export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
       </nav>
 
       {/* Hero Course Overview Card */}
-      <header className="bg-zinc-950 border border-zinc-800 rounded-3xl overflow-hidden shadow-2xl grid grid-cols-1 lg:grid-cols-12">
-        <div className="lg:col-span-5 relative aspect-video lg:aspect-auto bg-black border-b lg:border-b-0 lg:border-r border-zinc-800">
+      <header className="-mx-4 sm:mx-0 bg-zinc-950 border-y sm:border border-zinc-800 rounded-none sm:rounded-3xl overflow-hidden shadow-2xl grid grid-cols-1 lg:grid-cols-12">
+        <div className="lg:col-span-5 relative w-full aspect-video lg:aspect-auto bg-black border-b lg:border-b-0 lg:border-r border-zinc-800">
           <img
             src={course.image || '/institute-logo-512.webp'}
             alt={`${course.title} – Online course cover on Hamro LMS Nepal`}
@@ -124,7 +123,7 @@ export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
                 img.src = '/institute-logo-512.webp';
               }
             }}
-            className="w-full h-full object-cover"
+            className="block w-full h-full object-cover object-center"
           />
           {course.isPopular && (
             <span className="absolute top-3 left-3 bg-rose-600 text-white text-[10px] font-black uppercase tracking-wider px-3 py-1 rounded-full shadow">
@@ -147,11 +146,6 @@ export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
               {course.includeCertificate !== false && !course.includeLive && (
                 <span className="px-2.5 py-1 rounded-lg bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-bold flex items-center gap-1">
                   <Award className="w-3.5 h-3.5" /> Verified Certificate
-                </span>
-              )}
-              {course.includeLive && (
-                <span className="px-2.5 py-1 rounded-lg bg-rose-500/15 text-rose-300 border border-rose-500/30 font-bold flex items-center gap-1">
-                  <Video className="w-3.5 h-3.5" /> Live Sessions Included
                 </span>
               )}
             </div>
