@@ -1211,31 +1211,17 @@ export const AdminLiveClassesTab: React.FC<AdminLiveClassesTabProps> = ({
                           </button>
                         </div>
                       )}
-                      {clsProvider === 'builtin' ? (
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => handleStartBuiltinRoom(cls)}
-                          className="mt-1 w-full py-2 px-3 rounded-lg bg-gradient-to-r from-emerald-600 to-blue-600 hover:from-emerald-500 hover:to-blue-500 text-white font-black text-[11px] flex items-center justify-center gap-1.5 shadow transition cursor-pointer disabled:opacity-60"
-                        >
-                          <Video className="w-3.5 h-3.5" />
-                          <span>{isBusy ? 'Opening Room...' : 'Start / Join Live Room'}</span>
-                        </button>
-                      ) : cls.zoomStartUrl ? (
+                      {clsProvider !== 'zoom' ? (
                         <div className="space-y-1.5 mt-1">
-                          <a
-                            href={/^https?:\/\//i.test(cls.zoomStartUrl.trim()) ? cls.zoomStartUrl.trim() : `https://${cls.zoomStartUrl.trim().replace(/^\/+/, '')}`}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="w-full py-1.5 px-3 rounded-lg bg-blue-600/20 hover:bg-blue-600/30 border border-blue-500/30 text-blue-300 font-bold text-[11px] flex items-center justify-center gap-1.5 transition"
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => handleStartBuiltinRoom(cls)}
+                            className="w-full py-2 px-3 rounded-lg bg-gradient-to-r from-emerald-600 to-blue-600 hover:from-emerald-500 hover:to-blue-500 text-white font-black text-[11px] flex items-center justify-center gap-1.5 shadow transition cursor-pointer disabled:opacity-60"
                           >
-                            <ExternalLink className="w-3 h-3" />
-                            {clsProvider === 'google_meet'
-                              ? 'Open Google Meet'
-                              : clsProvider === 'manual'
-                              ? 'Open Meeting Link'
-                              : 'Start Meeting as Host'}
-                          </a>
+                            <Video className="w-3.5 h-3.5" />
+                            <span>{isBusy ? 'Opening Room...' : 'Start / Join Live Room (In-App)'}</span>
+                          </button>
                           {clsProvider === 'google_meet' && (cls.meetSpaceName || cls.zoomMeetingId) && (
                             <button
                               type="button"
@@ -1246,6 +1232,18 @@ export const AdminLiveClassesTab: React.FC<AdminLiveClassesTabProps> = ({
                               <span>Meet Space &amp; Settings</span>
                             </button>
                           )}
+                        </div>
+                      ) : cls.zoomStartUrl ? (
+                        <div className="space-y-1.5 mt-1">
+                          <a
+                            href={/^https?:\/\//i.test(cls.zoomStartUrl.trim()) ? cls.zoomStartUrl.trim() : `https://${cls.zoomStartUrl.trim().replace(/^\/+/, '')}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="w-full py-1.5 px-3 rounded-lg bg-blue-600/20 hover:bg-blue-600/30 border border-blue-500/30 text-blue-300 font-bold text-[11px] flex items-center justify-center gap-1.5 transition"
+                          >
+                            <ExternalLink className="w-3 h-3" />
+                            Start Zoom Meeting as Host
+                          </a>
                         </div>
                       ) : null}
                     </div>

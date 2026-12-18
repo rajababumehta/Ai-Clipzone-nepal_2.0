@@ -178,7 +178,7 @@
         "durationMinutes": { "type": "string", "maxLength": 32 },
         "status": { "type": "string", "enum": ["live", "scheduled", "ended"] },
         "hostName": { "type": "string", "maxLength": 160 },
-        "provider": { "type": "string", "enum": ["google_meet", "zoom", "custom"] },
+        "provider": { "type": "string", "enum": ["builtin", "google_meet", "zoom", "custom"] },
         "meetCode": { "type": "string", "maxLength": 64 },
         "meetSpaceName": { "type": "string", "maxLength": 200 },
         "meetAccessType": { "type": "string", "enum": ["OPEN", "TRUSTED", "RESTRICTED"] },

@@ -1642,16 +1642,13 @@ export function createLiveClassRouter(deps: LiveClassRouterDeps = {}): Router {
       classData.scheduledEndAt || Number(classData.scheduledStartAt) + Number(classData.durationMinutes || 40) * 60_000
     );
 
-    const roomToken =
-      resolvedProvider === 'builtin'
-        ? mintRoomToken({
-            classId,
-            userId: studentCtx.userId,
-            displayName: participantName,
-            role: participantRole,
-            exp: Date.now() + 6 * 60 * 60_000,
-          })
-        : undefined;
+    const roomToken = mintRoomToken({
+      classId,
+      userId: studentCtx.userId,
+      displayName: participantName,
+      role: participantRole,
+      exp: Date.now() + 6 * 60 * 60_000,
+    });
 
     res.json({
       success: true,
@@ -1791,11 +1788,23 @@ export function createLiveClassRouter(deps: LiveClassRouterDeps = {}): Router {
 
     endLiveRoom(classId, tokenData.displayName);
     const db = getRequestDb(req);
-    await db
-      .collection('liveClasses')
-      .doc(classId)
-      .set({ status: 'completed', updatedAt: Date.now() }, { merge: true })
-      .catch(() => {});
+    const now = Date.now();
+    const lcSnap = await db.collection('liveClasses').doc(classId).get().catch(() => null);
+    if (lcSnap?.exists) {
+      await db
+        .collection('liveClasses')
+        .doc(classId)
+        .set({ status: 'completed', updatedAt: now }, { merge: true })
+        .catch(() => {});
+    }
+    const lsSnap = await db.collection('live_sessions').doc(classId).get().catch(() => null);
+    if (lsSnap?.exists) {
+      await db
+        .collection('live_sessions')
+        .doc(classId)
+        .set({ status: 'ended', updatedAt: now }, { merge: true })
+        .catch(() => {});
+    }
     res.json({ success: true, ended: true });
   });
 

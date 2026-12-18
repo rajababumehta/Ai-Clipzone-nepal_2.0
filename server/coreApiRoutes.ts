@@ -22,6 +22,7 @@ import {
   verifyStudentEnrollment,
 } from './authAndEnrollment.ts';
 import { createLiveClassRouter } from './liveClassRoutes.ts';
+import { mintRoomToken } from './liveRoomHub.ts';
 import {
   isGoogleMeetUrl,
   extractGoogleMeetCode,
@@ -1913,10 +1914,10 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
     }
   });
 
-  // Mint short-lived opaque join URL strictly for enrolled students or verified instructors
+  // Mint short-lived in-app classroom token (and embedded pass if non-Meet Zoom URL) for enrolled students or verified instructors
   app.post('/api/live-join-token', liveJoinLimiter, async (req, res) => {
     try {
-      const { sessionId, courseId, encryptedZoomLink, zoomLink, studentName, sessionTitle, courseTitle } =
+      const { sessionId, courseId, encryptedZoomLink, zoomLink, studentName, sessionTitle, courseTitle, provider } =
         req.body || {};
       const targetCourseId = String(courseId || '').trim();
       if (!targetCourseId) {
@@ -1933,14 +1934,38 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
         });
       }
 
+      const cleanSid = typeof sessionId === 'string' ? sessionId.trim() : '';
       let rawLinkOrCipher = String(encryptedZoomLink || '').trim();
       if (!rawLinkOrCipher && enrollmentCtx.isAdminBypass && zoomLink) {
         rawLinkOrCipher = String(zoomLink).trim();
       }
-      if (sessionId && typeof sessionId === 'string') {
-        const cleanSid = sessionId.trim();
+
+      let metaTitle = String(sessionTitle || '').trim();
+      let metaCourseTitle = String(courseTitle || '').trim();
+      let metaHostName = '';
+      let metaProvider = String(provider || '').trim().toLowerCase();
+      let metaMeetCode = '';
+
+      if (cleanSid) {
+        const readDb = (adminDb || db) as any;
         try {
-          const readDb = (adminDb || db) as any;
+          const sessSnap = await readDb.collection('live_sessions').doc(cleanSid).get();
+          if (sessSnap?.exists) {
+            const sData = sessSnap.data() as Record<string, any>;
+            if (sData?.courseId && sData.courseId !== targetCourseId) {
+              return res.status(403).json({ error: 'Session course mismatch.' });
+            }
+            if (sData?.title) metaTitle = String(sData.title);
+            if (sData?.courseTitle) metaCourseTitle = String(sData.courseTitle);
+            if (sData?.hostName) metaHostName = String(sData.hostName);
+            if (sData?.provider) metaProvider = String(sData.provider).toLowerCase();
+            if (sData?.meetCode) metaMeetCode = String(sData.meetCode);
+          }
+        } catch {
+          // Non-fatal metadata lookup fallback
+        }
+
+        try {
           const secSnap = await readDb.collection('live_session_secrets').doc(cleanSid).get();
           if (secSnap?.exists) {
             const secData = secSnap.data() as Record<string, any>;
@@ -1963,32 +1988,76 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
         }
       }
 
-      const decrypted = decryptZoomUrl(rawLinkOrCipher);
-      if (!decrypted) {
+      const isBuiltinSecret =
+        metaProvider === 'builtin' ||
+        rawLinkOrCipher.toLowerCase() === 'builtin://in-app-room';
+
+      const decrypted = !isBuiltinSecret && rawLinkOrCipher ? decryptZoomUrl(rawLinkOrCipher) : null;
+      const isMeet = Boolean(decrypted && isGoogleMeetUrl(decrypted)) || metaProvider === 'google_meet';
+
+      // Require either a session ID, explicit builtin mode, or a valid meeting URL
+      if (!cleanSid && !isBuiltinSecret && !decrypted) {
         return res.status(400).json({ error: 'Invalid meeting URL' });
       }
-      const urls = buildZoomUrls(decrypted, String(enrollmentCtx.studentName || studentName || 'Student'));
-      if (!urls) {
-        return res.status(400).json({ error: 'Invalid meeting URL' });
-      }
-      const token = encryptLivePayload({
-        w: urls.webUrl,
-        e: urls.embedUrl,
-        s: String(enrollmentCtx.studentName || studentName || 'Student').slice(0, 60),
-        t: String(sessionTitle || 'Live Class Session').slice(0, 100),
-        c: String(courseTitle || 'HamroLms Live').slice(0, 100),
-        exp: Date.now() + 15 * 60 * 1000,
+
+      const roomClassId = cleanSid || `course_${targetCourseId}`;
+      const participantRole: 'mentor' | 'student' = enrollmentCtx.isAdminBypass ? 'mentor' : 'student';
+      const participantName = String(
+        participantRole === 'mentor'
+          ? (metaHostName || enrollmentCtx.studentName || studentName || 'Instructor')
+          : (enrollmentCtx.studentName || studentName || 'Student')
+      ).slice(0, 60);
+
+      const roomToken = mintRoomToken({
+        classId: roomClassId,
+        userId: enrollmentCtx.userId,
+        displayName: participantName,
+        role: participantRole,
+        exp: Date.now() + 6 * 60 * 60_000,
       });
-      const isMeet = isGoogleMeetUrl(decrypted);
-      const meetCode = isMeet ? extractGoogleMeetCode(decrypted) : '';
-      const encoded = encodeURIComponent(token);
+
+      const resolvedTitle = (metaTitle || 'Live Class Session').slice(0, 100);
+      const resolvedCourseTitle = (metaCourseTitle || 'HamroLms Live').slice(0, 100);
+      const resolvedInstructor = (metaHostName || 'HamroLms Mentor').slice(0, 80);
+      const meetCode = metaMeetCode || (decrypted && isMeet ? extractGoogleMeetCode(decrypted) : '');
+
+      // For Zoom/custom embed URLs (non-Google-Meet), still mint an embedded pass so it runs inside app iframe
+      let embedPayload: Record<string, string> = {};
+      if (decrypted && !isMeet) {
+        const urls = buildZoomUrls(decrypted, participantName);
+        if (urls) {
+          const token = encryptLivePayload({
+            w: urls.webUrl,
+            e: urls.embedUrl,
+            s: participantName,
+            t: resolvedTitle,
+            c: resolvedCourseTitle,
+            exp: Date.now() + 15 * 60 * 1000,
+          });
+          const encoded = encodeURIComponent(token);
+          embedPayload = {
+            directUrl: `/api/live-embed?t=${encoded}`,
+            embedUrl: `/api/live-embed?t=${encoded}`,
+            launchUrl: `/api/live-launch?t=${encoded}`,
+          };
+        }
+      }
+
       res.setHeader('Cache-Control', 'no-store');
       res.json({
-        provider: isMeet ? 'google_meet' : 'zoom',
+        success: true,
+        liveClassId: roomClassId,
+        // Never redirect out to external Google Meet app/site; run natively inside app
+        provider: decrypted && !isMeet && !isBuiltinSecret ? 'zoom' : 'builtin',
+        inAppRoom: true,
+        title: resolvedTitle,
+        courseTitle: resolvedCourseTitle,
+        instructorName: resolvedInstructor,
+        participantName,
+        participantRole,
+        roomToken,
         ...(meetCode ? { meetCode } : {}),
-        directUrl: `/api/live-embed?t=${encoded}`,
-        embedUrl: `/api/live-embed?t=${encoded}`,
-        launchUrl: `/api/live-launch?t=${encoded}`,
+        ...embedPayload,
       });
     } catch {
       res.status(500).json({ error: 'Unable to create live session pass' });

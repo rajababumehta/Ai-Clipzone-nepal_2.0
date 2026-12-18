@@ -283,7 +283,7 @@ export const StudentLiveClassesView: React.FC<StudentLiveClassesViewProps> = ({
     setBusyId(cls.id);
     try {
       const res = await joinLiveClass(cls.id);
-      if ((res.provider === 'builtin' || cls.provider === 'builtin') && res.roomToken) {
+      if (res.roomToken && res.provider !== 'zoom') {
         setActiveLiveRoom(res);
       } else {
         setJoinSessionModal(res);
@@ -826,30 +826,37 @@ export const StudentLiveClassesView: React.FC<StudentLiveClassesViewProps> = ({
               <div className="bg-blue-950/30 border border-blue-500/20 rounded-xl p-3 text-[11px] text-blue-200 flex items-start gap-2">
                 <AlertCircle className="w-4 h-4 text-blue-400 shrink-0 mt-0.5" />
                 <span>
-                  {joinSessionModal.provider === 'google_meet'
-                    ? 'Tap "Open Google Meet" below to join the live workshop using Google Meet in your browser or Meet app.'
-                    : joinSessionModal.provider === 'manual'
-                    ? 'Tap "Open Live Class" below to launch the verified live session link.'
-                    : 'Waiting Room is enabled for security. Use your registered student name when entering Zoom.'}
+                  {joinSessionModal.roomToken
+                    ? 'Tap "Join Live Classroom" below to enter your class right inside HamroLms without opening any external app.'
+                    : 'Waiting Room is enabled for security. Use your registered student name when entering.'}
                 </span>
               </div>
 
               <div className="flex flex-col gap-2">
-                <a
-                  href={normalizeExternalMeetingUrl(joinSessionModal.joinUrl)}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="w-full py-3.5 px-5 rounded-2xl bg-gradient-to-r from-blue-600 to-purple-600 hover:from-blue-500 hover:to-purple-500 text-white text-sm font-black flex items-center justify-center gap-2 shadow-xl shadow-blue-900/30 transition"
-                >
-                  <ExternalLink className="w-4 h-4" />
-                  <span>
-                    {joinSessionModal.provider === 'google_meet'
-                      ? 'Open Google Meet'
-                      : joinSessionModal.provider === 'manual'
-                      ? 'Open Live Class'
-                      : 'Open Zoom Meeting'}
-                  </span>
-                </a>
+                {joinSessionModal.roomToken ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const roomData = joinSessionModal;
+                      setJoinSessionModal(null);
+                      setActiveLiveRoom(roomData);
+                    }}
+                    className="w-full py-3.5 px-5 rounded-2xl bg-gradient-to-r from-emerald-600 to-blue-600 hover:from-emerald-500 hover:to-blue-500 text-white text-sm font-black flex items-center justify-center gap-2 shadow-xl shadow-emerald-900/30 transition cursor-pointer"
+                  >
+                    <Video className="w-4 h-4" />
+                    <span>Join Live Classroom (In-App)</span>
+                  </button>
+                ) : (
+                  <a
+                    href={normalizeExternalMeetingUrl(joinSessionModal.joinUrl)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="w-full py-3.5 px-5 rounded-2xl bg-gradient-to-r from-blue-600 to-purple-600 hover:from-blue-500 hover:to-purple-500 text-white text-sm font-black flex items-center justify-center gap-2 shadow-xl shadow-blue-900/30 transition"
+                  >
+                    <ExternalLink className="w-4 h-4" />
+                    <span>Open Zoom Meeting</span>
+                  </a>
+                )}
                 <button
                   type="button"
                   onClick={() => setJoinSessionModal(null)}

@@ -98,7 +98,7 @@ export interface LiveSession {
   durationMinutes?: string;
   status: 'live' | 'scheduled' | 'ended';
   hostName: string;
-  provider?: 'google_meet' | 'zoom' | 'custom';
+  provider?: 'builtin' | 'google_meet' | 'zoom' | 'custom';
   meetCode?: string;
   meetSpaceName?: string;
   meetAccessType?: 'OPEN' | 'TRUSTED' | 'RESTRICTED';

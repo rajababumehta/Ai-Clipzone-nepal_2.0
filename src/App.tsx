@@ -4320,7 +4320,7 @@ export default function App() {
       await setDoc(doc(db, 'live_session_secrets', sessionId), {
         sessionId,
         courseId: data.courseId,
-        zoomLink: data.zoomLink,
+        zoomLink: data.zoomLink || 'builtin://in-app-room',
         updatedAt: now
       });
 

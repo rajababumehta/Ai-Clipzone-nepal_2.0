@@ -1141,3 +1141,47 @@ test('Google Meet Routes: Admin can create space, inspect details, update settin
     await ctx.close();
   }
 });
+
+test('In-app Live Classroom: google_meet & manual join mint roomToken and client components never show external Open Google Meet links', async () => {
+  const ctx = await startTestApp({ zoomShouldFail: true });
+  try {
+    const meetRes = await reqJson(ctx.baseUrl, '/', {
+      method: 'POST',
+      headers: {
+        ...ADMIN_HEADERS,
+        'x-google-meet-token': 'Bearer valid-google-token-xyz',
+      },
+      body: JSON.stringify({
+        courseId: 'ai-masterclass',
+        title: 'In-App Room Fallback Workshop',
+        provider: 'google_meet',
+        scheduledStartAt: Date.now() + 5 * 60_000,
+        publishImmediately: true,
+      }),
+    });
+    assert.equal(meetRes.status, 201);
+
+    const joinRes = await reqJson(ctx.baseUrl, `/${meetRes.data.liveClass.id}/join`, {
+      method: 'POST',
+      headers: ENROLLED_HEADERS,
+    });
+    assert.equal(joinRes.status, 200);
+    assert.ok(joinRes.data.roomToken, 'google_meet live class must mint an in-app roomToken');
+    assert.equal(joinRes.data.participantRole, 'student');
+  } finally {
+    await ctx.close();
+  }
+
+  const fsMod = await import('node:fs');
+  const pathMod = await import('node:path');
+  for (const relPath of [
+    'src/components/LiveSessionsPanel.tsx',
+    'src/components/StudentLiveClassesView.tsx',
+    'src/components/AdminLiveClassesTab.tsx',
+  ]) {
+    const src = fsMod.readFileSync(pathMod.join(process.cwd(), relPath), 'utf8');
+    assert.equal(src.includes('Open Google Meet'), false, `${relPath} must not render external Open Google Meet links`);
+    assert.equal(src.includes('Launch Google Meet'), false, `${relPath} must not render external Launch Google Meet links`);
+  }
+});
+
