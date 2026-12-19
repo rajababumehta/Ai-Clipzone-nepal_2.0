@@ -158,6 +158,7 @@
         "pdfs": { "type": "array" },
         "includeLive": { "type": "boolean" },
         "includeCertificate": { "type": "boolean" },
+        "registrationCloseDate": { "type": "string", "maxLength": 40 },
         "paymentConfig": { "type": "object" },
         "updatedAt": { "type": "number" }
       },

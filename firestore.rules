@@ -60,6 +60,7 @@ service cloud.firestore {
           'id', 'title', 'price', 'amount', 'isFree', 'message', 'learn', 'image',
           'isPopular', 'popularText', 'language', 'order', 'videos', 'pdfs',
           'includeLive', 'includeCertificate', 'hasLiveSessions', 'isHidden',
+          'registrationCloseDate',
           'certificateTitle', 'certificateSubtitle', 'certificateInstituteName',
           'certificateCourseTitle', 'certificateDescription', 'certificateTheme',
           'certificateLogoUrl', 'certificateDirectorName', 'certificateDirectorTitle',
@@ -89,6 +90,7 @@ service cloud.firestore {
         (!('includeCertificate' in data) || data.includeCertificate is bool) &&
         (!('hasLiveSessions' in data) || data.hasLiveSessions is bool) &&
         (!('isHidden' in data) || data.isHidden is bool) &&
+        (!('registrationCloseDate' in data) || (data.registrationCloseDate is string && data.registrationCloseDate.size() <= 40)) &&
         (!('paymentConfig' in data) || data.paymentConfig is map) &&
         (!('updatedAt' in data) || isValidTimestamp(data.updatedAt));
     }

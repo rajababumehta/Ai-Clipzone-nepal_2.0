@@ -1149,6 +1149,7 @@ function normalizeServerCourseRecord(c, idx = 0) {
     instructorName: c?.instructorName ? String(c.instructorName) : undefined,
     includeCertificate: c?.includeCertificate !== false,
     includeLive: Boolean(c?.includeLive),
+    ...(c?.registrationCloseDate ? { registrationCloseDate: String(c.registrationCloseDate).trim() } : {}),
     learn: Array.isArray(c?.learn) ? c.learn.map(String) : [],
     ...(compactVideos ? { videos: compactVideos } : {}),
     ...(compactPdfs ? { pdfs: compactPdfs } : {}),

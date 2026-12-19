@@ -32,6 +32,7 @@ export interface Course {
   includeCertificate?: boolean;
   hasLiveSessions?: boolean;
   isHidden?: boolean;
+  registrationCloseDate?: string; // ISO YYYY-MM-DD date; registration closes after end of this day
   // Per-course Certificate Customization
   certificateTitle?: string;
   certificateSubtitle?: string;

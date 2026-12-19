@@ -91,6 +91,10 @@ import {
   isCourseAssignedToSubAdmin,
   toSubAdminPublicProfile,
 } from './utils/authHelpers';
+import {
+  formatRegistrationCloseDate,
+  isCourseRegistrationClosed,
+} from './utils/courseRegistration';
 import { CertificateModal } from './components/CertificateModal';
 import { ImageAdjustModal } from './components/ImageAdjustModal';
 import { AdminDashboardModal } from './components/AdminDashboardModal';
@@ -852,6 +856,7 @@ export default function App() {
   const [formPopularText, setFormPopularText] = useState('🔥 MOST POPULAR - BEST SELLER');
   const [formIncludeLive, setFormIncludeLive] = useState(false);
   const [formIncludeCertificate, setFormIncludeCertificate] = useState(true);
+  const [formRegistrationCloseDate, setFormRegistrationCloseDate] = useState('');
   const [formLearnText, setFormLearnText] = useState(''); // newline-separated
   const [formVideos, setFormVideos] = useState<{ title: string; duration: string; videoUrl: string; chapterTitle?: string }[]>([]);
   const [formPdfs, setFormPdfs] = useState<CoursePdf[]>([]);
@@ -5157,6 +5162,7 @@ export default function App() {
     setFormPopularText(course.popularText || '🔥 MOST POPULAR - BEST SELLER');
     setFormIncludeLive(Boolean(course.includeLive));
     setFormIncludeCertificate(course.includeCertificate !== false);
+    setFormRegistrationCloseDate(course.registrationCloseDate || '');
     setFormLearnText(course.learn.join('\n'));
     setFormVideos(course.videos || []);
     setFormPdfs(course.pdfs && Array.isArray(course.pdfs) ? [...course.pdfs] : []);
@@ -5182,6 +5188,7 @@ export default function App() {
     setFormPopularText('🔥 MOST POPULAR - BEST SELLER');
     setFormIncludeLive(false);
     setFormIncludeCertificate(true);
+    setFormRegistrationCloseDate('');
     setFormLearnText('');
     setFormVideos([]);
     setFormPdfs([]);
@@ -5288,6 +5295,7 @@ export default function App() {
       // Strictly Main-Admin-only editable flags: Sub-Admins preserve existing values unchanged
       includeLive: isMainAdmin ? formIncludeLive : Boolean(editingCourse?.includeLive),
       includeCertificate: isMainAdmin ? formIncludeCertificate : (editingCourse?.includeCertificate ?? true),
+      registrationCloseDate: formRegistrationCloseDate.trim() || undefined,
       order: currentOrder,
       videos: formVideos,
       pdfs: formPdfs
@@ -6092,8 +6100,8 @@ export default function App() {
         {/* 1. EMBEDDED ACCOUNT / LIVE / ASK / CLASSROOM / ENROLL / HOME VIEWS */}
         {currentView === 'enroll' && enrollCourse ? (
           <CourseEnrollPage
-            course={enrollCourse}
-            paymentConfig={getEffectivePaymentConfig(enrollCourse)}
+            course={courses.find((c) => c.id === enrollCourse.id) || enrollCourse}
+            paymentConfig={getEffectivePaymentConfig(courses.find((c) => c.id === enrollCourse.id) || enrollCourse)}
             initialName={
               cleanRealName(currentUser?.displayName) ||
               cleanRealName(authName) ||
@@ -9483,6 +9491,56 @@ export default function App() {
                     </label>
                   </div>
                 )}
+
+                {/* Course Registration Close Date (Main Admin & Scoped Sub-Admin) */}
+                <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200 space-y-2">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <label
+                      htmlFor="course-registration-close-date"
+                      className="block text-[10px] font-black uppercase tracking-wider text-slate-600"
+                    >
+                      📅 Course Registration Close Date (Optional)
+                    </label>
+                    {formRegistrationCloseDate ? (
+                      <span
+                        className={`text-[10px] font-black px-2 py-0.5 rounded-full border ${
+                          isCourseRegistrationClosed(formRegistrationCloseDate)
+                            ? 'bg-rose-50 text-rose-700 border-rose-200'
+                            : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                        }`}
+                      >
+                        {isCourseRegistrationClosed(formRegistrationCloseDate)
+                          ? `Closed (${formatRegistrationCloseDate(formRegistrationCloseDate)})`
+                          : `Open until ${formatRegistrationCloseDate(formRegistrationCloseDate)}`}
+                      </span>
+                    ) : (
+                      <span className="text-[10px] font-bold text-emerald-700">
+                        Always Open
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <input
+                      id="course-registration-close-date"
+                      type="date"
+                      value={formRegistrationCloseDate}
+                      onChange={(e) => setFormRegistrationCloseDate(e.target.value)}
+                      className="flex-1 bg-white border border-slate-200 focus:border-purple-500 rounded-lg px-3 py-2 text-xs font-bold text-slate-800 transition outline-hidden"
+                    />
+                    {formRegistrationCloseDate && (
+                      <button
+                        type="button"
+                        onClick={() => setFormRegistrationCloseDate('')}
+                        className="px-3 py-2 rounded-lg bg-white hover:bg-rose-50 text-rose-600 border border-slate-200 hover:border-rose-200 text-xs font-bold transition cursor-pointer shrink-0"
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+                  <p className="text-[10px] text-slate-500 font-medium leading-snug">
+                    यो मिति सकिएपछि नयाँ विद्यार्थीले &ldquo;Enroll &amp; Activate Course&rdquo; क्लिक गर्दा QR Payment नदेखाइ केवल &ldquo;Registration Closed&rdquo; मात्र देखिनेछ।
+                  </p>
+                </div>
 
                 {/* What You Learn (Newline separated) */}
                 <div>

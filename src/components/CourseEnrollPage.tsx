@@ -3,6 +3,7 @@ import QRCode from 'qrcode';
 import {
   ArrowLeft,
   ArrowRight,
+  CalendarX,
   CreditCard,
   Mail,
   Phone,
@@ -15,6 +16,10 @@ import { auth, db } from '../firebase';
 import { Course, PaymentQrConfig } from '../types';
 import { compressImageFile, formatFileSize } from '../utils/chatMedia';
 import { getOrCreateCourseStudentUid } from '../utils/authHelpers';
+import {
+  formatRegistrationCloseDate,
+  isCourseRegistrationClosed,
+} from '../utils/courseRegistration';
 
 interface CourseEnrollPageProps {
   course: Course;
@@ -62,6 +67,8 @@ export const CourseEnrollPage: React.FC<CourseEnrollPageProps> = ({
       course.amount === 0 ||
       /^free$/i.test((course.price || '').trim())
   );
+  const isRegistrationClosed = isCourseRegistrationClosed(course.registrationCloseDate);
+  const formattedCloseDate = formatRegistrationCloseDate(course.registrationCloseDate);
 
   const [fullName, setFullName] = useState(initialName);
   const [email, setEmail] = useState(initialEmail);
@@ -85,7 +92,7 @@ export const CourseEnrollPage: React.FC<CourseEnrollPageProps> = ({
   const whatsappNumber = cleanPhoneNumber(paymentConfig.whatsappNumber);
 
   useEffect(() => {
-    if (!isFreeCourse && !paymentConfig.qrImageUrl && qrCanvasRef.current) {
+    if (!isRegistrationClosed && !isFreeCourse && !paymentConfig.qrImageUrl && qrCanvasRef.current) {
       const qrPayload = JSON.stringify({
         eSewa_id: paymentConfig.esewaId || '9763323268',
         name: paymentConfig.accountName || 'Ayush Chaurasiya',
@@ -108,7 +115,7 @@ export const CourseEnrollPage: React.FC<CourseEnrollPageProps> = ({
         }
       );
     }
-  }, [isFreeCourse, paymentConfig]);
+  }, [isRegistrationClosed, isFreeCourse, paymentConfig]);
 
   const buildWhatsappMessage = () => {
     const lines = [
@@ -334,11 +341,52 @@ export const CourseEnrollPage: React.FC<CourseEnrollPageProps> = ({
             <span className="text-sm font-semibold text-zinc-100 truncate">
               {course.title}
             </span>
-            <span className="text-sm font-bold text-emerald-400 tabular-nums whitespace-nowrap shrink-0">
-              {isFreeCourse ? 'FREE' : course.price}
+            <span className={`text-sm font-bold tabular-nums whitespace-nowrap shrink-0 ${isRegistrationClosed ? 'text-rose-400' : 'text-emerald-400'}`}>
+              {isRegistrationClosed ? 'Closed' : isFreeCourse ? 'FREE' : course.price}
             </span>
           </div>
         </div>
+
+        {isRegistrationClosed ? (
+          <div className="flex-1 flex flex-col items-center justify-center py-10">
+            <div className="w-full rounded-3xl bg-zinc-950/90 border border-rose-500/35 px-6 py-10 text-center space-y-5 shadow-[0_0_80px_-20px_rgba(225,29,72,0.45)]">
+              <div className="w-16 h-16 mx-auto rounded-2xl bg-rose-500/15 border border-rose-500/35 text-rose-400 flex items-center justify-center">
+                <CalendarX className="w-8 h-8" />
+              </div>
+
+              <div className="space-y-2">
+                <h2 className="text-2xl font-black text-white tracking-tight">
+                  Registration Closed
+                </h2>
+                <p className="text-sm font-semibold text-rose-200/90">
+                  यस कोर्षको दर्ता (Registration) बन्द भइसकेको छ।
+                </p>
+                {formattedCloseDate && (
+                  <p className="text-xs text-zinc-400 font-medium pt-1">
+                    Closed on: <span className="text-zinc-200 font-bold">{formattedCloseDate}</span>
+                  </p>
+                )}
+              </div>
+
+              <div className="pt-2">
+                <button
+                  type="button"
+                  onClick={onBack}
+                  className="w-full min-h-[48px] rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-100 font-bold text-sm flex items-center justify-center gap-2 transition cursor-pointer active:scale-[0.98]"
+                >
+                  <ArrowLeft className="w-4 h-4 shrink-0" />
+                  <span>Back to Courses</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : (
+        <>
+        {formattedCloseDate && (
+          <div className="rounded-xl bg-amber-950/35 border border-amber-500/30 px-4 py-2.5 text-center text-xs font-semibold text-amber-200">
+            Registration closes on <span className="font-bold text-amber-100">{formattedCloseDate}</span>
+          </div>
+        )}
 
         {/* Centered QR Payment Card (Paid courses only) */}
         {!isFreeCourse && (
@@ -589,6 +637,8 @@ export const CourseEnrollPage: React.FC<CourseEnrollPageProps> = ({
             </div>
           )}
         </form>
+        </>
+        )}
       </div>
     </div>
   );

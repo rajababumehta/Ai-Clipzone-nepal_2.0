@@ -46,6 +46,7 @@ import { AdminSubAdminsTab } from './AdminSubAdminsTab';
 import { LiveSessionsPanel, SaveLiveSessionInput } from './LiveSessionsPanel';
 import { compressImageFile, compressBrandingImageFile } from '../utils/chatMedia';
 import { getSubAdminCourseIds } from '../utils/authHelpers';
+import { formatRegistrationCloseDate, isCourseRegistrationClosed } from '../utils/courseRegistration';
 
 interface AdminDashboardModalProps {
   isOpen: boolean;
@@ -3275,6 +3276,19 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                               📜 Certificate
                             </span>
                           ) : null}
+                          {course.registrationCloseDate && (
+                            <span
+                              className={`text-[10px] font-black px-1.5 py-0.5 rounded border ${
+                                isCourseRegistrationClosed(course.registrationCloseDate)
+                                  ? 'text-rose-700 bg-rose-100 border-rose-300'
+                                  : 'text-amber-700 bg-amber-50 border-amber-200'
+                              }`}
+                            >
+                              {isCourseRegistrationClosed(course.registrationCloseDate)
+                                ? `🔒 Reg. Closed (${formatRegistrationCloseDate(course.registrationCloseDate)})`
+                                : `📅 Closes ${formatRegistrationCloseDate(course.registrationCloseDate)}`}
+                            </span>
+                          )}
                         </div>
                         <h5 className="text-xs font-black text-slate-900 truncate">
                           {course.title}
