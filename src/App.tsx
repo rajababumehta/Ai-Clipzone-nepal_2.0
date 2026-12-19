@@ -815,7 +815,6 @@ export default function App() {
   const [formPopularText, setFormPopularText] = useState('🔥 MOST POPULAR - BEST SELLER');
   const [formIncludeLive, setFormIncludeLive] = useState(false);
   const [formIncludeCertificate, setFormIncludeCertificate] = useState(true);
-  const [formLanguage, setFormLanguage] = useState('Hindi & Nepali');
   const [formLearnText, setFormLearnText] = useState(''); // newline-separated
   const [formVideos, setFormVideos] = useState<{ title: string; duration: string; videoUrl: string; chapterTitle?: string }[]>([]);
   const [formPdfs, setFormPdfs] = useState<CoursePdf[]>([]);
@@ -4977,7 +4976,6 @@ export default function App() {
     setFormPopularText(course.popularText || '🔥 MOST POPULAR - BEST SELLER');
     setFormIncludeLive(Boolean(course.includeLive));
     setFormIncludeCertificate(course.includeCertificate !== false);
-    setFormLanguage(course.language || (course.id.includes('rathee') || course.id.includes('presentation') ? 'Hindi & Nepali' : 'Nepali'));
     setFormLearnText(course.learn.join('\n'));
     setFormVideos(course.videos || []);
     setFormPdfs(course.pdfs && Array.isArray(course.pdfs) ? [...course.pdfs] : []);
@@ -5003,7 +5001,6 @@ export default function App() {
     setFormPopularText('🔥 MOST POPULAR - BEST SELLER');
     setFormIncludeLive(false);
     setFormIncludeCertificate(true);
-    setFormLanguage('Hindi & Nepali');
     setFormLearnText('');
     setFormVideos([]);
     setFormPdfs([]);
@@ -5110,7 +5107,6 @@ export default function App() {
       // Strictly Main-Admin-only editable flags: Sub-Admins preserve existing values unchanged
       includeLive: isMainAdmin ? formIncludeLive : Boolean(editingCourse?.includeLive),
       includeCertificate: isMainAdmin ? formIncludeCertificate : (editingCourse?.includeCertificate ?? true),
-      language: formLanguage.trim() || 'Hindi & Nepali',
       order: currentOrder,
       videos: formVideos,
       pdfs: formPdfs
@@ -7523,11 +7519,6 @@ export default function App() {
                         className="block w-full h-full object-cover object-center group-hover:scale-105 transition-transform duration-500"
                       />
                       <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-transparent"></div>
-                      <div className="absolute bottom-4 left-4 right-4 flex items-center justify-end">
-                        <span className="bg-blue-600 text-white text-xs font-extrabold px-3 py-1 rounded-lg shadow-md">
-                          Instant Delivery
-                        </span>
-                      </div>
                     </div>
 
                     {/* Course Info */}
@@ -7563,26 +7554,25 @@ export default function App() {
                           )}
                         </div>
 
-                        <div className="flex flex-wrap items-center gap-2 mt-3">
-                          {activeCourseIds.includes(course.id) && (() => {
-                            const vList = course.videos || [];
-                            const chSet = new Set(vList.map(v => v.chapterTitle?.trim() || 'Chapter 1: Course Lectures'));
-                            return (
-                              <span className="bg-blue-500/15 text-blue-300 text-xs font-extrabold px-3 py-1 rounded-xl border border-blue-500/30 flex items-center gap-1.5 shadow-2xs">
-                                <span className="w-4 h-4 rounded-md bg-blue-600 text-white flex items-center justify-center text-[9px] font-black">📁</span>
-                                {chSet.size} Chapters ({vList.length} Video Lectures)
+                        {(activeCourseIds.includes(course.id) || (!course.includeLive && course.includeCertificate !== false)) && (
+                          <div className="flex flex-wrap items-center gap-2 mt-3">
+                            {activeCourseIds.includes(course.id) && (() => {
+                              const vList = course.videos || [];
+                              const chSet = new Set(vList.map(v => v.chapterTitle?.trim() || 'Chapter 1: Course Lectures'));
+                              return (
+                                <span className="bg-blue-500/15 text-blue-300 text-xs font-extrabold px-3 py-1 rounded-xl border border-blue-500/30 flex items-center gap-1.5 shadow-2xs">
+                                  <span className="w-4 h-4 rounded-md bg-blue-600 text-white flex items-center justify-center text-[9px] font-black">📁</span>
+                                  {chSet.size} Chapters ({vList.length} Video Lectures)
+                                </span>
+                              );
+                            })()}
+                            {!course.includeLive && course.includeCertificate !== false && (
+                              <span className="bg-blue-950/50 text-blue-300 text-xs font-bold px-2.5 py-1 rounded-xl border border-blue-500/30">
+                                📜 Certificate
                               </span>
-                            );
-                          })()}
-                          <span className="bg-zinc-800 text-zinc-300 text-xs font-bold px-2.5 py-1 rounded-xl border border-zinc-700">
-                            🌐 {course.language || (course.id.includes('rathee') || course.id.includes('presentation') ? 'Hindi & Nepali' : 'Nepali')}
-                          </span>
-                          {!course.includeLive && course.includeCertificate !== false && (
-                            <span className="bg-blue-950/50 text-blue-300 text-xs font-bold px-2.5 py-1 rounded-xl border border-blue-500/30">
-                              📜 Certificate
-                            </span>
-                          )}
-                        </div>
+                            )}
+                          </div>
+                        )}
 
                         {/* Highlights checklist */}
                         <ul className="mt-6 space-y-2.5">
@@ -8214,16 +8204,13 @@ export default function App() {
                   {selectedCourse.title}
                 </h3>
                 
-                <div className="flex items-center gap-2 mt-2">
-                  <span className="bg-zinc-900 text-zinc-300 text-[11px] font-extrabold px-2.5 py-1 rounded-md border border-zinc-750 flex items-center gap-1">
-                    🌐 Language: {selectedCourse.language || (selectedCourse.id.includes('rathee') || selectedCourse.id.includes('presentation') ? 'Hindi & Nepali' : 'Nepali')}
-                  </span>
-                  {!selectedCourse.includeLive && selectedCourse.includeCertificate !== false && (
+                {!selectedCourse.includeLive && selectedCourse.includeCertificate !== false && (
+                  <div className="flex items-center gap-2 mt-2">
                     <span className="bg-zinc-900 text-emerald-400 text-[11px] font-extrabold px-2.5 py-1 rounded-md border border-emerald-500/30">
                       📜 Certificate
                     </span>
-                  )}
-                </div>
+                  </div>
+                )}
                 
                 <p className="text-3xl font-black text-emerald-400 mt-3 text-left">
                   {isCourseFree(selectedCourse) ? 'FREE' : selectedCourse.price}
@@ -9168,35 +9155,6 @@ export default function App() {
                     placeholder="e.g. I want to buy Dhruv Rathee YouTube Blueprint course"
                     className="w-full bg-zinc-900 border border-zinc-800 focus:border-blue-500 rounded-xl px-4 py-2.5 text-xs font-medium text-zinc-200 transition outline-hidden placeholder-zinc-600"
                   />
-                </div>
-
-                {/* Course Language / Medium */}
-                <div>
-                  <label className="block text-[10px] font-black uppercase text-blue-400 mb-1.5">Course Language / Medium (कोर्षको भाषा) *</label>
-                  <input 
-                    type="text"
-                    required
-                    value={formLanguage}
-                    onChange={(e) => setFormLanguage(e.target.value)}
-                    placeholder="e.g. Nepali, Hindi & Nepali, English"
-                    className="w-full bg-zinc-900 border border-zinc-800 focus:border-blue-500 rounded-xl px-4 py-2.5 text-xs font-semibold text-white transition outline-hidden placeholder-zinc-600"
-                  />
-                  <div className="mt-1.5 flex gap-1.5 flex-wrap">
-                    {['Nepali', 'Hindi & Nepali', 'Nepali & English', 'Hindi', 'English'].map((langOption) => (
-                      <button
-                        key={langOption}
-                        type="button"
-                        onClick={() => setFormLanguage(langOption)}
-                        className={`text-[9px] font-bold px-2.5 py-1 rounded-md transition cursor-pointer ${
-                          formLanguage === langOption
-                            ? 'bg-blue-600 text-white font-bold shadow-xs'
-                            : 'bg-zinc-900 hover:bg-zinc-800 text-zinc-300 border border-zinc-800'
-                        }`}
-                      >
-                        {langOption}
-                      </button>
-                    ))}
-                  </div>
                 </div>
 
                 {/* Course Thumbnail Direct Image Upload */}
