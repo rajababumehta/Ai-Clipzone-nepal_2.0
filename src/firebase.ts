@@ -137,7 +137,12 @@ async function testConnection(attempt = 1) {
   }
 }
 
-void testConnection();
+if (
+  typeof window !== 'undefined' &&
+  (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
+) {
+  void testConnection();
+}
 
 let quotaExceededUntil = 0;
 

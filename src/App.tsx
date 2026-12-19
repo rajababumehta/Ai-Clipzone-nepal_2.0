@@ -74,7 +74,15 @@ import { COURSES, TESTIMONIALS, FAQS, DEFAULT_PAYMENT_CONFIG, DEFAULT_SITE_SETTI
 import { Course, ChatMessage, CourseVideo, CoursePdf, PaymentQrConfig, SiteSettingsConfig, FAQItem, PushNotificationItem, SubAdminAccount, SubAdminPublicProfile, LiveSession, ActivationKey } from './types';
 import { collection, getDocs, getDocsFromServer, doc, setDoc, deleteDoc, updateDoc, query, where, getDoc, onSnapshot, arrayUnion, writeBatch, limit, orderBy, serverTimestamp } from 'firebase/firestore';
 import { onAuthStateChanged, signOut, User as FirebaseUser } from 'firebase/auth';
-import { db, auth, reportFirestoreNonFatal } from './firebase';
+import {
+  db,
+  auth,
+  reportFirestoreNonFatal,
+  fetchServerPublicCatalog,
+  isFirestoreQuotaCooldownActive,
+  isFirestoreQuotaError,
+  markFirestoreQuotaExceeded,
+} from './firebase';
 import {
   getOrCreateCourseStudentUid,
   validateCourseCodeInput,
@@ -749,6 +757,10 @@ export default function App() {
     return true;
   });
   const [coursesLoadError, setCoursesLoadError] = useState<string | null>(null);
+  const hasLoadedCoursesRef = useRef<boolean>(false);
+  useEffect(() => {
+    hasLoadedCoursesRef.current = Boolean(courses && courses.length > 0);
+  }, [courses]);
 
   // Keep activeCourseIds strictly in sync ONLY with explicitly deleted courses
   // CRITICAL: NEVER wipe activeCourseIds when offline or when courses array is momentarily empty!
@@ -873,18 +885,72 @@ export default function App() {
       .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
   }, [sanitizeCourseRecord]);
 
-  // Explicit server-first fetch so all published courses load immediately on initial page open without needing a reload
+  const QUOTA_COURSES_ERROR_MSG =
+    'डाटाबेसको आजको फ्री रिड लिमिट (Daily Quota) सकिएको छ। कृपया केहि समय पछि वा भोलि पुनः प्रयास गर्नुहोस्।';
+  const NETWORK_COURSES_ERROR_MSG =
+    'कोर्षहरू लोड हुन सकेनन्। कृपया इन्टरनेट जडान जाँच गरी पुन: प्रयास गर्नुहोस्।';
+
+  const loadCoursesFromPublicCatalogFallback = useCallback(async (timeoutMs = 3500): Promise<{
+    loaded: boolean;
+    quotaCooldownActive: boolean;
+  }> => {
+    const srv = await fetchServerPublicCatalog(timeoutMs);
+    if (!srv) return { loaded: false, quotaCooldownActive: false };
+    const quotaCooldownActive = Boolean(srv.quotaCooldownActive);
+    const srvCourses = Array.isArray(srv.courses) ? srv.courses : [];
+    if (srvCourses.length === 0) {
+      return { loaded: false, quotaCooldownActive };
+    }
+    const deletedIds: string[] = (() => {
+      try {
+        return JSON.parse(localStorage.getItem('clipzone_deleted_course_ids') || '[]');
+      } catch {
+        return [];
+      }
+    })();
+    const sanitized = srvCourses
+      .filter((c: any) => c && c.id && !deletedIds.includes(String(c.id)))
+      .map((c: any, idx: number) => sanitizeCourseRecord(c, idx))
+      .sort((a: Course, b: Course) => (a.order ?? 0) - (b.order ?? 0));
+    if (sanitized.length === 0) {
+      return { loaded: false, quotaCooldownActive };
+    }
+    setCourses(sanitized);
+    hasLoadedCoursesRef.current = true;
+    setCoursesLoadError(null);
+    setIsCoursesLoading(false);
+    try {
+      localStorage.setItem('clipzone_dynamic_courses', JSON.stringify(sanitized));
+      localStorage.setItem('clipzone_courses_initialized', 'true');
+    } catch {}
+    return { loaded: true, quotaCooldownActive };
+  }, [sanitizeCourseRecord]);
+
+  // Explicit server fetch (used on manual retry & network recovery) with CDN catalog fallback and quota detection
   const refreshCoursesFromServer = useCallback(async (showSpinner = false) => {
     if (showSpinner) {
       setIsCoursesLoading(true);
     }
     setCoursesLoadError(null);
 
+    // If quota cooldown is active, skip Firestore and rely on server CDN catalog cache
+    if (isFirestoreQuotaCooldownActive()) {
+      const fallback = await loadCoursesFromPublicCatalogFallback(3500);
+      if (!fallback.loaded && !hasLoadedCoursesRef.current) {
+        setCoursesLoadError(QUOTA_COURSES_ERROR_MSG);
+      }
+      setIsCoursesLoading(false);
+      return;
+    }
+
     try {
       let querySnapshot;
       try {
         querySnapshot = await getDocsFromServer(query(collection(db, 'courses'), limit(200)));
       } catch (serverErr) {
+        if (isFirestoreQuotaError(serverErr)) {
+          throw serverErr;
+        }
         // Fallback to getDocs (which may resolve from IndexedDB cache when offline)
         querySnapshot = await getDocs(query(collection(db, 'courses'), limit(200)));
       }
@@ -892,6 +958,7 @@ export default function App() {
       if (!querySnapshot.empty) {
         const sortedCourses = processCourseSnapshotDocs(querySnapshot.docs);
         setCourses(sortedCourses);
+        hasLoadedCoursesRef.current = true;
         setCoursesLoadError(null);
         setIsCoursesLoading(false);
         try {
@@ -947,23 +1014,49 @@ export default function App() {
       }
       setIsCoursesLoading(false);
     } catch (err) {
+      const hitQuota = isFirestoreQuotaError(err);
+      if (hitQuota) {
+        markFirestoreQuotaExceeded();
+      }
       console.warn('Error fetching courses from Firestore:', err);
-      setCourses(prev => {
-        if (!prev || prev.length === 0) {
-          setCoursesLoadError('कोर्षहरू लोड हुन सकेनन्। कृपया इन्टरनेट जडान जाँच गरी पुन: प्रयास गर्नुहोस्।');
-        }
-        return prev;
-      });
+
+      // Fall back to CDN-cached /api/public-catalog (helps when Brave Shields/network blocks Firestore or during quota spikes)
+      const fallback = await loadCoursesFromPublicCatalogFallback(4000);
+      if (fallback.loaded) {
+        return;
+      }
+
+      if (!hasLoadedCoursesRef.current) {
+        setCoursesLoadError(
+          hitQuota || fallback.quotaCooldownActive
+            ? QUOTA_COURSES_ERROR_MSG
+            : NETWORK_COURSES_ERROR_MSG
+        );
+      }
       setIsCoursesLoading(false);
     }
-  }, [processCourseSnapshotDocs, sanitizeCourseRecord]);
+  }, [loadCoursesFromPublicCatalogFallback, processCourseSnapshotDocs, sanitizeCourseRecord]);
 
-  // Initial server fetch + realtime synchronization of courses from Firestore
+  // Realtime synchronization of courses from Firestore + CDN catalog fallback (no redundant getDocsFromServer double-read on mount)
   useEffect(() => {
     let isActive = true;
 
-    // Immediately fetch fresh courses from server on mount
-    refreshCoursesFromServer(false);
+    // Fast CDN-cached fallback when local cache is empty (0 client Firestore reads)
+    if (!hasLoadedCoursesRef.current) {
+      void loadCoursesFromPublicCatalogFallback(3500).then((fallback) => {
+        if (!isActive) return;
+        if (!fallback.loaded && fallback.quotaCooldownActive && !hasLoadedCoursesRef.current) {
+          setCoursesLoadError(QUOTA_COURSES_ERROR_MSG);
+          setIsCoursesLoading(false);
+        }
+      });
+    }
+
+    if (isFirestoreQuotaCooldownActive()) {
+      return () => {
+        isActive = false;
+      };
+    }
 
     const unsubscribe = onSnapshot(query(collection(db, 'courses'), limit(200)), (querySnapshot) => {
       if (!isActive) return;
@@ -971,6 +1064,7 @@ export default function App() {
         if (!querySnapshot.empty) {
           const sortedCourses = processCourseSnapshotDocs(querySnapshot.docs);
           setCourses(sortedCourses);
+          hasLoadedCoursesRef.current = true;
           setCoursesLoadError(null);
           setIsCoursesLoading(false);
           try {
@@ -992,9 +1086,24 @@ export default function App() {
         console.warn('Error processing courses snapshot:', e);
         setIsCoursesLoading(false);
       }
-    }, (err) => {
+    }, async (err) => {
       if (!isActive) return;
+      const hitQuota = isFirestoreQuotaError(err);
+      if (hitQuota) {
+        markFirestoreQuotaExceeded();
+      }
       console.warn('Realtime courses listener error (keeping available courses):', err);
+      if (!hasLoadedCoursesRef.current) {
+        const fallback = await loadCoursesFromPublicCatalogFallback(3500);
+        if (!isActive) return;
+        if (!fallback.loaded && !hasLoadedCoursesRef.current) {
+          setCoursesLoadError(
+            hitQuota || fallback.quotaCooldownActive
+              ? QUOTA_COURSES_ERROR_MSG
+              : NETWORK_COURSES_ERROR_MSG
+          );
+        }
+      }
       setIsCoursesLoading(false);
     });
 
@@ -1002,7 +1111,7 @@ export default function App() {
       isActive = false;
       unsubscribe();
     };
-  }, [refreshCoursesFromServer, processCourseSnapshotDocs]);
+  }, [loadCoursesFromPublicCatalogFallback, processCourseSnapshotDocs]);
 
   // PWA First-time open notification prompt - STRICTLY ONLY in PWA / Installed App mode (Never on website!)
   useEffect(() => {

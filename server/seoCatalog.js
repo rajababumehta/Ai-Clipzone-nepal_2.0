@@ -668,8 +668,8 @@ function mergePublicInstructors(courses, subAdmins) {
   return Array.from(bySlug.values());
 }
 
-const CATALOG_CACHE_TTL_MS = 180_000;
-const QUOTA_COOLDOWN_MS = 180_000;
+const CATALOG_CACHE_TTL_MS = 300_000;
+const QUOTA_COOLDOWN_MS = 300_000;
 let cachedCatalogSnapshot = null;
 let cachedCatalogAt = 0;
 let inflightCatalogPromise = null;
@@ -1575,6 +1575,14 @@ export async function fetchPublicCatalogSnapshot(opts = {}) {
     if (liveFetched) {
       cachedCatalogSnapshot = snapshot;
       cachedCatalogAt = Date.now();
+      return snapshot;
+    }
+    if (cachedCatalogSnapshot && Array.isArray(cachedCatalogSnapshot.courses) && cachedCatalogSnapshot.courses.length > 0) {
+      return {
+        ...cachedCatalogSnapshot,
+        liveFetched: false,
+        quotaCooldownActive: Date.now() < quotaBlockedUntil,
+      };
     }
     return snapshot;
   })();
