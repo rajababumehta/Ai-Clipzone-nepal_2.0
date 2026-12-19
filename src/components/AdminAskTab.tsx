@@ -43,7 +43,7 @@ import { auth, db, reportFirestoreNonFatal } from '../firebase';
 import { VerifiedBadge } from './VerifiedBadge';
 import { cleanLegacyLogoUrl } from '../data';
 import { Course, SubAdminAccount, SupportConversation, SupportMessage } from '../types';
-import { getSubAdminPublicProfileId } from '../utils/authHelpers';
+import { getSubAdminPublicProfileId, getSubAdminCourseIds } from '../utils/authHelpers';
 
 interface AdminAskTabProps {
   showToast: (msg: string, type?: 'success' | 'info' | 'error') => void;
@@ -251,13 +251,22 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
           let officialRemote: any = officialDocRemote;
           const studentContactMap = new Map<string, SupportConversation>();
 
-          const assignedCourseObj = courses.find((c) => c.id === subAdminSession.courseId);
-          const assignedTitleNorm = normTitle(subAdminSession.courseTitle || assignedCourseObj?.title);
+          const assignedCourseIds = getSubAdminCourseIds(subAdminSession);
+          const assignedCourseIdSet = new Set(assignedCourseIds);
+          const assignedTitleNormSet = new Set(
+            [
+              subAdminSession.courseTitle,
+              ...(Array.isArray(subAdminSession.courseTitles) ? subAdminSession.courseTitles : []),
+              ...courses.filter((c) => assignedCourseIdSet.has(c.id)).map((c) => c.title),
+            ]
+              .map((t) => normTitle(t))
+              .filter(Boolean)
+          );
 
           const isKeyForThisSubCourse = (k: any) => {
             if (!k) return false;
-            if (k.courseId && k.courseId === subAdminSession.courseId) return true;
-            if (assignedTitleNorm && normTitle(k.courseTitle) === assignedTitleNorm) return true;
+            if (k.courseId && assignedCourseIdSet.has(k.courseId)) return true;
+            if (k.courseTitle && assignedTitleNormSet.has(normTitle(k.courseTitle))) return true;
             return false;
           };
 
@@ -285,8 +294,8 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
                 (d.subAdminCode === subAdminSession.code ||
                   d.subAdminProfileId === subProfileId ||
                   (subAdminSession.activeUid && d.subAdminUid === subAdminSession.activeUid) ||
-                  d.courseId === subAdminSession.courseId ||
-                  (assignedTitleNorm && normTitle(d.activeCourse) === assignedTitleNorm))) ||
+                  (d.courseId && assignedCourseIdSet.has(d.courseId)) ||
+                  (d.activeCourse && assignedTitleNormSet.has(normTitle(d.activeCourse))))) ||
               docSnap.id.startsWith(`substudent__${subAdminSession.code}__`) ||
               docSnap.id.startsWith(`substudent__${subProfileId}__`);
 
@@ -321,7 +330,14 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
             }
             if (!resolvedName) resolvedName = 'Student';
 
-            const courseTitle = subAdminSession.courseTitle || d.activeCourse || keyMatch?.courseTitle || 'Course';
+            const resolvedCourseId = d.courseId || keyMatch?.courseId || subAdminSession.courseId;
+            const resolvedCourseObj = courses.find((c) => c.id === resolvedCourseId);
+            const courseTitle =
+              d.activeCourse ||
+              keyMatch?.courseTitle ||
+              resolvedCourseObj?.title ||
+              subAdminSession.courseTitle ||
+              'Course';
 
             // Pick newest non-empty student avatar between conversation doc and DB activation key
             const keyAvatar = keyMatch?.studentAvatar || '';
@@ -341,7 +357,7 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
               channelType: 'student_subadmin',
               subAdminCode: subAdminSession.code,
               subAdminName: subAdminSession.name,
-              courseId: subAdminSession.courseId,
+              courseId: resolvedCourseId,
               activeCourse: courseTitle,
               purchasedCourses: [courseTitle],
               lastMessage: d.lastMessage || '',
@@ -380,7 +396,9 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
 
               const realName = cleanRealName(key.studentName) || cleanRealName(key.claimedByName) || 'Student';
               const dedupKey = getStudentKey(realName, key.claimedByEmail || '', buyerId, key.code || key.id);
-              const courseTitle = subAdminSession.courseTitle || key.courseTitle || 'Course';
+              const resolvedCourseId = key.courseId || subAdminSession.courseId;
+              const resolvedCourseObj = courses.find((c) => c.id === resolvedCourseId);
+              const courseTitle = key.courseTitle || resolvedCourseObj?.title || subAdminSession.courseTitle || 'Course';
               const canonicalConvId = `substudent__${subProfileId}__${buyerId}`;
 
               const existing = studentContactMap.get(dedupKey);
@@ -395,7 +413,7 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
                   channelType: 'student_subadmin',
                   subAdminCode: subAdminSession.code,
                   subAdminName: subAdminSession.name,
-                  courseId: subAdminSession.courseId,
+                  courseId: resolvedCourseId,
                   activeCourse: courseTitle,
                   purchasedCourses: [courseTitle],
                   lastMessage: `Activated: ${key.code || key.id}`,
@@ -483,7 +501,7 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
       unsubscribeQuery();
       unsubscribeOfficial();
     };
-  }, [isMainAdmin, isSubAdmin, subAdminSession?.code, subAdminSession?.courseId, subAdminSession?.courseTitle, subAdmins, allActivationKeys, courses, brandName, officialLogoUrl]);
+  }, [isMainAdmin, isSubAdmin, subAdminSession?.code, subAdminSession?.courseId, subAdminSession?.courseIds, subAdminSession?.courseTitle, subAdminSession?.courseTitles, subAdmins, allActivationKeys, courses, brandName, officialLogoUrl]);
 
   // 2. Real-time listener for messages in selected conversation
   useEffect(() => {
@@ -731,8 +749,8 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
         convPayload.subAdminProfileId = subProfileId;
         convPayload.subAdminUid = auth.currentUser?.uid || subAdminSession.activeUid || '';
         convPayload.subAdminName = subAdminSession.name;
-        convPayload.courseId = subAdminSession.courseId || '';
-        convPayload.activeCourse = subAdminSession.courseTitle || '';
+        convPayload.courseId = targetConv?.courseId || subAdminSession.courseId || '';
+        convPayload.activeCourse = targetConv?.activeCourse || subAdminSession.courseTitle || '';
         convPayload.userId = studentUid;
         convPayload.userName =
           targetConv?.userName && targetConv.userName !== 'Student Learner'

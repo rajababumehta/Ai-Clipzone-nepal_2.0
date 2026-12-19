@@ -52,7 +52,7 @@ import { auth, db, reportFirestoreNonFatal } from '../firebase';
 import { VerifiedBadge } from './VerifiedBadge';
 import { cleanLegacyLogoUrl } from '../data';
 import { Course, SubAdminAccount, SubAdminPublicProfile, SupportMessage, SupportConversation, SiteSettingsConfig } from '../types';
-import { getOrCreateCourseStudentUid, getSubAdminPublicProfileId } from '../utils/authHelpers';
+import { getOrCreateCourseStudentUid, getSubAdminPublicProfileId, getSubAdminCourseIds } from '../utils/authHelpers';
 
 interface AskChatModalProps {
   isOpen: boolean;
@@ -342,12 +342,25 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
       ? courses
       : courses.filter(c => expandedCourseIds.has(c.id));
 
+    const subMatchesCourse = (
+      s: SubAdminAccount | SubAdminPublicProfile,
+      aliases: string[],
+      titleNorm: string
+    ) => {
+      const subIds = getSubAdminCourseIds(s);
+      if (subIds.some((id) => aliases.includes(id))) return true;
+      if (!titleNorm) return false;
+      const subTitleNorms = [
+        normText(s.courseTitle),
+        ...(Array.isArray(s.courseTitles) ? s.courseTitles.map(normText) : []),
+      ].filter(Boolean);
+      return subTitleNorms.includes(titleNorm);
+    };
+
     checkCourseList.forEach((crs) => {
       const crsAliases = resolveCourseAliases(crs.id);
       const crsTitleNorm = normText(crs.title);
-      const matchedSubs = activeSubs.filter(
-        s => crsAliases.includes(s.courseId) || (crsTitleNorm && normText(s.courseTitle) === crsTitleNorm)
-      );
+      const matchedSubs = activeSubs.filter((s) => subMatchesCourse(s, crsAliases, crsTitleNorm));
       matchedSubs.forEach((matchedSub) => {
         pushTarget(matchedSub, crs.id, crs.title, crs.paymentConfig?.whatsappNumber);
       });
@@ -362,7 +375,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
     // Fallback check against activeCourseIds directly if course object wasn't in prop
     expandedCourseIds.forEach((cid) => {
       if (cid === 'course-all') return;
-      const matchedSubs = activeSubs.filter(s => s.courseId === cid);
+      const matchedSubs = activeSubs.filter((s) => getSubAdminCourseIds(s).includes(cid));
       matchedSubs.forEach((matchedSub) => {
         pushTarget(matchedSub, cid, matchedSub.courseTitle);
       });
@@ -374,9 +387,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
         if (!k || k.status === 'expired' || k.status === 'deleted') return;
         const kAliases = k.courseId ? resolveCourseAliases(k.courseId) : [];
         const kTitleNorm = normText(k.courseTitle);
-        const matchedSubs = activeSubs.filter(
-          s => kAliases.includes(s.courseId) || (kTitleNorm && normText(s.courseTitle) === kTitleNorm)
-        );
+        const matchedSubs = activeSubs.filter((s) => subMatchesCourse(s, kAliases, kTitleNorm));
         matchedSubs.forEach((matchedSub) => {
           pushTarget(
             matchedSub,
@@ -745,13 +756,22 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
           let officialRemote: any = officialDocRemote;
           const studentContactMap = new Map<string, SupportConversation>();
 
-          const assignedCourseObj = courses.find(c => c.id === subAdminSession.courseId);
-          const assignedTitleNorm = normTitle(subAdminSession.courseTitle || assignedCourseObj?.title);
+          const assignedCourseIds = getSubAdminCourseIds(subAdminSession);
+          const assignedCourseIdSet = new Set(assignedCourseIds);
+          const assignedTitleNormSet = new Set(
+            [
+              subAdminSession.courseTitle,
+              ...(Array.isArray(subAdminSession.courseTitles) ? subAdminSession.courseTitles : []),
+              ...courses.filter(c => assignedCourseIdSet.has(c.id)).map(c => c.title),
+            ]
+              .map(t => normTitle(t))
+              .filter(Boolean)
+          );
 
           const isKeyForThisSubCourse = (k: any) => {
             if (!k) return false;
-            if (k.courseId && k.courseId === subAdminSession.courseId) return true;
-            if (assignedTitleNorm && normTitle(k.courseTitle) === assignedTitleNorm) return true;
+            if (k.courseId && assignedCourseIdSet.has(k.courseId)) return true;
+            if (k.courseTitle && assignedTitleNormSet.has(normTitle(k.courseTitle))) return true;
             return false;
           };
 
@@ -782,8 +802,8 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
                 (convSubCode === subAdminSession.code ||
                   d.subAdminProfileId === subProfileId ||
                   (subAdminSession.activeUid && d.subAdminUid === subAdminSession.activeUid) ||
-                  d.courseId === subAdminSession.courseId ||
-                  (assignedTitleNorm && normTitle(d.activeCourse) === assignedTitleNorm))) ||
+                  (d.courseId && assignedCourseIdSet.has(d.courseId)) ||
+                  (d.activeCourse && assignedTitleNormSet.has(normTitle(d.activeCourse))))) ||
                 docSnap.id.startsWith(`substudent__${subAdminSession.code}__`) ||
                 docSnap.id.startsWith(`substudent__${subProfileId}__`));
 
@@ -818,7 +838,14 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
             }
             if (!resolvedName) resolvedName = 'Student';
 
-            const courseTitle = subAdminSession.courseTitle || d.activeCourse || matchedKey?.courseTitle || 'Course';
+            const resolvedCourseId = d.courseId || matchedKey?.courseId || subAdminSession.courseId;
+            const resolvedCourseObj = courses.find(c => c.id === resolvedCourseId);
+            const courseTitle =
+              d.activeCourse ||
+              matchedKey?.courseTitle ||
+              resolvedCourseObj?.title ||
+              subAdminSession.courseTitle ||
+              'Course';
 
             // Resolve newest saved student avatar between Firestore conversation doc and activation key
             const keyAvatar = matchedKey?.studentAvatar || '';
@@ -838,7 +865,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
               channelType: 'student_subadmin',
               subAdminCode: subAdminSession.code,
               subAdminName: subAdminSession.name,
-              courseId: subAdminSession.courseId,
+              courseId: resolvedCourseId,
               activeCourse: courseTitle,
               purchasedCourses: [courseTitle],
               lastMessage: d.lastMessage || '',
@@ -879,7 +906,9 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
 
               const keyRealName = cleanRealName(key.claimedByName) || cleanRealName(key.studentName) || 'Student';
               const dedupKey = getStudentKey(keyRealName, key.claimedByEmail || '', buyerId, key.code || key.id);
-              const courseTitle = subAdminSession.courseTitle || key.courseTitle || 'Course';
+              const resolvedCourseId = key.courseId || subAdminSession.courseId;
+              const resolvedCourseObj = courses.find(c => c.id === resolvedCourseId);
+              const courseTitle = key.courseTitle || resolvedCourseObj?.title || subAdminSession.courseTitle || 'Course';
               const canonicalConvId = `substudent__${subProfileId}__${buyerId}`;
 
               const existing = studentContactMap.get(dedupKey);
@@ -894,7 +923,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
                   channelType: 'student_subadmin',
                   subAdminCode: subAdminSession.code,
                   subAdminName: subAdminSession.name,
-                  courseId: subAdminSession.courseId,
+                  courseId: resolvedCourseId,
                   activeCourse: courseTitle,
                   purchasedCourses: [courseTitle],
                   lastMessage: `Activated: ${key.code || key.id}`,
@@ -982,7 +1011,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
       unsubscribeQuery();
       unsubscribeOfficial();
     };
-  }, [isOpen, isAdmin, isMainAdminMode, isSubAdminMode, subAdminSession?.code, subAdminSession?.courseId, subAdminSession?.courseTitle, subAdmins, courses, allActivationKeys, brandName, officialLogoUrl]);
+  }, [isOpen, isAdmin, isMainAdminMode, isSubAdminMode, subAdminSession?.code, subAdminSession?.courseId, subAdminSession?.courseIds, subAdminSession?.courseTitle, subAdminSession?.courseTitles, subAdmins, courses, allActivationKeys, brandName, officialLogoUrl]);
 
   // ==========================================================================
   // 3. ADMIN / SUB-ADMIN MODE: Listener for messages in selected conversation
@@ -1458,8 +1487,8 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
         convPayload.subAdminProfileId = subProfileId;
         convPayload.subAdminUid = auth.currentUser?.uid || subAdminSession.activeUid || '';
         convPayload.subAdminName = subAdminSession.name;
-        convPayload.courseId = subAdminSession.courseId || '';
-        convPayload.activeCourse = subAdminSession.courseTitle || '';
+        convPayload.courseId = targetConv?.courseId || subAdminSession.courseId || '';
+        convPayload.activeCourse = targetConv?.activeCourse || subAdminSession.courseTitle || '';
         convPayload.userId = studentUid;
         convPayload.userName = realUserName;
         convPayload.userEmail = targetConv?.userEmail || '';
@@ -1468,7 +1497,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
         }
         const safeCourses = (targetConv?.purchasedCourses && targetConv.purchasedCourses.length > 0)
           ? targetConv.purchasedCourses.filter(Boolean)
-          : (subAdminSession.courseTitle ? [subAdminSession.courseTitle] : []);
+          : (convPayload.activeCourse ? [convPayload.activeCourse] : []);
         convPayload.purchasedCourses = safeCourses;
         convPayload.unreadAdminCount = 0;
         convPayload.unreadUserCount = increment(1);

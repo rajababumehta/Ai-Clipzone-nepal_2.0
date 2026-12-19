@@ -98,12 +98,42 @@ export function getSubAdminPublicProfileId(
   return getSubAdminPublicProfileId(seed);
 }
 
+export function getSubAdminCourseIds(
+  sub?: Pick<SubAdminAccount, 'courseId' | 'courseIds'> | Pick<SubAdminPublicProfile, 'courseId' | 'courseIds'> | null
+): string[] {
+  if (!sub) return [];
+  const raw: string[] = [];
+  if (Array.isArray(sub.courseIds)) {
+    for (const id of sub.courseIds) {
+      if (typeof id === 'string' && id.trim()) raw.push(id.trim());
+    }
+  }
+  if (typeof sub.courseId === 'string' && sub.courseId.trim()) {
+    raw.push(sub.courseId.trim());
+  }
+  return Array.from(new Set(raw));
+}
+
+export function isCourseAssignedToSubAdmin(
+  sub: Pick<SubAdminAccount, 'courseId' | 'courseIds'> | Pick<SubAdminPublicProfile, 'courseId' | 'courseIds'> | null | undefined,
+  courseId?: string | null
+): boolean {
+  if (!sub || !courseId || !courseId.trim()) return false;
+  return getSubAdminCourseIds(sub).includes(courseId.trim());
+}
+
 export function toSubAdminPublicProfile(account: SubAdminAccount): SubAdminPublicProfile {
   const id = getSubAdminPublicProfileId(account);
+  const courseIds = getSubAdminCourseIds(account);
+  const courseTitles = Array.isArray(account.courseTitles)
+    ? account.courseTitles.filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
+    : undefined;
   return {
     id,
     courseId: account.courseId,
     courseTitle: account.courseTitle,
+    ...(courseIds.length > 0 ? { courseIds } : {}),
+    ...(courseTitles && courseTitles.length > 0 ? { courseTitles } : {}),
     name: account.name,
     ...(account.avatarUrl ? { avatarUrl: account.avatarUrl } : {}),
     status: account.status || 'active',

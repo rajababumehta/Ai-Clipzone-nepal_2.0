@@ -338,7 +338,7 @@ export const LiveSessionsPanel: React.FC<LiveSessionsPanelProps> = ({
   const resetForm = useCallback(() => {
     setEditingSession(null);
     setShowOptionalFields(false);
-    setFormCourseId(liveEnabledCourses[0]?.id || subAdminSession?.courseId || '');
+    setFormCourseId(liveEnabledCourses[0]?.id || subAdminCourseIds[0] || '');
     setFormTitle('');
     setFormProvider('builtin');
     setFormZoomLink('');
@@ -348,7 +348,7 @@ export const LiveSessionsPanel: React.FC<LiveSessionsPanelProps> = ({
     setFormDuration('60 mins');
     setFormDescription('');
     setFormNotifyStudents(true);
-  }, [liveEnabledCourses, subAdminSession?.courseId]);
+  }, [liveEnabledCourses, subAdminCourseIds]);
 
   const handleOpenCreate = () => {
     resetForm();

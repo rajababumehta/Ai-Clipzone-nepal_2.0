@@ -45,6 +45,7 @@ import { AdminAskTab } from './AdminAskTab';
 import { AdminSubAdminsTab } from './AdminSubAdminsTab';
 import { LiveSessionsPanel, SaveLiveSessionInput } from './LiveSessionsPanel';
 import { compressImageFile, compressBrandingImageFile } from '../utils/chatMedia';
+import { getSubAdminCourseIds } from '../utils/authHelpers';
 
 interface AdminDashboardModalProps {
   isOpen: boolean;
@@ -162,13 +163,18 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
 
   const isMainAdmin = adminRole !== 'sub_admin';
   const isSubAdmin = adminRole === 'sub_admin' && Boolean(subAdminSession);
-  const assignedCourseId = isSubAdmin ? (subAdminSession?.courseId || '') : '';
-  const visibleCourses = isMainAdmin ? courses : courses.filter(c => c.id === assignedCourseId);
+  const assignedCourseIds = isSubAdmin ? getSubAdminCourseIds(subAdminSession) : [];
+  const assignedCourseIdsKey = assignedCourseIds.join('|');
+  const visibleCourses = isMainAdmin ? courses : courses.filter(c => assignedCourseIds.includes(c.id));
+  const hasMultipleAssignedCourses = isSubAdmin && visibleCourses.length > 1;
+  const primaryAssignedCourseId = isSubAdmin ? (visibleCourses[0]?.id || assignedCourseIds[0] || '') : '';
   const scopedActivationKeys = isMainAdmin
     ? allActivationKeys
-    : allActivationKeys.filter(k => k.courseId === assignedCourseId);
-  const assignedCourse = isSubAdmin ? courses.find(c => c.id === assignedCourseId) : undefined;
-  const subAdminHasLive = Boolean(isSubAdmin && assignedCourse?.includeLive === true);
+    : allActivationKeys.filter(k => Boolean(k?.courseId && assignedCourseIds.includes(k.courseId)));
+  const assignedCourse = isSubAdmin ? visibleCourses[0] : undefined;
+  const subAdminHasLive = Boolean(
+    isSubAdmin && visibleCourses.some(c => c.includeLive === true || c.hasLiveSessions === true)
+  );
   const canAccessLiveTab = Boolean(isMainAdmin || subAdminHasLive);
 
   const [activeTab, setActiveTab] = useState<'keys' | 'subadmins' | 'qr' | 'faqs' | 'overall' | 'certificate' | 'courses' | 'live' | 'notifications' | 'ask'>(initialTab);
@@ -253,7 +259,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
     }
   };
 
-  // Enforce role-based activeTab and assigned course lock
+  // Enforce role-based activeTab and assigned course scoping
   useEffect(() => {
     const allowedSubTabs = subAdminHasLive
       ? ['keys', 'courses', 'live', 'qr', 'ask']
@@ -265,24 +271,31 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
       } else if (!allowedSubTabs.includes(activeTab)) {
         setActiveTab('keys');
       }
-      if (assignedCourseId) {
-        setGenSelectedCourseId(assignedCourseId);
-        setSelectedPaymentScope(assignedCourseId);
+      if (primaryAssignedCourseId) {
+        setGenSelectedCourseId(prev => (prev && assignedCourseIds.includes(prev) ? prev : primaryAssignedCourseId));
+        setSelectedPaymentScope(prev => (prev && assignedCourseIds.includes(prev) ? prev : primaryAssignedCourseId));
       }
     } else if (initialTab) {
       setActiveTab(initialTab);
     }
-  }, [initialTab, isOpen, isSubAdmin, assignedCourseId, subAdminHasLive]);
+  }, [initialTab, isOpen, isSubAdmin, primaryAssignedCourseId, assignedCourseIdsKey, subAdminHasLive]);
 
   // Keys Tab states
-  const [genSelectedCourseId, setGenSelectedCourseId] = useState(assignedCourseId || '');
+  const [genSelectedCourseId, setGenSelectedCourseId] = useState(primaryAssignedCourseId || '');
   const [genSelectedDuration, setGenSelectedDuration] = useState<'1day' | '1month' | '1year'>('1year');
   const [genStudentName, setGenStudentName] = useState('');
   const [adminSearchKeyQuery, setAdminSearchKeyQuery] = useState('');
   const [isGeneratingKey, setIsGeneratingKey] = useState(false);
 
-  // QR & Payment Tab states (supports 'global' for Main Admin, or specific courseId)
-  const [selectedPaymentScope, setSelectedPaymentScope] = useState<string>(isSubAdmin && assignedCourseId ? assignedCourseId : 'global');
+  // QR & Payment Tab states (supports 'global' for Main Admin, or specific assigned courseId)
+  const [selectedPaymentScope, setSelectedPaymentScope] = useState<string>(isSubAdmin && primaryAssignedCourseId ? primaryAssignedCourseId : 'global');
+  const effectiveGenCourseId = isSubAdmin
+    ? (assignedCourseIds.includes(genSelectedCourseId) ? genSelectedCourseId : primaryAssignedCourseId)
+    : genSelectedCourseId;
+  const effectivePaymentScope = isSubAdmin
+    ? (assignedCourseIds.includes(selectedPaymentScope) ? selectedPaymentScope : primaryAssignedCourseId)
+    : selectedPaymentScope;
+  const selectedPaymentCourse = courses.find((c) => c.id === effectivePaymentScope);
   const [qrEsewaId, setQrEsewaId] = useState(paymentConfig.esewaId || '9763323268');
   const [qrAccountName, setQrAccountName] = useState(paymentConfig.accountName || 'Ayush Chaurasiya');
   const [qrWhatsappNumber, setQrWhatsappNumber] = useState(paymentConfig.whatsappNumber || '9763323268');
@@ -354,7 +367,9 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
         paymentConfig.paymentInstruction || '📌 भुक्तानी निर्देशन: QR स्क्यान गरी वा eSewa ID मा रकम पठाएर स्क्रीनसट WhatsApp मा पठाउनुहोस्।'
       );
     } else {
-      const targetId = isSubAdmin ? assignedCourseId : scopeId;
+      const targetId = isSubAdmin
+        ? (assignedCourseIds.includes(scopeId) ? scopeId : primaryAssignedCourseId)
+        : scopeId;
       const crs = courses.find((c) => c.id === targetId);
       const cp = crs?.paymentConfig;
       if (isSubAdmin) {
@@ -381,13 +396,12 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
         );
       }
     }
-  }, [isMainAdmin, isSubAdmin, assignedCourseId, courses, paymentConfig]);
+  }, [isMainAdmin, isSubAdmin, primaryAssignedCourseId, assignedCourseIdsKey, courses, paymentConfig]);
 
   // Sync payment fields when props or selected scope changes
   useEffect(() => {
-    const effectiveScope = isSubAdmin ? assignedCourseId : selectedPaymentScope;
-    loadPaymentScopeFields(effectiveScope);
-  }, [isSubAdmin, assignedCourseId, selectedPaymentScope, paymentConfig, courses, loadPaymentScopeFields]);
+    loadPaymentScopeFields(effectivePaymentScope);
+  }, [effectivePaymentScope, paymentConfig, courses, loadPaymentScopeFields]);
 
   useEffect(() => {
     setLocalFaqs(faqs);
@@ -451,7 +465,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
   // Handle Save Payment QR Config (Global for Main Admin, or Per-Course for Main Admin / Sub-Admin)
   const handleSavePayment = async (e: React.FormEvent) => {
     e.preventDefault();
-    const effectiveScope = isSubAdmin ? assignedCourseId : selectedPaymentScope;
+    const effectiveScope = effectivePaymentScope;
 
     if (isSubAdmin) {
       if (!qrImageUrl.trim()) {
@@ -985,6 +999,8 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
               <p className="text-xs text-zinc-400 font-medium mt-0.5">
                 {isMainAdmin
                   ? 'Manage all courses, Sub-Admin codes, student activation keys, payments, FAQs, and global settings.'
+                  : hasMultipleAssignedCourses
+                  ? `तोकिएका ${visibleCourses.length} कोर्षहरू — Course Details, Payment/WhatsApp & Student Codes व्यवस्थापन गर्नुहोस्।`
                   : `तोकिएको कोर्ष मात्र: "${assignedCourse?.title || subAdminSession?.courseTitle || 'Assigned Course'}" — Course Details, Payment/WhatsApp & Student Codes.`}
               </p>
             </div>
@@ -1106,7 +1122,11 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
             }`}
           >
             <BookOpen className="w-3.5 h-3.5" />
-            {isMainAdmin ? `📚 Course Catalog (${visibleCourses.length})` : '📚 My Course Details'}
+            {isMainAdmin
+              ? `📚 Course Catalog (${visibleCourses.length})`
+              : hasMultipleAssignedCourses
+              ? `📚 My Courses (${visibleCourses.length})`
+              : '📚 My Course Details'}
           </button>
 
           {canAccessLiveTab && (
@@ -1119,7 +1139,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
               }`}
             >
               <Video className="w-3.5 h-3.5 text-rose-400" />
-              🎥 Live Sessions ({(isMainAdmin ? liveSessions : liveSessions.filter(s => s.courseId === assignedCourseId)).length})
+              🎥 Live Sessions ({(isMainAdmin ? liveSessions : liveSessions.filter(s => assignedCourseIds.includes(s.courseId))).length})
             </button>
           )}
 
@@ -1169,11 +1189,15 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                   <strong className="font-black text-emerald-900">
                     {isMainAdmin
                       ? 'Admin Mode Activated (offline-first & auto-synced)'
+                      : hasMultipleAssignedCourses
+                      ? `Sub-Admin Course Codes — ${visibleCourses.length} Assigned Courses`
                       : `Sub-Admin Course Codes — "${assignedCourse?.title || subAdminSession?.courseTitle || 'Assigned Course'}"`}
                   </strong>
                   <p className="mt-0.5">
                     {isMainAdmin
                       ? 'Generate unreleased secret activation codes to unlock dynamic courses. Share generated keys with students to enable high-speed learning.'
+                      : hasMultipleAssignedCourses
+                      ? 'तपाईंले मेन एडमिनले तोकेका सबै कोर्षहरूको Student Course Code यहाँबाट छानेर बनाउन र व्यवस्थापन गर्न सक्नुहुन्छ।'
                       : 'तपाईंले केवल मेन एडमिनले तोकेको यही एउटा कोर्षको मात्र Student Course Code बनाउन र व्यवस्थापन गर्न सक्नुहुन्छ।'}
                   </p>
                 </div>
@@ -1201,21 +1225,25 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
 
                   <div>
                     <label className="block text-[10px] font-black uppercase text-slate-500 mb-1.5">
-                      {isMainAdmin ? 'Select Course Catalog *' : 'Assigned Course (Locked) *'}
+                      {isMainAdmin
+                        ? 'Select Course Catalog *'
+                        : hasMultipleAssignedCourses
+                        ? 'Select Assigned Course *'
+                        : 'Assigned Course (Locked) *'}
                     </label>
-                    {isSubAdmin ? (
+                    {isSubAdmin && !hasMultipleAssignedCourses ? (
                       <div className="w-full bg-purple-50 border border-purple-200 rounded-xl px-3.5 py-2.5 text-xs font-black text-purple-900 flex items-center justify-between gap-2">
-                        <span className="truncate">🔒 {assignedCourse?.title || subAdminSession?.courseTitle || assignedCourseId}</span>
+                        <span className="truncate">🔒 {assignedCourse?.title || subAdminSession?.courseTitle || primaryAssignedCourseId}</span>
                         <span className="text-[9px] bg-purple-200 text-purple-800 px-2 py-0.5 rounded-md uppercase shrink-0">Only This Course</span>
                       </div>
                     ) : (
                       <select 
-                        value={genSelectedCourseId}
+                        value={effectiveGenCourseId}
                         onChange={(e) => setGenSelectedCourseId(e.target.value)}
                         className="w-full bg-white border border-slate-200 focus:border-purple-500 rounded-xl px-3.5 py-2.5 text-xs transition outline-hidden font-bold text-slate-700"
                       >
-                        <option value="">-- Choose Course --</option>
-                        {courses.map(course => (
+                        {isMainAdmin && <option value="">-- Choose Course --</option>}
+                        {visibleCourses.map(course => (
                           <option key={course.id} value={course.id}>{course.title}</option>
                         ))}
                       </select>
@@ -1268,7 +1296,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                       disabled={isGeneratingKey}
                       onClick={async () => {
                         setIsGeneratingKey(true);
-                        await onGenerateKey(isSubAdmin ? assignedCourseId : genSelectedCourseId, true, genStudentName, genSelectedDuration);
+                        await onGenerateKey(effectiveGenCourseId, true, genStudentName, genSelectedDuration);
                         setGenStudentName('');
                         setIsGeneratingKey(false);
                       }}
@@ -1281,7 +1309,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                       disabled={isGeneratingKey}
                       onClick={async () => {
                         setIsGeneratingKey(true);
-                        await onGenerateKey(isSubAdmin ? assignedCourseId : genSelectedCourseId, false, genStudentName, genSelectedDuration);
+                        await onGenerateKey(effectiveGenCourseId, false, genStudentName, genSelectedDuration);
                         setGenStudentName('');
                         setIsGeneratingKey(false);
                       }}
@@ -1557,11 +1585,13 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                   <strong className="font-black text-indigo-950">
                     {isMainAdmin
                       ? 'Dynamic Payment, QR & Per-Course WhatsApp Configuration'
-                      : `Course Payment & WhatsApp Settings — "${assignedCourse?.title || subAdminSession?.courseTitle || 'Assigned Course'}"`}
+                      : `Course Payment & WhatsApp Settings — "${selectedPaymentCourse?.title || assignedCourse?.title || subAdminSession?.courseTitle || 'Assigned Course'}"`}
                   </strong>
                   <p className="mt-0.5 text-indigo-800">
                     {isMainAdmin
                       ? 'Global Default वा कुनै पनि कोर्षको व्यक्तिगत eSewa ID, खातावालाको नाम, WhatsApp नम्बर, QR Code र WhatsApp म्यासेज यहाँबाट फेर्न सक्नुहुन्छ।'
+                      : hasMultipleAssignedCourses
+                      ? 'आफ्नो तोकिएको कोर्ष छानेर त्यसको Payment QR फोटो, WhatsApp नम्बर र म्यासेज सेट गर्नुहोस्।'
                       : 'तपाईंले सिधै आफ्नो कोर्षको Payment QR फोटो अपलोड र WhatsApp नम्बर/म्यासेज सेट गर्न सक्नुहुन्छ।'}
                   </p>
                 </div>
@@ -1620,6 +1650,45 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                           {hasCustom && (
                             <span className="text-[9px] bg-emerald-500/20 text-emerald-300 font-mono px-1.5 py-0.2 rounded border border-emerald-400/40">
                               Custom
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : hasMultipleAssignedCourses ? (
+                <div className="bg-zinc-950 text-white p-4 rounded-2xl border border-purple-500/40 space-y-2.5 shadow-md">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <label className="block text-[11px] font-black uppercase text-purple-300 tracking-wider">
+                      🎯 Select Your Assigned Course ({visibleCourses.length}):
+                    </label>
+                    <span className="text-[10px] bg-purple-600 text-white px-2.5 py-0.5 rounded-full font-black uppercase">
+                      Assigned Courses Only
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 flex-wrap pt-1">
+                    {visibleCourses.map((c) => {
+                      const hasCustom = Boolean(c.paymentConfig?.whatsappNumber || c.paymentConfig?.qrImageUrl);
+                      const isSelected = effectivePaymentScope === c.id;
+                      return (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedPaymentScope(c.id);
+                            loadPaymentScopeFields(c.id);
+                          }}
+                          className={`px-3.5 py-2 rounded-xl text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
+                            isSelected
+                              ? 'bg-purple-600 text-white shadow-md font-black ring-2 ring-purple-400'
+                              : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700'
+                          }`}
+                        >
+                          <span>💳 {c.title.slice(0, 26)}{c.title.length > 26 ? '...' : ''}</span>
+                          {hasCustom && (
+                            <span className="text-[9px] bg-emerald-500/20 text-emerald-300 font-mono px-1.5 py-0.2 rounded border border-emerald-400/40">
+                              Saved
                             </span>
                           )}
                         </button>
@@ -3023,7 +3092,13 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-slate-50 p-4 rounded-2xl border border-slate-200">
                 <div>
                   <h4 className="text-sm font-black text-slate-900 flex items-center gap-2">
-                    <span>{isMainAdmin ? '📚 Dynamic Course Catalog' : '🔒 My Assigned Course Only'}</span>
+                    <span>
+                      {isMainAdmin
+                        ? '📚 Dynamic Course Catalog'
+                        : hasMultipleAssignedCourses
+                        ? '📚 My Assigned Courses'
+                        : '🔒 My Assigned Course Only'}
+                    </span>
                     <span className="bg-purple-100 text-purple-700 text-xs px-2 py-0.5 rounded-full font-bold">
                       {visibleCourses?.length || 0}
                     </span>
@@ -3031,6 +3106,8 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                   <p className="text-xs text-slate-500 font-medium mt-0.5">
                     {isMainAdmin
                       ? 'Add new courses with custom chapters, Drive/YouTube videos, price tags, and thumbnail graphics.'
+                      : hasMultipleAssignedCourses
+                      ? 'तपाईंले मेन एडमिनले तोकेका सबै कोर्षहरूको विवरण, भिडियो, PDF र WhatsApp म्यासेज व्यवस्थापन गर्न सक्नुहुन्छ।'
                       : 'तपाईंले केवल मेन एडमिनले तोकेको यही एउटा कोर्षको विवरण, भिडियो, PDF र WhatsApp म्यासेज मात्र परिवर्तन गर्न सक्नुहुन्छ।'}
                   </p>
                 </div>

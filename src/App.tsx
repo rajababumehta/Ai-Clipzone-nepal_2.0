@@ -87,6 +87,8 @@ import {
   getOrCreateCourseStudentUid,
   validateCourseCodeInput,
   getSubAdminPublicProfileId,
+  getSubAdminCourseIds,
+  isCourseAssignedToSubAdmin,
   toSubAdminPublicProfile,
 } from './utils/authHelpers';
 import { CertificateModal } from './components/CertificateModal';
@@ -610,15 +612,18 @@ export default function App() {
     }
 
     const targetSubs = poolSubs.filter((s) => {
-      if (enrolledCourseIds.includes('course-all') || enrolledCourseIds.includes(s.courseId)) {
+      const subIds = getSubAdminCourseIds(s);
+      if (enrolledCourseIds.includes('course-all') || subIds.some((cid) => enrolledCourseIds.includes(cid))) {
         return true;
       }
-      const subTitleNorm = normText(s.courseTitle);
+      const subTitleNorms = [
+        normText(s.courseTitle),
+        ...(Array.isArray(s.courseTitles) ? s.courseTitles.map(normText) : []),
+      ].filter(Boolean);
       return userActivationKeys.some(
         (k: any) =>
           k?.courseTitle &&
-          subTitleNorm &&
-          normText(k.courseTitle) === subTitleNorm
+          subTitleNorms.includes(normText(k.courseTitle))
       );
     });
 
@@ -2323,15 +2328,16 @@ export default function App() {
     }
   };
 
-  // Fetch keys for active Main Admin (all keys) or active Course Sub-Admin (strictly scoped)
+  // Fetch keys for active Main Admin (all keys) or active Course Sub-Admin (strictly scoped to assigned courses)
   const fetchAdminKeys = async () => {
     const mainAdminActive = Boolean(isAdminActivated);
-    const subCourseId =
+    const subCourseIds =
       !mainAdminActive && subAdminSession?.status === 'active'
-        ? subAdminSession.courseId
-        : '';
+        ? getSubAdminCourseIds(subAdminSession)
+        : [];
+    const subCourseIdSet = new Set(subCourseIds);
 
-    if (!mainAdminActive && !subCourseId) {
+    if (!mainAdminActive && subCourseIds.length === 0) {
       return;
     }
 
@@ -2354,13 +2360,20 @@ export default function App() {
     try {
       const keysRef = mainAdminActive
         ? query(collection(db, 'activation_keys'), limit(1000))
-        : query(collection(db, 'activation_keys'), where('courseId', '==', subCourseId), limit(500));
+        : subCourseIds.length === 1
+          ? query(collection(db, 'activation_keys'), where('courseId', '==', subCourseIds[0]), limit(500))
+          : subCourseIds.length <= 10
+            ? query(collection(db, 'activation_keys'), where('courseId', 'in', subCourseIds), limit(500))
+            : query(collection(db, 'activation_keys'), limit(500));
 
       const querySnapshot = await getDocs(keysRef);
 
       const firestoreKeys: any[] = [];
       querySnapshot.forEach((docSnap: any) => {
-        firestoreKeys.push({ id: docSnap.id, ...docSnap.data() });
+        const data = docSnap.data();
+        if (mainAdminActive || (data?.courseId && subCourseIdSet.has(data.courseId))) {
+          firestoreKeys.push({ id: docSnap.id, ...data });
+        }
       });
 
       firestoreKeys.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
@@ -2379,14 +2392,18 @@ export default function App() {
   };
 
   // Realtime listeners for activation_keys & sub_admins
+  const subAdminCourseIdsDepKey =
+    subAdminSession ? getSubAdminCourseIds(subAdminSession).join('|') : '';
+
   useEffect(() => {
     const mainAdminActive = Boolean(isAdminActivated);
-    const subCourseId =
+    const subCourseIds =
       !mainAdminActive && subAdminSession?.status === 'active'
-        ? subAdminSession.courseId
-        : '';
+        ? getSubAdminCourseIds(subAdminSession)
+        : [];
+    const subCourseIdSet = new Set(subCourseIds);
 
-    if (!mainAdminActive && !subCourseId) {
+    if (!mainAdminActive && subCourseIds.length === 0) {
       return;
     }
 
@@ -2394,12 +2411,19 @@ export default function App() {
 
     const keysQuery = mainAdminActive
       ? query(collection(db, 'activation_keys'), limit(1000))
-      : query(collection(db, 'activation_keys'), where('courseId', '==', subCourseId), limit(500));
+      : subCourseIds.length === 1
+        ? query(collection(db, 'activation_keys'), where('courseId', '==', subCourseIds[0]), limit(500))
+        : subCourseIds.length <= 10
+          ? query(collection(db, 'activation_keys'), where('courseId', 'in', subCourseIds), limit(500))
+          : query(collection(db, 'activation_keys'), limit(500));
 
     const unsubKeys = onSnapshot(keysQuery, (snapshot) => {
       const keys: any[] = [];
       snapshot.forEach((docSnap) => {
-        keys.push({ id: docSnap.id, ...docSnap.data() });
+        const data = docSnap.data();
+        if (mainAdminActive || (data?.courseId && subCourseIdSet.has(data.courseId))) {
+          keys.push({ id: docSnap.id, ...data });
+        }
       });
       keys.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
       setAllActivationKeys(keys);
@@ -2467,7 +2491,7 @@ export default function App() {
       unsubKeys();
       if (unsubSubAdmins) unsubSubAdmins();
     };
-  }, [isAdminActivated, subAdminSession?.status, subAdminSession?.code, subAdminSession?.courseId]);
+  }, [isAdminActivated, subAdminSession?.status, subAdminSession?.code, subAdminCourseIdsDepKey]);
 
   // Public active Sub-Admin profiles listener (reads ONLY non-secret /sub_admin_profiles collection)
   useEffect(() => {
@@ -2876,10 +2900,18 @@ export default function App() {
               : [unlockedCourseId];
 
         let matchedSub: SubAdminAccount | SubAdminPublicProfile | undefined = [...activeSubAdmins, ...subAdminList].find(
-          s =>
-            s.status === 'active' &&
-            (unlockedAliases.includes(s.courseId) ||
-              (normTitle(unlockedCourseTitle) !== '' && normTitle(s.courseTitle) === normTitle(unlockedCourseTitle)))
+          s => {
+            if (s.status !== 'active') return false;
+            const subIds = getSubAdminCourseIds(s);
+            const subTitleNorms = [
+              normTitle(s.courseTitle),
+              ...(Array.isArray(s.courseTitles) ? s.courseTitles.map(normTitle) : []),
+            ].filter(Boolean);
+            return (
+              subIds.some((cid) => unlockedAliases.includes(cid)) ||
+              (normTitle(unlockedCourseTitle) !== '' && subTitleNorms.includes(normTitle(unlockedCourseTitle)))
+            );
+          }
         );
         if (!matchedSub && unlockedCourseId && unlockedCourseId !== 'course-all') {
           try {
@@ -2887,9 +2919,14 @@ export default function App() {
             subSnap.forEach((d) => {
               if (matchedSub) return;
               const sData = { id: d.id, ...(d.data() as Omit<SubAdminPublicProfile, 'id'>) };
+              const subIds = getSubAdminCourseIds(sData);
+              const subTitleNorms = [
+                normTitle(sData.courseTitle),
+                ...(Array.isArray(sData.courseTitles) ? sData.courseTitles.map(normTitle) : []),
+              ].filter(Boolean);
               if (
-                unlockedAliases.includes(sData.courseId) ||
-                (normTitle(unlockedCourseTitle) !== '' && normTitle(sData.courseTitle) === normTitle(unlockedCourseTitle))
+                subIds.some((cid) => unlockedAliases.includes(cid)) ||
+                (normTitle(unlockedCourseTitle) !== '' && subTitleNorms.includes(normTitle(unlockedCourseTitle)))
               ) {
                 matchedSub = sData;
               }
@@ -3035,12 +3072,18 @@ export default function App() {
       return;
     }
 
-    // Course Sub-Admins are strictly locked to their assigned courseId
-    let targetCourseId = isSubAdmin && subAdminSession ? subAdminSession.courseId : courseId;
+    // Course Sub-Admins can generate keys only for courses assigned under them
+    let targetCourseId = courseId;
+    if (isSubAdmin && subAdminSession) {
+      const assignedIds = getSubAdminCourseIds(subAdminSession);
+      if (!targetCourseId || !assignedIds.includes(targetCourseId)) {
+        targetCourseId = assignedIds[0] || subAdminSession.courseId;
+      }
+    }
     if (!targetCourseId && courses && courses.length > 0) {
       targetCourseId = courses[0].id;
     }
-    
+
     const selectedCourseData = courses.find(c => c.id === targetCourseId);
     const courseTitle = selectedCourseData
       ? selectedCourseData.title
@@ -3686,18 +3729,18 @@ export default function App() {
     }
   };
 
-  // Helper to verify key belongs to Sub-Admin's assigned course before mutation
+  // Helper to verify key belongs to any of the Sub-Admin's assigned courses before mutation
   const verifyKeyPermission = async (code: string): Promise<boolean> => {
     if (isMainAdmin) return true;
     if (!isSubAdmin || !subAdminSession) return false;
     const localKey = allActivationKeys.find(k => (k.code || k.id) === code);
     if (localKey) {
-      return localKey.courseId === subAdminSession.courseId;
+      return isCourseAssignedToSubAdmin(subAdminSession, localKey.courseId);
     }
     try {
       const snap = await getDoc(doc(db, 'activation_keys', code));
       if (snap.exists()) {
-        return snap.data()?.courseId === subAdminSession.courseId;
+        return isCourseAssignedToSubAdmin(subAdminSession, snap.data()?.courseId);
       }
     } catch {}
     return false;
@@ -4459,15 +4502,19 @@ export default function App() {
   const isMainAdmin = Boolean(isAdminActivated);
   const isSubAdmin = Boolean(!isMainAdmin && subAdminSession && subAdminSession.status === 'active');
   const isUserAdminSession = Boolean(isMainAdmin || isSubAdmin);
-  const subAdminAssignedCourse = useMemo(
-    () => (isSubAdmin && subAdminSession?.courseId ? courses.find(c => c.id === subAdminSession.courseId) : undefined),
-    [isSubAdmin, subAdminSession?.courseId, courses]
+  const subAdminCourseIds = useMemo(
+    () => (isSubAdmin ? getSubAdminCourseIds(subAdminSession) : []),
+    [isSubAdmin, subAdminSession]
+  );
+  const subAdminAssignedCourses = useMemo(
+    () => (isSubAdmin && subAdminCourseIds.length > 0 ? courses.filter(c => subAdminCourseIds.includes(c.id)) : []),
+    [isSubAdmin, subAdminCourseIds, courses]
   );
   const isCourseLiveEnabled = useCallback(
     (c?: Course | null) => Boolean(c && (c.includeLive === true || c.hasLiveSessions === true)),
     []
   );
-  const canSubAdminAccessLive = Boolean(isSubAdmin && isCourseLiveEnabled(subAdminAssignedCourse));
+  const canSubAdminAccessLive = Boolean(isSubAdmin && subAdminAssignedCourses.some(isCourseLiveEnabled));
   const activeLiveCourses = useMemo(
     () => courses.filter((c) => activeCourseIds.includes(c.id) && isCourseLiveEnabled(c)),
     [courses, activeCourseIds, isCourseLiveEnabled]
@@ -4482,8 +4529,8 @@ export default function App() {
     return liveSessions.filter((s) => liveIds.has(s.courseId) && s.status !== 'ended').length;
   }, [activeLiveCourses, liveSessions]);
   const canEditCourse = useCallback(
-    (courseId: string) => isMainAdmin || (isSubAdmin && subAdminSession?.courseId === courseId),
-    [isMainAdmin, isSubAdmin, subAdminSession?.courseId]
+    (courseId: string) => isMainAdmin || (isSubAdmin && isCourseAssignedToSubAdmin(subAdminSession, courseId)),
+    [isMainAdmin, isSubAdmin, subAdminSession]
   );
   const hasCourseActivated = activeCourseIds.length > 0;
   const isCourseActiveUser = Boolean(hasCourseActivated || isUserAdminSession);
@@ -4508,7 +4555,7 @@ export default function App() {
     return rawNotifications.filter((n) => {
       if (n.target === 'course_students') {
         if (isMainAdmin) return true;
-        if (isSubAdmin && subAdminSession?.courseId && n.courseId === subAdminSession.courseId) return true;
+        if (isSubAdmin && n.courseId && isCourseAssignedToSubAdmin(subAdminSession, n.courseId)) return true;
         if (!isUserAdminSession && n.courseId) {
           return activeCourseIds.includes(n.courseId) || activeCourseIds.includes('course-all');
         }
@@ -4519,7 +4566,7 @@ export default function App() {
       }
       return true;
     });
-  }, [rawNotifications, isMainAdmin, isSubAdmin, subAdminSession?.courseId, isUserAdminSession, activeCourseIds]);
+  }, [rawNotifications, isMainAdmin, isSubAdmin, subAdminSession, isUserAdminSession, activeCourseIds]);
 
   useEffect(() => {
     try {
@@ -4563,7 +4610,7 @@ export default function App() {
     const targetCourse = courses.find(c => c.id === data.courseId);
     const isAllowed = isMainAdmin || (
       isSubAdmin &&
-      subAdminSession?.courseId === data.courseId &&
+      isCourseAssignedToSubAdmin(subAdminSession, data.courseId) &&
       isCourseLiveEnabled(targetCourse)
     );
     if (!isAllowed) {
@@ -4640,7 +4687,7 @@ export default function App() {
 
   const handleDeleteLiveSession = useCallback(async (sessionId: string) => {
     const target = liveSessions.find(s => s.id === sessionId);
-    const isAllowed = isMainAdmin || (isSubAdmin && target && target.courseId === subAdminSession?.courseId);
+    const isAllowed = isMainAdmin || (isSubAdmin && target && isCourseAssignedToSubAdmin(subAdminSession, target.courseId));
     if (!isAllowed) {
       showToast('तपाईंलाई यो Live Session मेटाउने अनुमति छैन।', 'error');
       return;
@@ -4652,10 +4699,10 @@ export default function App() {
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `live_sessions/${sessionId}`);
     }
-  }, [liveSessions, isMainAdmin, isSubAdmin, subAdminSession?.courseId, showToast]);
+  }, [liveSessions, isMainAdmin, isSubAdmin, subAdminSession, showToast]);
 
   const handleUpdateLiveSessionStatus = useCallback(async (session: LiveSession, nextStatus: 'live' | 'scheduled' | 'ended') => {
-    const isAllowed = isMainAdmin || (isSubAdmin && session.courseId === subAdminSession?.courseId);
+    const isAllowed = isMainAdmin || (isSubAdmin && isCourseAssignedToSubAdmin(subAdminSession, session.courseId));
     if (!isAllowed) {
       showToast('Permission denied.', 'error');
       return;
@@ -4672,7 +4719,7 @@ export default function App() {
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `live_sessions/${session.id}`);
     }
-  }, [isMainAdmin, isSubAdmin, subAdminSession?.courseId, showToast]);
+  }, [isMainAdmin, isSubAdmin, subAdminSession, showToast]);
   const askUnreadCount = isMainAdmin ? adminUnreadCount : isSubAdmin ? subAdminUnreadCount : studentUnreadCount;
   const hasAskUnread = askUnreadCount > 0;
   const askBadgeText = askUnreadCount > 99 ? '99+' : String(askUnreadCount);
@@ -4923,13 +4970,18 @@ export default function App() {
       activeSubs
         .filter(s => {
           if (expandedCourseIds.has('course-all')) return true;
-          if (expandedCourseIds.has(s.courseId)) return true;
+          const subIds = getSubAdminCourseIds(s);
+          if (subIds.some(cid => expandedCourseIds.has(cid))) return true;
+          const subTitleNorms = [
+            normTitle(s.courseTitle),
+            ...(Array.isArray(s.courseTitles) ? s.courseTitles.map(normTitle) : []),
+          ].filter(Boolean);
           const matchingCourse = courses.find(
-            c => expandedCourseIds.has(c.id) && normTitle(c.title) !== '' && normTitle(c.title) === normTitle(s.courseTitle)
+            c => expandedCourseIds.has(c.id) && normTitle(c.title) !== '' && subTitleNorms.includes(normTitle(c.title))
           );
           if (matchingCourse) return true;
           return userActivationKeys.some(
-            (k: any) => k?.courseTitle && normTitle(k.courseTitle) === normTitle(s.courseTitle)
+            (k: any) => k?.courseTitle && subTitleNorms.includes(normTitle(k.courseTitle))
           );
         })
         .map(s => getSubAdminPublicProfileId(s))
@@ -6712,7 +6764,7 @@ export default function App() {
             (() => {
               const activeCourses = courses.filter((course) => {
                 if (activeCourseIds.includes(course.id)) return true;
-                if (isSubAdmin && subAdminSession?.courseId === course.id) return true;
+                if (isSubAdmin && isCourseAssignedToSubAdmin(subAdminSession, course.id)) return true;
                 return false;
               });
               if (activeCourses.length > 0) {
@@ -6769,7 +6821,7 @@ export default function App() {
                           <div className="space-y-2 text-left">
                             <div className="flex items-center gap-2 flex-wrap">
                               <span className="bg-emerald-500/15 text-emerald-400 text-[10px] font-black uppercase tracking-wider px-2.5 py-1 rounded-md border border-emerald-500/30 font-sans">
-                                {isSubAdmin && subAdminSession?.courseId === currentClassroomCourse.id
+                                {isSubAdmin && isCourseAssignedToSubAdmin(subAdminSession, currentClassroomCourse.id)
                                   ? '🛡️ Sub-Admin Course Manager'
                                   : '🟢 Active Program'}
                               </span>
@@ -7728,7 +7780,7 @@ export default function App() {
                             🎓 Go to Course
                             <ArrowRight className="w-4 h-4" />
                           </button>
-                        ) : (isSubAdmin && subAdminSession?.courseId === course.id) ? (
+                        ) : (isSubAdmin && isCourseAssignedToSubAdmin(subAdminSession, course.id)) ? (
                           <button
                             onClick={() => {
                               setSelectedClassroomCourseId(course.id);
