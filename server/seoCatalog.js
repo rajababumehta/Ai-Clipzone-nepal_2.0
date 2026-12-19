@@ -2470,11 +2470,15 @@ export async function injectRouteSeoMeta(html, pathname, origin = DEFAULT_PUBLIC
       </div>
     </nav>`;
 
-  const privateLoadingShellHtml = `<div id="root"><div id="hamrolms-ssr-shell" style="min-height:100vh;background:#000000;color:#f4f4f5;font-family:'Plus Jakarta Sans',Inter,system-ui,sans-serif;display:flex;flex-direction:column;justify-content:space-between;">${ssrHeaderHtml}<main style="flex:1;display:flex;flex-direction:column;width:100%;max-width:960px;margin:0 auto;padding:24px 16px;box-sizing:border-box;"><div style="background:#09090b;border:1px solid #27272a;border-radius:24px;padding:32px 24px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;min-height:220px;" aria-busy="true"><div style="height:18px;width:180px;background:#27272a;border-radius:8px;"></div><div style="height:12px;width:240px;background:#18181b;border-radius:6px;"></div></div></main>${ssrBottomNavHtml}</div></div>`;
+  const minimalBootLoaderHtml = `<div id="root"><div id="hamrolms-boot-loader" style="min-height:100vh;background:#000000;color:#f4f4f5;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;"><style>@keyframes hamrolms-boot-spin{to{transform:rotate(360deg)}}</style><img src="${escapeHtmlAttr(ssrLogoSrc)}" alt="${brandName}" width="160" height="48" referrerpolicy="no-referrer" onerror="if(!this.dataset.fb){this.dataset.fb='1';this.src='/logo.webp';}" style="height:44px;width:auto;max-width:180px;object-fit:contain;display:block;" /><div aria-hidden="true" style="width:26px;height:26px;border-radius:9999px;border:2.5px solid rgba(59,130,246,0.2);border-top-color:#3b82f6;animation:hamrolms-boot-spin 0.75s linear infinite;"></div></div></div>`;
 
-  const ssrShellHtml = parsed.isPublicIndexable
-    ? `<div id="root"><div id="hamrolms-ssr-shell" style="min-height:100vh;background:#000000;color:#f4f4f5;font-family:'Plus Jakarta Sans',Inter,system-ui,sans-serif;display:flex;flex-direction:column;justify-content:space-between;">${ssrHeaderHtml}<main style="flex:1;display:flex;flex-direction:column;width:100%;max-width:1600px;margin:0 auto;padding:6px 12px 0 12px;box-sizing:border-box;">${ssrMainInnerHtml}</main>${ssrBottomNavHtml}</div></div>`
-    : privateLoadingShellHtml;
+  const ssrShellHtml = minimalBootLoaderHtml;
+  const ssrNoscriptHtml =
+    parsed.isPublicIndexable &&
+    ssrMainInnerHtml &&
+    (courses.length > 0 || (parsed.view !== 'home' && parsed.view !== 'courses'))
+      ? `<noscript><div style="max-width:960px;margin:24px auto;padding:24px;font-family:sans-serif;color:#f4f4f5;">${ssrMainInnerHtml}<nav aria-label="Main Navigation" style="margin-top:24px;"><a href="/" style="color:#60a5fa;margin-right:16px;">Home</a><a href="/courses" style="color:#60a5fa;margin-right:16px;">Course</a><a href="/about-us" style="color:#60a5fa;margin-right:16px;">About Us</a><a href="/learn" style="color:#60a5fa;margin-right:16px;">Learn. Apply. Grow.</a><a href="/instructors" style="color:#60a5fa;margin-right:16px;">Instructors</a><a href="/privacy-policy" style="color:#60a5fa;margin-right:16px;">Privacy Policy</a><a href="/terms" style="color:#60a5fa;">Terms of Use</a></nav></div></noscript>`
+      : '';
 
   let updated = html;
   updated = updated.replace(/<html lang="[^"]*"/i, `<html lang="${escapeHtmlAttr(dict.htmlLang)}"`);
@@ -2555,7 +2559,10 @@ export async function injectRouteSeoMeta(html, pathname, origin = DEFAULT_PUBLIC
     /<meta name="twitter:image:alt" content="[^"]*"\s*\/?>/i,
     `<meta name="twitter:image:alt" content="${escapeHtmlAttr(ogImageAlt)}" />`
   );
-  updated = updated.replace(/<div id="root"><\/div>/i, ssrShellHtml);
+  updated = updated.replace(/<div id="root"><\/div>/i, () => ssrShellHtml);
+  if (ssrNoscriptHtml) {
+    updated = updated.replace(/<noscript>[\s\S]*?<\/noscript>/i, () => ssrNoscriptHtml);
+  }
 
   const bootstrapScript = `<script id="hamrolms-bootstrap">window.__HAMROLMS_BOOTSTRAP__=${JSON.stringify({
     courses,

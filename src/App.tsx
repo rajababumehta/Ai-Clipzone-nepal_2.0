@@ -690,7 +690,7 @@ export default function App() {
     };
   }, []);
 
-  // Dynamic Courses state - hydrate ONLY from verified Firestore-synced cache; never pre-seed hardcoded defaults before DB loads
+  // Dynamic Courses state - hydrate from verified live SSR bootstrap or synced localStorage cache; never pre-seed hardcoded defaults
   const [courses, setCourses] = useState<Course[]>(() => {
     const deletedIds: string[] = (() => {
       try {
@@ -700,33 +700,47 @@ export default function App() {
       }
     })();
 
+    const normalizeList = (rawList: Course[]) =>
+      rawList
+        .filter((c) => c && c.id && !deletedIds.includes(c.id))
+        .map((c, index) => ({
+          ...c,
+          id: c.id === 'al-master-class-course-by-al-clipzone' ? 'Ai master class course by Ai clipzone' : c.id,
+          title: normalizeLegacyBrandText(c.title) || c.title,
+          message: c.message ? normalizeLegacyBrandText(c.message) : c.message,
+          certificateInstituteName: c.certificateInstituteName ? normalizeLegacyBrandText(c.certificateInstituteName) : c.certificateInstituteName,
+          certificateCeoName: c.certificateCeoName ? normalizeLegacyBrandText(c.certificateCeoName) : c.certificateCeoName,
+          certificateSealText: c.certificateSealText ? normalizeLegacyBrandText(c.certificateSealText) : c.certificateSealText,
+          order: typeof c.order === 'number' ? c.order : index,
+        }))
+        .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+
+    // 1. Live SSR bootstrap payload (instant first paint for first-time visitors when server has live data)
+    try {
+      const boot = (window as unknown as { __HAMROLMS_BOOTSTRAP__?: { liveFetched?: boolean; courses?: Course[] } }).__HAMROLMS_BOOTSTRAP__;
+      if (boot && boot.liveFetched === true && Array.isArray(boot.courses) && boot.courses.length > 0) {
+        const sanitized = normalizeList(boot.courses);
+        if (sanitized.length > 0) {
+          return sanitized;
+        }
+      }
+    } catch {}
+
+    // 2. Verified synced localStorage cache (instant paint for returning visitors)
     try {
       const isInitialized = localStorage.getItem('clipzone_courses_initialized') === 'true';
       const cached = localStorage.getItem('clipzone_dynamic_courses');
       if (isInitialized && cached) {
         const parsed: Course[] = JSON.parse(cached);
         if (Array.isArray(parsed) && parsed.length > 0) {
-          const activeList = parsed.filter(c => c && c.id && !deletedIds.includes(c.id));
-          if (activeList.length > 0) {
-            const sanitized = activeList
-              .map((c, index) => ({
-                ...c,
-                id: c.id === 'al-master-class-course-by-al-clipzone' ? 'Ai master class course by Ai clipzone' : c.id,
-                title: normalizeLegacyBrandText(c.title) || c.title,
-                message: c.message ? normalizeLegacyBrandText(c.message) : c.message,
-                certificateInstituteName: c.certificateInstituteName ? normalizeLegacyBrandText(c.certificateInstituteName) : c.certificateInstituteName,
-                certificateCeoName: c.certificateCeoName ? normalizeLegacyBrandText(c.certificateCeoName) : c.certificateCeoName,
-                certificateSealText: c.certificateSealText ? normalizeLegacyBrandText(c.certificateSealText) : c.certificateSealText,
-                order: typeof c.order === 'number' ? c.order : index
-              }))
-              .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+          const sanitized = normalizeList(parsed);
+          if (sanitized.length > 0) {
             return sanitized;
           }
         }
       }
     } catch (e) {}
 
-    // Start empty so loading skeleton shows immediately until Firestore returns the full dynamic catalog
     return [];
   });
 
@@ -746,6 +760,12 @@ export default function App() {
 
   // Course loading & error states from database
   const [isCoursesLoading, setIsCoursesLoading] = useState<boolean>(() => {
+    try {
+      const boot = (window as unknown as { __HAMROLMS_BOOTSTRAP__?: { liveFetched?: boolean; courses?: Course[] } }).__HAMROLMS_BOOTSTRAP__;
+      if (boot && boot.liveFetched === true && Array.isArray(boot.courses) && boot.courses.length > 0) {
+        return false;
+      }
+    } catch {}
     try {
       const isInitialized = localStorage.getItem('clipzone_courses_initialized') === 'true';
       const cached = localStorage.getItem('clipzone_dynamic_courses');
