@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { X, Download, ExternalLink, FileText, Maximize2, Minimize2, Sparkles, BookOpen } from 'lucide-react';
-import { getDirectPdfViewerUrl, getDirectPdfDownloadUrl } from '../pdfUtils';
+import { X, BookOpen } from 'lucide-react';
+import { getDirectPdfViewerUrl } from '../pdfUtils';
 
 export interface PdfViewerModalProps {
   isOpen: boolean;
@@ -30,7 +30,6 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
   fileSize,
   courseTitle
 }) => {
-  const [isFullscreen, setIsFullscreen] = useState(true);
   const [isLoading, setIsLoading] = useState(true);
 
   const activePdf = pdf || (pdfUrl ? {
@@ -45,13 +44,9 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
 
   const directViewerUrl = getDirectPdfViewerUrl(activePdf.pdfUrl);
 
-  const toggleFullscreen = () => {
-    setIsFullscreen(prev => !prev);
-  };
-
   return (
     <AnimatePresence>
-      <div className={`fixed inset-0 z-[3000] flex items-center justify-center ${isFullscreen ? 'p-0' : 'p-2 sm:p-4 md:p-6'}`}>
+      <div className="fixed inset-0 z-[3000] flex items-center justify-center p-0">
         {/* Backdrop */}
         <motion.div
           initial={{ opacity: 0 }}
@@ -67,72 +62,8 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
           animate={{ opacity: 1, scale: 1, y: 0 }}
           exit={{ opacity: 0, scale: 0.95, y: 15 }}
           transition={{ duration: 0.2 }}
-          className={`relative z-10 w-full bg-slate-900 border border-slate-800 shadow-2xl flex flex-col overflow-hidden transition-all duration-300 ${
-            isFullscreen ? 'h-screen w-screen max-w-none rounded-none' : 'h-[92vh] max-w-5xl rounded-2xl md:rounded-3xl'
-          }`}
+          className="relative z-10 w-full bg-slate-900 border border-slate-800 shadow-2xl flex flex-col overflow-hidden transition-all duration-300 h-screen w-screen max-w-none rounded-none"
         >
-          {/* Header Bar */}
-          <div className="bg-slate-950/95 border-b border-slate-800/90 px-4 py-3 sm:px-6 sm:py-3.5 flex items-center justify-between gap-3 text-white shrink-0">
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="w-10 h-10 rounded-xl bg-purple-600/20 text-purple-400 border border-purple-500/30 flex items-center justify-center shrink-0 shadow-inner">
-                <FileText className="w-5 h-5" />
-              </div>
-              <div className="min-w-0 text-left">
-                <div className="flex items-center gap-2 flex-wrap">
-                  {activePdf.chapterTitle && (
-                    <span className="text-[10px] bg-purple-500/20 text-purple-300 font-bold px-2 py-0.5 rounded-md border border-purple-500/30 truncate max-w-[200px]">
-                      📁 {activePdf.chapterTitle}
-                    </span>
-                  )}
-                  {activePdf.fileSize && (
-                    <span className="text-[10px] bg-slate-800 text-slate-400 font-medium px-2 py-0.5 rounded-md border border-slate-700">
-                      📄 {activePdf.fileSize}
-                    </span>
-                  )}
-                  <span className="text-[10px] bg-emerald-500/20 text-emerald-300 font-black px-2 py-0.5 rounded-md border border-emerald-500/30 flex items-center gap-1">
-                    <Maximize2 className="w-3 h-3" /> Full Screen Reader
-                  </span>
-                </div>
-                <h3 className="text-sm sm:text-base font-black text-white truncate tracking-tight mt-0.5" title={activePdf.title}>
-                  {activePdf.title}
-                </h3>
-              </div>
-            </div>
-
-            {/* Header Action Buttons */}
-            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-              {/* Fullscreen Toggle */}
-              <button
-                type="button"
-                onClick={toggleFullscreen}
-                className="p-2 text-slate-300 hover:text-white hover:bg-slate-800 rounded-xl transition cursor-pointer flex items-center gap-1.5 text-xs font-bold bg-slate-800/80 border border-slate-700"
-                title={isFullscreen ? "Exit Fullscreen" : "Fullscreen View"}
-              >
-                {isFullscreen ? (
-                  <>
-                    <Minimize2 className="w-4 h-4 text-purple-400" />
-                    <span className="hidden sm:inline">Exit Fullscreen</span>
-                  </>
-                ) : (
-                  <>
-                    <Maximize2 className="w-4 h-4 text-purple-400" />
-                    <span className="hidden sm:inline">Fullscreen</span>
-                  </>
-                )}
-              </button>
-
-              {/* Close Button */}
-              <button
-                type="button"
-                onClick={onClose}
-                className="p-2 text-slate-400 hover:text-rose-400 hover:bg-rose-950/40 rounded-xl transition cursor-pointer"
-                title="Close PDF Viewer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-          </div>
-
           {/* Sub-info banner */}
           <div className="bg-purple-950/40 border-b border-purple-800/30 px-4 py-1.5 text-left text-[11px] text-purple-200 flex items-center justify-between gap-2 shrink-0">
             <div className="flex items-center gap-2 overflow-hidden">
@@ -142,9 +73,20 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
                 Full Screen View: Read and zoom your study material securely directly in the reader.
               </span>
             </div>
-            <span className="text-[10px] text-purple-300 font-bold shrink-0 flex items-center gap-1">
-              🔒 Read-Only Document
-            </span>
+            <div className="flex items-center gap-2 shrink-0">
+              <span className="text-[10px] text-purple-300 font-bold flex items-center gap-1">
+                🔒 Read-Only Document
+              </span>
+              <button
+                type="button"
+                onClick={onClose}
+                className="p-1 text-slate-300 hover:text-rose-400 hover:bg-rose-950/40 rounded-lg transition cursor-pointer"
+                title="Close PDF Viewer"
+                aria-label="Close PDF Viewer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
           </div>
 
           {/* PDF Viewer Body with Iframe */}

@@ -7206,26 +7206,6 @@ export default function App() {
                               </div>
                             )}
 
-                            {/* Direct Access Notification Banner */}
-                            <div className="bg-zinc-900 border border-blue-500/25 rounded-2xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-left">
-                              <div className="flex items-center gap-3">
-                                <div className="w-10 h-10 rounded-xl bg-blue-500/15 border border-blue-500/30 text-blue-400 flex items-center justify-center shrink-0">
-                                  <FileText className="w-5 h-5" />
-                                </div>
-                                <div>
-                                  <h5 className="text-xs font-black text-white">
-                                    Google Drive PDF अध्ययन सामग्री (Direct Notes Viewer)
-                                  </h5>
-                                  <p className="text-[11px] text-zinc-400 font-medium mt-0.5">
-                                    विद्यार्थीहरूले Google Drive लगइन नगरिकनै सिधै पढ्न वा सुरक्षित डाउनलोड गर्न सक्छन्।
-                                  </p>
-                                </div>
-                              </div>
-                              <span className="inline-flex items-center gap-1 text-[10px] bg-emerald-950/80 text-emerald-300 font-black px-2.5 py-1 rounded-full border border-emerald-500/40 shrink-0">
-                                🟢 No Login Required
-                              </span>
-                            </div>
-
                             {/* PDF List */}
                             {(currentClassroomCourse.pdfs && currentClassroomCourse.pdfs.length > 0) ? (
                               <div className="space-y-3">
@@ -7235,53 +7215,37 @@ export default function App() {
                                     <motion.div
                                       key={pidx}
                                       whileHover={{ scale: 1.005, x: 2 }}
-                                      className="bg-zinc-950/80 hover:bg-zinc-900 border border-zinc-800/80 hover:border-blue-500/40 rounded-2xl p-3.5 sm:p-4 transition-all duration-150 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-left shadow-md"
+                                      onClick={() => {
+                                        setSelectedPdfForView({
+                                          title: pdf.title,
+                                          pdfUrl: pdf.pdfUrl,
+                                          chapterTitle: pdf.chapterTitle,
+                                          fileSize: pdf.fileSize,
+                                          courseTitle: currentClassroomCourse.title
+                                        });
+                                        showToast(`Opening Full Screen PDF: ${pdf.title}`, 'info');
+                                      }}
+                                      className="bg-zinc-950/80 hover:bg-zinc-900 border border-zinc-800/80 hover:border-blue-500/40 rounded-2xl p-3.5 sm:p-4 cursor-pointer transition-all duration-150 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-left shadow-md"
                                     >
                                       {/* Left: Document icon & details */}
-                                      <div className="flex items-start sm:items-center gap-3.5 min-w-0 flex-1">
-                                        <div className="w-11 h-11 border border-blue-500/30 bg-blue-500/10 rounded-xl flex items-center justify-center shrink-0 text-blue-400 mt-0.5 sm:mt-0">
+                                      <div className="flex items-center gap-3.5 min-w-0 flex-1">
+                                        <div className="w-11 h-11 border border-blue-500/30 bg-blue-500/10 rounded-xl flex items-center justify-center shrink-0 text-blue-400">
                                           <FileText className="w-5 h-5" />
                                         </div>
                                         <div className="min-w-0 flex-1">
-                                          {pdf.chapterTitle && (
-                                            <span className="text-[10px] text-blue-300 bg-blue-500/15 font-bold px-2 py-0.5 rounded border border-blue-500/30 inline-block mb-1">
-                                              📁 {pdf.chapterTitle}
-                                            </span>
-                                          )}
                                           <h5 className="text-xs sm:text-sm font-black text-zinc-100 hover:text-blue-300 transition leading-snug">
                                             {pdf.title}
                                           </h5>
-                                          <div className="flex items-center gap-2 mt-1 text-[10px] text-zinc-400 font-medium">
-                                            {pdf.fileSize && <span>📄 {pdf.fileSize}</span>}
-                                            <span>•</span>
-                                            <span className="text-emerald-400 font-bold">Direct Access PDF</span>
-                                          </div>
                                         </div>
                                       </div>
 
-                                      {/* Right: Action Buttons */}
-                                      <div className="flex flex-wrap items-center gap-2 shrink-0 self-end sm:self-center">
-                                        {/* Direct In-App Fullscreen Viewer */}
-                                        <button
-                                          type="button"
-                                          onClick={() => {
-                                            setSelectedPdfForView({
-                                              title: pdf.title,
-                                              pdfUrl: pdf.pdfUrl,
-                                              chapterTitle: pdf.chapterTitle,
-                                              fileSize: pdf.fileSize,
-                                              courseTitle: currentClassroomCourse.title
-                                            });
-                                            showToast(`Opening Full Screen PDF: ${pdf.title}`, 'info');
-                                          }}
-                                          className="bg-blue-600 hover:bg-blue-500 text-white text-xs font-black px-4 py-2.5 rounded-xl transition flex items-center gap-2 shadow-md shadow-blue-500/20 cursor-pointer"
+                                      {/* Right: Admin Action Buttons */}
+                                      {canManageCourseMedia && (
+                                        <div
+                                          className="flex flex-wrap items-center gap-2 shrink-0 self-end sm:self-center"
+                                          onClick={(e) => e.stopPropagation()}
                                         >
-                                          <Maximize2 className="w-4 h-4" />
-                                          <span>Full Screen मा पढ्नुहोस्</span>
-                                        </button>
-
-                                        {canManageCourseMedia && (
-                                          isConfirmingRemove ? (
+                                          {isConfirmingRemove ? (
                                             <>
                                               <button
                                                 type="button"
@@ -7309,9 +7273,9 @@ export default function App() {
                                               <Trash2 className="w-3.5 h-3.5" />
                                               <span>Remove</span>
                                             </button>
-                                          )
-                                        )}
-                                      </div>
+                                          )}
+                                        </div>
+                                      )}
                                     </motion.div>
                                   );
                                 })}
