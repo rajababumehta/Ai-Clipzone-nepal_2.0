@@ -7008,19 +7008,9 @@ export default function App() {
 
                                       {/* Center: Text Info */}
                                       <div className="flex-1 min-w-0">
-                                        {video.chapterTitle && (
-                                          <span className="text-[10px] text-blue-300 bg-blue-500/10 font-bold px-2 py-0.5 rounded border border-blue-500/20 inline-block mb-1">
-                                            {video.chapterTitle}
-                                          </span>
-                                        )}
                                         <h5 className="text-xs sm:text-base font-bold text-zinc-100 group-hover:text-blue-300 transition-colors leading-snug font-sans">
                                           {video.title}
                                         </h5>
-                                        {video.duration && (
-                                          <span className="text-[10px] sm:text-xs text-zinc-400 font-sans font-medium">
-                                            ⏱️ {video.duration} mins
-                                          </span>
-                                        )}
                                       </div>
                                     </div>
 
