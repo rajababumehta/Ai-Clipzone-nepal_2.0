@@ -6824,59 +6824,8 @@ export default function App() {
                         animate={{ opacity: 1, y: 0 }}
                         className="bg-black border border-zinc-800 rounded-3xl p-5 sm:p-8 md:p-10 shadow-2xl relative overflow-hidden text-zinc-100"
                       >
-                        {/* Course Header Banner */}
-                        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-6 border-b border-zinc-800/80">
-                          <div className="space-y-2 text-left">
-                            <div className="flex items-center gap-2 flex-wrap">
-                              <span className="bg-emerald-500/15 text-emerald-400 text-[10px] font-black uppercase tracking-wider px-2.5 py-1 rounded-md border border-emerald-500/30 font-sans">
-                                {isSubAdmin && isCourseAssignedToSubAdmin(subAdminSession, currentClassroomCourse.id)
-                                  ? '🛡️ Sub-Admin Course Manager'
-                                  : '🟢 Active Program'}
-                              </span>
-                              <span className="text-xs text-zinc-400 font-bold font-sans">({activePlaylist.length} Total Lectures)</span>
-                            </div>
-                            <h4 className="text-xl md:text-2xl font-black text-white tracking-tight leading-tight font-sans">
-                              {currentClassroomCourse.title}
-                            </h4>
-                            <p className="text-xs text-zinc-400 font-medium font-sans">
-                              {canManageCourseMedia
-                                ? 'भिडियो र PDF हरू सिधै यही Course Page बाट थप्न वा हटाउन सक्नुहुन्छ।'
-                                : 'कुनै पनि भिडियोमा क्लिक गरी सिधै Full Screen मा हेरेर सिक्न सुरु गर्नुहोस्!'}
-                            </p>
-                          </div>
-
-                          <div className="flex flex-wrap items-center gap-2">
-                            {!isCourseLiveEnabled(currentClassroomCourse) && !secondaryCourseIds.includes(currentClassroomCourse.id) && currentClassroomCourse.includeCertificate !== false && (
-                              <button
-                                onClick={() => handleOpenStudentCertificate(currentClassroomCourse.id)}
-                                className="bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white text-xs font-black px-4 py-2.5 rounded-xl transition shadow-lg shadow-blue-500/20 flex items-center gap-1.5 cursor-pointer font-sans active:scale-95"
-                                title="Download / View Course Certificate"
-                              >
-                                📜 Course Certificate
-                              </button>
-                            )}
-
-                            {isMainAdmin && (
-                              <div className="flex gap-2">
-                                <button
-                                  onClick={() => handleEditCourseClick(currentClassroomCourse)}
-                                  className="bg-zinc-900 border border-zinc-700 hover:bg-zinc-800 text-blue-300 text-xs font-black px-4 py-2.5 rounded-xl transition shadow-xs flex items-center gap-1.5 cursor-pointer font-sans"
-                                >
-                                  ✏️ Edit Playlist & Videos
-                                </button>
-                                <button
-                                  onClick={() => handlePromptDeleteCourse(currentClassroomCourse.id)}
-                                  className="bg-rose-600 hover:bg-rose-700 text-white text-xs font-black px-4 py-2.5 rounded-xl transition shadow-xs flex items-center gap-1.5 cursor-pointer font-sans"
-                                >
-                                  🗑️ Delete
-                                </button>
-                              </div>
-                            )}
-                          </div>
-                        </div>
-
                         {/* Classroom Tab Switcher: Videos vs PDFs & Notes */}
-                        <div className="flex items-center gap-2 mt-6 border-b border-zinc-800/80 pb-3 overflow-x-auto">
+                        <div className="flex items-center gap-2 border-b border-zinc-800/80 pb-3 overflow-x-auto">
                           <button
                             type="button"
                             onClick={() => setClassroomTab('videos')}
@@ -6886,7 +6835,7 @@ export default function App() {
                                 : 'bg-zinc-900 hover:bg-zinc-800 text-zinc-300 border border-zinc-800'
                             }`}
                           >
-                            <span>🎬 भिडियो कक्षाहरू (Videos)</span>
+                            <span>Video</span>
                             <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${classroomTab === 'videos' ? 'bg-zinc-950 text-blue-300' : 'bg-zinc-800 text-zinc-400'}`}>
                               {activePlaylist.length}
                             </span>
@@ -6901,8 +6850,7 @@ export default function App() {
                                 : 'bg-zinc-900 hover:bg-zinc-800 text-zinc-300 border border-zinc-800'
                             }`}
                           >
-                            <FileText className="w-3.5 h-3.5" />
-                            <span>📕 अध्ययन सामग्री र PDF नोटहरू (PDFs & Notes)</span>
+                            <span>PDF</span>
                             <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${classroomTab === 'pdfs' ? 'bg-zinc-950 text-blue-300' : 'bg-zinc-800 text-zinc-400'}`}>
                               {currentClassroomCourse.pdfs?.length || 0}
                             </span>
