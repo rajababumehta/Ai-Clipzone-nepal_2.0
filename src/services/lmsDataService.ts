@@ -121,7 +121,7 @@ function writeNotificationsToStorage(items: PushNotificationItem[]): void {
 }
 
 export function invalidateNotificationsCache(): void {
-  memoryCache.delete('notifications:latest');
+  invalidateCachePrefix('notifications:latest');
 }
 
 export function invalidateLiveSessionsCache(): void {

@@ -1019,6 +1019,10 @@ export default function App() {
     if (sanitized.length === 0) {
       return { loaded: false, quotaCooldownActive };
     }
+    // Never overwrite courses already loaded from live Firestore (which include full videos/PDFs and hidden courses)
+    if (hasLoadedCoursesRef.current) {
+      return { loaded: true, quotaCooldownActive };
+    }
     setCourses(sanitized);
     hasLoadedCoursesRef.current = true;
     setCoursesLoadError(null);
@@ -1045,20 +1049,14 @@ export default function App() {
     }
     setCoursesLoadError(null);
 
-    // For public/student users (or when quota cooldown is active), check CDN catalog cache before hitting Firestore
-    if (isFirestoreQuotaCooldownActive() || (!isAdminActivated && subAdminSession?.status !== 'active')) {
-      const fallback = await loadCoursesFromPublicCatalogFallback(isFirestoreQuotaCooldownActive() ? 3500 : 4500);
-      if (fallback.loaded) {
-        setIsCoursesLoading(false);
-        return;
+    // If quota cooldown is active, skip Firestore and rely on server CDN catalog cache
+    if (isFirestoreQuotaCooldownActive()) {
+      const fallback = await loadCoursesFromPublicCatalogFallback(3500);
+      if (!fallback.loaded && !hasLoadedCoursesRef.current) {
+        setCoursesLoadError(QUOTA_COURSES_ERROR_MSG);
       }
-      if (isFirestoreQuotaCooldownActive()) {
-        if (!hasLoadedCoursesRef.current) {
-          setCoursesLoadError(QUOTA_COURSES_ERROR_MSG);
-        }
-        setIsCoursesLoading(false);
-        return;
-      }
+      setIsCoursesLoading(false);
+      return;
     }
 
     try {
@@ -1155,12 +1153,11 @@ export default function App() {
     }
   }, [isAdminActivated, subAdminSession?.status, loadCoursesFromPublicCatalogFallback, processCourseSnapshotDocs, sanitizeCourseRecord]);
 
-  // Public catalog hydration via CDN (/api/public-catalog) — 0 Firestore reads for anonymous visitors!
-  // Realtime courses listener is attached ONLY for active Main Admin / Sub-Admin sessions.
+  // Hydrate settings/FAQs/payment QR/sub-admins/live sessions via CDN (/api/public-catalog)
+  // AND attach live Firestore courses listener so all courses (including hidden ones & full video/PDF URLs) load reliably.
   useEffect(() => {
     let isActive = true;
 
-    // Always hydrate public courses, settings, FAQs, payment QR, sub-admin profiles, and live sessions from single cached CDN call
     void loadCoursesFromPublicCatalogFallback(3500).then((fallback) => {
       if (!isActive) return;
       if (!fallback.loaded && fallback.quotaCooldownActive && !hasLoadedCoursesRef.current) {
@@ -1171,8 +1168,7 @@ export default function App() {
       }
     });
 
-    const isAdminViewer = Boolean(isAdminActivated || subAdminSession?.status === 'active');
-    if (!isAdminViewer || isFirestoreQuotaCooldownActive()) {
+    if (isFirestoreQuotaCooldownActive()) {
       return () => {
         isActive = false;
       };
@@ -7979,18 +7975,7 @@ export default function App() {
             {/* Home Semantic Footer */}
             {currentView === 'home' && (
               <footer className="mt-12 pt-8 pb-4 border-t border-zinc-900 text-center sm:text-left">
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-6 text-xs text-zinc-400">
-                  <div className="space-y-1.5">
-                    <p className="text-sm font-black text-white">{siteSettings.instituteName || 'HamroLms'}</p>
-                    <p className="leading-relaxed text-zinc-400">
-                      Practical online courses in AI tools, video editing, graphic design, YouTube growth, and web development across Nepal.
-                    </p>
-                  </div>
-                  <div className="space-y-1.5">
-                    <p className="text-xs font-bold uppercase tracking-wider text-zinc-300">Location &amp; Credentials</p>
-                    <p>Birgunj, Madhesh Province, Nepal</p>
-                    <p>Verified QR Digital Certificates • Lifetime Access</p>
-                  </div>
+                <div className="grid grid-cols-1 gap-6 text-xs text-zinc-400">
                   <div className="space-y-1.5">
                     <p className="text-xs font-bold uppercase tracking-wider text-zinc-300">Official Support</p>
                     <p>Email: {siteSettings.supportEmail || 'support.hamrolms@gmail.com'}</p>
