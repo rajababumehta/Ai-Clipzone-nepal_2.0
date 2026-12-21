@@ -144,10 +144,30 @@ if (
   void testConnection();
 }
 
+const QUOTA_COOLDOWN_KEY = 'hamrolms_quota_cooldown_until';
 let quotaExceededUntil = 0;
+try {
+  if (typeof sessionStorage !== 'undefined') {
+    const stored = Number(sessionStorage.getItem(QUOTA_COOLDOWN_KEY) || 0);
+    if (stored > Date.now()) {
+      quotaExceededUntil = stored;
+    }
+  }
+} catch {}
 
 export function isFirestoreQuotaCooldownActive(): boolean {
-  return Date.now() < quotaExceededUntil;
+  if (Date.now() >= quotaExceededUntil) {
+    if (quotaExceededUntil > 0) {
+      quotaExceededUntil = 0;
+      try {
+        if (typeof sessionStorage !== 'undefined') {
+          sessionStorage.removeItem(QUOTA_COOLDOWN_KEY);
+        }
+      } catch {}
+    }
+    return false;
+  }
+  return true;
 }
 
 export function isFirestoreQuotaError(error: unknown): boolean {
@@ -164,24 +184,81 @@ export function isFirestoreQuotaError(error: unknown): boolean {
 }
 
 export function markFirestoreQuotaExceeded(cooldownMs = 5 * 60 * 1000): void {
-  quotaExceededUntil = Date.now() + cooldownMs;
+  const nextUntil = Date.now() + cooldownMs;
+  if (nextUntil > quotaExceededUntil) {
+    quotaExceededUntil = nextUntil;
+    try {
+      if (typeof sessionStorage !== 'undefined') {
+        sessionStorage.setItem(QUOTA_COOLDOWN_KEY, String(quotaExceededUntil));
+      }
+    } catch {}
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+      try {
+        window.dispatchEvent(
+          new CustomEvent('hamrolms:quota-cooldown', {
+            detail: { until: quotaExceededUntil },
+          })
+        );
+      } catch {}
+    }
+  }
 }
 
-export async function fetchServerPublicCatalog(timeoutMs = 3000): Promise<Record<string, any> | null> {
+const PUBLIC_CATALOG_CLIENT_TTL_MS = 60_000;
+let cachedPublicCatalogData: Record<string, any> | null = null;
+let cachedPublicCatalogAt = 0;
+let inflightPublicCatalogPromise: Promise<Record<string, any> | null> | null = null;
+
+export function invalidateServerPublicCatalogCache(): void {
+  cachedPublicCatalogData = null;
+  cachedPublicCatalogAt = 0;
+}
+
+export async function fetchServerPublicCatalog(
+  timeoutMs = 3000,
+  options?: { forceFresh?: boolean }
+): Promise<Record<string, any> | null> {
   if (typeof fetch !== 'function') return null;
-  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
-  try {
-    const res = await fetch('/api/public-catalog', {
-      credentials: 'same-origin',
-      ...(controller ? { signal: controller.signal } : {}),
-    });
-    if (!res.ok) return null;
-    const data = await res.json();
-    return data && typeof data === 'object' ? (data as Record<string, any>) : null;
-  } catch {
-    return null;
-  } finally {
-    if (timer) clearTimeout(timer);
+  const forceFresh = Boolean(options?.forceFresh);
+  const now = Date.now();
+  if (!forceFresh && cachedPublicCatalogData && now - cachedPublicCatalogAt < PUBLIC_CATALOG_CLIENT_TTL_MS) {
+    return cachedPublicCatalogData;
   }
+  if (!forceFresh && inflightPublicCatalogPromise) {
+    return inflightPublicCatalogPromise;
+  }
+
+  const requestPromise = (async (): Promise<Record<string, any> | null> => {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+    try {
+      const url = forceFresh ? '/api/public-catalog?fresh=1' : '/api/public-catalog';
+      const res = await fetch(url, {
+        credentials: 'same-origin',
+        ...(forceFresh ? { cache: 'no-store' } : {}),
+        ...(controller ? { signal: controller.signal } : {}),
+      });
+      if (!res.ok) return null;
+      const data = await res.json();
+      if (data && typeof data === 'object') {
+        const record = data as Record<string, any>;
+        cachedPublicCatalogData = record;
+        cachedPublicCatalogAt = Date.now();
+        return record;
+      }
+      return null;
+    } catch {
+      return null;
+    } finally {
+      if (timer) clearTimeout(timer);
+      if (!forceFresh && inflightPublicCatalogPromise === requestPromise) {
+        inflightPublicCatalogPromise = null;
+      }
+    }
+  })();
+
+  if (!forceFresh) {
+    inflightPublicCatalogPromise = requestPromise;
+  }
+  return requestPromise;
 }

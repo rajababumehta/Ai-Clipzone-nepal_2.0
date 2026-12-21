@@ -16,6 +16,7 @@ import {
 import {
   db,
   fetchServerPublicCatalog,
+  invalidateServerPublicCatalogCache,
   isFirestoreQuotaCooldownActive,
   isFirestoreQuotaError,
   markFirestoreQuotaExceeded,
@@ -23,7 +24,216 @@ import {
   reportFirestoreNonFatal,
 } from '../firebase';
 import { BUILTIN_SUB_ADMIN_INSTRUCTORS } from '../data/instructors';
-import type { ActivationKey, CourseRequest, SubAdminPublicProfile } from '../types';
+import type {
+  ActivationKey,
+  CourseRequest,
+  LiveSession,
+  PushNotificationItem,
+  SubAdminPublicProfile,
+} from '../types';
+
+export const CACHE_TTLS = {
+  PUBLIC_CATALOG_MS: 2 * 60 * 1000,
+  SUB_ADMINS_MS: 5 * 60 * 1000,
+  NOTIFICATIONS_MS: 3 * 60 * 1000,
+  LIVE_SESSIONS_MS: 60 * 1000,
+  ADMIN_STATS_MS: 60 * 1000,
+} as const;
+
+interface CacheEntry<T> {
+  value: T;
+  expiresAt: number;
+}
+
+const memoryCache = new Map<string, CacheEntry<unknown>>();
+const inflightRequests = new Map<string, Promise<unknown>>();
+
+export function getCachedValue<T>(key: string): T | null {
+  const entry = memoryCache.get(key);
+  if (!entry) return null;
+  if (Date.now() >= entry.expiresAt) {
+    memoryCache.delete(key);
+    return null;
+  }
+  return entry.value as T;
+}
+
+export function setCachedValue<T>(key: string, value: T, ttlMs: number): void {
+  memoryCache.set(key, { value, expiresAt: Date.now() + ttlMs });
+}
+
+export function invalidateCachePrefix(prefix: string): void {
+  for (const key of Array.from(memoryCache.keys())) {
+    if (key.startsWith(prefix)) {
+      memoryCache.delete(key);
+    }
+  }
+}
+
+export async function runCachedRequest<T>(
+  key: string,
+  ttlMs: number,
+  fetcher: () => Promise<T>,
+  forceRefresh = false
+): Promise<T> {
+  if (!forceRefresh) {
+    const cached = getCachedValue<T>(key);
+    if (cached !== null) return cached;
+    const inflight = inflightRequests.get(key);
+    if (inflight) return inflight as Promise<T>;
+  }
+
+  const promise = (async () => {
+    try {
+      const result = await fetcher();
+      setCachedValue(key, result, ttlMs);
+      return result;
+    } finally {
+      if (inflightRequests.get(key) === promise) {
+        inflightRequests.delete(key);
+      }
+    }
+  })();
+
+  inflightRequests.set(key, promise);
+  return promise;
+}
+
+const NOTIFICATIONS_STORAGE_KEY = 'clipzone_notifications_cache_v1';
+
+export function readCachedNotificationsFromStorage(): PushNotificationItem[] {
+  try {
+    if (typeof localStorage === 'undefined') return [];
+    const raw = localStorage.getItem(NOTIFICATIONS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) return parsed as PushNotificationItem[];
+    if (parsed && Array.isArray(parsed.items)) return parsed.items as PushNotificationItem[];
+  } catch {}
+  return [];
+}
+
+function writeNotificationsToStorage(items: PushNotificationItem[]): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(NOTIFICATIONS_STORAGE_KEY, JSON.stringify({ items, cachedAt: Date.now() }));
+  } catch {}
+}
+
+export function invalidateNotificationsCache(): void {
+  memoryCache.delete('notifications:latest');
+}
+
+export function invalidateLiveSessionsCache(): void {
+  memoryCache.delete('live_sessions:latest');
+  invalidateServerPublicCatalogCache();
+}
+
+export function invalidatePublicSubAdminsCache(): void {
+  memoryCache.delete('sub_admin_profiles:active');
+  invalidateServerPublicCatalogCache();
+}
+
+export function invalidateAdminStatsCache(): void {
+  invalidateCachePrefix('admin_key_stats:');
+}
+
+export function invalidatePublicCatalogCaches(): void {
+  invalidateServerPublicCatalogCache();
+  memoryCache.delete('public_catalog');
+  memoryCache.delete('sub_admin_profiles:active');
+  memoryCache.delete('live_sessions:latest');
+}
+
+export async function getPublicCatalogCached(params?: {
+  timeoutMs?: number;
+  forceRefresh?: boolean;
+}): Promise<Record<string, any> | null> {
+  const timeoutMs = params?.timeoutMs ?? 3500;
+  const forceRefresh = Boolean(params?.forceRefresh);
+  return runCachedRequest(
+    'public_catalog',
+    CACHE_TTLS.PUBLIC_CATALOG_MS,
+    () => fetchServerPublicCatalog(timeoutMs, { forceFresh: forceRefresh }),
+    forceRefresh
+  );
+}
+
+export async function getNotificationsCached(params?: {
+  pageSize?: number;
+  forceRefresh?: boolean;
+}): Promise<PushNotificationItem[]> {
+  const pageSize = Math.max(1, Math.min(50, params?.pageSize ?? 30));
+  const forceRefresh = Boolean(params?.forceRefresh);
+  const cacheKey = `notifications:latest:${pageSize}`;
+
+  if (isFirestoreQuotaCooldownActive()) {
+    return getCachedValue<PushNotificationItem[]>(cacheKey) ?? readCachedNotificationsFromStorage();
+  }
+
+  return runCachedRequest(
+    cacheKey,
+    CACHE_TTLS.NOTIFICATIONS_MS,
+    async () => {
+      try {
+        const snap = await getDocs(
+          query(collection(db, 'notifications'), orderBy('createdAt', 'desc'), limit(pageSize))
+        );
+        const list: PushNotificationItem[] = snap.docs.map((d) => ({
+          ...(d.data() as PushNotificationItem),
+          id: d.id,
+        }));
+        list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+        writeNotificationsToStorage(list);
+        return list;
+      } catch (err) {
+        if (isFirestoreQuotaError(err)) {
+          markFirestoreQuotaExceeded();
+        }
+        return readCachedNotificationsFromStorage();
+      }
+    },
+    forceRefresh
+  );
+}
+
+export async function getLiveSessionsCached(params?: {
+  pageSize?: number;
+  forceRefresh?: boolean;
+}): Promise<LiveSession[]> {
+  const pageSize = Math.max(1, Math.min(100, params?.pageSize ?? 50));
+  const forceRefresh = Boolean(params?.forceRefresh);
+
+  return runCachedRequest(
+    'live_sessions:latest',
+    CACHE_TTLS.LIVE_SESSIONS_MS,
+    async () => {
+      // 1. Prefer edge-cached CDN public catalog (0 Firestore reads)
+      const srv = await fetchServerPublicCatalog(2500, { forceFresh: forceRefresh }).catch(() => null);
+      if (srv && Array.isArray(srv.liveSessions)) {
+        return srv.liveSessions as LiveSession[];
+      }
+      if (isFirestoreQuotaCooldownActive()) {
+        return [];
+      }
+      try {
+        const snap = await getDocs(
+          query(collection(db, 'live_sessions'), orderBy('createdAt', 'desc'), limit(pageSize))
+        );
+        return snap.docs.map((d) => ({
+          ...(d.data() as LiveSession),
+          id: d.id,
+        }));
+      } catch (err) {
+        if (isFirestoreQuotaError(err)) {
+          markFirestoreQuotaExceeded();
+        }
+        return [];
+      }
+    },
+    forceRefresh
+  );
+}
 
 export interface ActivationKeyStats {
   total: number;
@@ -281,11 +491,6 @@ export async function fetchNotificationLogsPage(params?: {
   }
 }
 
-const SUB_ADMIN_CACHE_TTL_MS = 60_000;
-let cachedPublicSubAdmins: SubAdminPublicProfile[] | null = null;
-let cachedPublicSubAdminsAt = 0;
-let inflightPublicSubAdmins: Promise<SubAdminPublicProfile[]> | null = null;
-
 function mapPublicSubAdminProfile(d: QueryDocumentSnapshot<DocumentData>): SubAdminPublicProfile | null {
   const data = d.data() || {};
   if (data.status !== 'active' || !data.name) return null;
@@ -351,59 +556,39 @@ function readLocalFallbackPublicSubAdmins(): SubAdminPublicProfile[] {
 }
 
 export async function getPublicSubAdminsCached(forceRefresh = false): Promise<SubAdminPublicProfile[]> {
-  const now = Date.now();
-  if (!forceRefresh && cachedPublicSubAdmins && now - cachedPublicSubAdminsAt < SUB_ADMIN_CACHE_TTL_MS) {
-    return cachedPublicSubAdmins;
-  }
-  if (!forceRefresh && inflightPublicSubAdmins) {
-    return inflightPublicSubAdmins;
-  }
-
-  inflightPublicSubAdmins = (async () => {
-    try {
-      if (isFirestoreQuotaCooldownActive()) {
-        const srv = await fetchServerPublicCatalog(2200);
-        const srvSubs = Array.isArray(srv?.subAdmins) ? (srv.subAdmins as SubAdminPublicProfile[]) : [];
-        const fallback = srvSubs.length > 0 ? srvSubs : readLocalFallbackPublicSubAdmins();
-        cachedPublicSubAdmins = fallback;
-        cachedPublicSubAdminsAt = Date.now();
-        return fallback;
-      }
-
-      const profilesSnap = await getDocs(
-        query(collection(db, 'sub_admin_profiles'), where('status', '==', 'active'), limit(100))
-      );
-      let list = profilesSnap.docs
-        .map(mapPublicSubAdminProfile)
-        .filter((item): item is SubAdminPublicProfile => item !== null);
-
-      if (list.length === 0) {
-        const localSubs = readLocalFallbackPublicSubAdmins();
-        if (localSubs.length > 0) {
-          list = localSubs;
-        }
-      }
-
-      cachedPublicSubAdmins = list;
-      cachedPublicSubAdminsAt = Date.now();
-      return list;
-    } catch (err) {
-      if (isFirestoreQuotaError(err)) {
-        markFirestoreQuotaExceeded();
-      }
-      reportFirestoreNonFatal(err, OperationType.LIST, 'sub_admin_profiles');
-      const srv = await fetchServerPublicCatalog(2200).catch(() => null);
+  return runCachedRequest(
+    'sub_admin_profiles:active',
+    CACHE_TTLS.SUB_ADMINS_MS,
+    async () => {
+      // 1. Prefer CDN-cached /api/public-catalog (0 client Firestore reads)
+      const srv = await fetchServerPublicCatalog(2200, { forceFresh: forceRefresh }).catch(() => null);
       const srvSubs = Array.isArray(srv?.subAdmins) ? (srv.subAdmins as SubAdminPublicProfile[]) : [];
-      const fallback = srvSubs.length > 0 ? srvSubs : readLocalFallbackPublicSubAdmins();
-      cachedPublicSubAdmins = fallback;
-      cachedPublicSubAdminsAt = Date.now();
-      return fallback;
-    } finally {
-      inflightPublicSubAdmins = null;
-    }
-  })();
+      if (srv && (srv.subAdminsResolved || srvSubs.length > 0)) {
+        return srvSubs.length > 0 ? srvSubs : readLocalFallbackPublicSubAdmins();
+      }
 
-  return inflightPublicSubAdmins;
+      if (isFirestoreQuotaCooldownActive()) {
+        return readLocalFallbackPublicSubAdmins();
+      }
+
+      try {
+        const profilesSnap = await getDocs(
+          query(collection(db, 'sub_admin_profiles'), where('status', '==', 'active'), limit(100))
+        );
+        const list = profilesSnap.docs
+          .map(mapPublicSubAdminProfile)
+          .filter((item): item is SubAdminPublicProfile => item !== null);
+        return list.length > 0 ? list : readLocalFallbackPublicSubAdmins();
+      } catch (err) {
+        if (isFirestoreQuotaError(err)) {
+          markFirestoreQuotaExceeded();
+        }
+        reportFirestoreNonFatal(err, OperationType.LIST, 'sub_admin_profiles');
+        return readLocalFallbackPublicSubAdmins();
+      }
+    },
+    forceRefresh
+  );
 }
 
 export async function fetchActivationKeysPage(params?: {
@@ -496,12 +681,20 @@ export async function fetchActivationKeysPage(params?: {
 export async function fetchActivationKeyStats(params?: {
   courseId?: string;
   courseIds?: string[];
+  forceRefresh?: boolean;
 }): Promise<ActivationKeyStats | null> {
   if (isFirestoreQuotaCooldownActive()) return null;
   const courseId = params?.courseId && params.courseId !== 'all' ? params.courseId.trim() : '';
-  const courseIds = Array.isArray(params?.courseIds) ? params.courseIds.filter(Boolean) : [];
-  const colRef = collection(db, 'activation_keys');
+  const courseIds = Array.isArray(params?.courseIds) ? params.courseIds.filter(Boolean).sort() : [];
+  const cacheKey = `admin_key_stats:${courseId || courseIds.join('|') || 'all'}`;
+  const forceRefresh = Boolean(params?.forceRefresh);
 
+  if (!forceRefresh) {
+    const cached = getCachedValue<ActivationKeyStats>(cacheKey);
+    if (cached) return cached;
+  }
+
+  const colRef = collection(db, 'activation_keys');
   const scopeConstraints: QueryConstraint[] = [];
   if (courseId) {
     scopeConstraints.push(where('courseId', '==', courseId));
@@ -512,18 +705,26 @@ export async function fetchActivationKeyStats(params?: {
   }
 
   try {
-    const [totSnap, usedSnap, unusedSnap, expiredSnap] = await Promise.all([
-      getCountFromServer(query(colRef, ...scopeConstraints)),
-      getCountFromServer(query(colRef, ...scopeConstraints, where('status', '==', 'used'))),
-      getCountFromServer(query(colRef, ...scopeConstraints, where('status', '==', 'unused'))),
-      getCountFromServer(query(colRef, ...scopeConstraints, where('status', '==', 'expired'))),
-    ]);
-    return {
-      total: Number(totSnap.data().count || 0),
-      used: Number(usedSnap.data().count || 0),
-      unused: Number(unusedSnap.data().count || 0),
-      expired: Number(expiredSnap.data().count || 0),
-    };
+    const stats = await runCachedRequest(
+      cacheKey,
+      CACHE_TTLS.ADMIN_STATS_MS,
+      async () => {
+        const [totSnap, usedSnap, unusedSnap, expiredSnap] = await Promise.all([
+          getCountFromServer(query(colRef, ...scopeConstraints)),
+          getCountFromServer(query(colRef, ...scopeConstraints, where('status', '==', 'used'))),
+          getCountFromServer(query(colRef, ...scopeConstraints, where('status', '==', 'unused'))),
+          getCountFromServer(query(colRef, ...scopeConstraints, where('status', '==', 'expired'))),
+        ]);
+        return {
+          total: Number(totSnap.data().count || 0),
+          used: Number(usedSnap.data().count || 0),
+          unused: Number(unusedSnap.data().count || 0),
+          expired: Number(expiredSnap.data().count || 0),
+        };
+      },
+      forceRefresh
+    );
+    return stats;
   } catch (err) {
     if (isFirestoreQuotaError(err)) {
       markFirestoreQuotaExceeded();

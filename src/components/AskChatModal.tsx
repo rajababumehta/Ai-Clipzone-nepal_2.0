@@ -49,6 +49,7 @@ import {
   writeBatch
 } from 'firebase/firestore';
 import { auth, db, reportFirestoreNonFatal } from '../firebase';
+import { getPublicSubAdminsCached } from '../services/lmsDataService';
 import { VerifiedBadge } from './VerifiedBadge';
 import { cleanLegacyLogoUrl } from '../data';
 import { Course, SubAdminAccount, SubAdminPublicProfile, SupportMessage, SupportConversation, SiteSettingsConfig } from '../types';
@@ -264,24 +265,23 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
       setIsLoadingSubAdmins(false);
       return;
     }
+    let cancelled = false;
     setIsLoadingSubAdmins(true);
-    const activeSubsQuery = query(collection(db, 'sub_admin_profiles'), where('status', '==', 'active'), limit(100));
-    const unsub = onSnapshot(
-      activeSubsQuery,
-      (snapshot) => {
-        const list: SubAdminPublicProfile[] = [];
-        snapshot.forEach((docSnap) => {
-          list.push({ id: docSnap.id, ...(docSnap.data() as Omit<SubAdminPublicProfile, 'id'>) });
-        });
-        setFallbackActiveSubAdmins(list);
-        setIsLoadingSubAdmins(false);
-      },
-      (err) => {
-        reportFirestoreNonFatal('AskChatModal sub_admin_profiles listener', err);
-        setIsLoadingSubAdmins(false);
-      }
-    );
-    return () => unsub();
+    getPublicSubAdminsCached()
+      .then((list) => {
+        if (!cancelled) {
+          setFallbackActiveSubAdmins(list);
+          setIsLoadingSubAdmins(false);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setIsLoadingSubAdmins(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [isOpen, isAdmin, subAdmins]);
 
   type StudentSubAdminTarget = {
