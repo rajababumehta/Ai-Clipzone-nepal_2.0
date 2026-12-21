@@ -72,7 +72,7 @@ import {
 
 import { COURSES, TESTIMONIALS, FAQS, DEFAULT_PAYMENT_CONFIG, DEFAULT_SITE_SETTINGS, cleanLegacyLogoUrl, normalizeLegacyBrandText } from './data';
 import { Course, ChatMessage, CourseVideo, CoursePdf, PaymentQrConfig, SiteSettingsConfig, FAQItem, PushNotificationItem, SubAdminAccount, SubAdminPublicProfile, LiveSession, ActivationKey } from './types';
-import { collection, getDocs, getDocsFromServer, doc, setDoc, deleteDoc, updateDoc, query, where, getDoc, onSnapshot, arrayUnion, writeBatch, limit, orderBy, serverTimestamp } from 'firebase/firestore';
+import { collection, getDocs, getDocsFromServer, doc, setDoc, deleteDoc, updateDoc, query, where, getDoc, getDocFromCache, onSnapshot, arrayUnion, writeBatch, limit, orderBy, serverTimestamp } from 'firebase/firestore';
 import { onAuthStateChanged, signOut, User as FirebaseUser } from 'firebase/auth';
 import {
   db,
@@ -169,6 +169,16 @@ function cleanUndefined<T extends object>(obj: T): T {
     }
   });
   return clean;
+}
+
+function runWithTimeout<T>(promise: Promise<T>, timeoutMs: number, errorCode = 'TIMEOUT'): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(errorCode)), timeoutMs);
+  });
+  return Promise.race([promise, timeoutPromise]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer);
+  });
 }
 
 // Global detection helper to check if running in standalone PWA / installed APK mode
@@ -2664,8 +2674,7 @@ export default function App() {
     for (const candidate of candidates) {
       try {
         const subRef = doc(db, 'sub_admins', candidate);
-        const timeoutPromise = new Promise((_, reject) => setTimeout(() => reject(new Error('SUB_TIMEOUT')), 2500));
-        const snap: any = await Promise.race([getDoc(subRef), timeoutPromise]);
+        const snap: any = await runWithTimeout(getDoc(subRef), 10000, 'SUB_TIMEOUT');
         if (snap && typeof snap.exists === 'function') {
           checkedRemote = true;
           if (snap.exists()) {
@@ -2780,21 +2789,60 @@ export default function App() {
       let checkedFirestore = false;
       let existsInFirestore = false;
 
-      try {
-        const timeoutPromise = new Promise((_, reject) => setTimeout(() => reject(new Error('TIMEOUT')), 4000));
-        const keyDocSnap: any = await Promise.race([getDoc(keyDocRef), timeoutPromise]);
-        if (keyDocSnap && typeof keyDocSnap.exists === 'function') {
-          checkedFirestore = true;
-          if (keyDocSnap.exists()) {
-            existsInFirestore = true;
-            keyData = keyDocSnap.data();
+      let lookupQuotaError = false;
+      let lookupTimedOut = false;
+
+      if (isFirestoreQuotaCooldownActive()) {
+        lookupQuotaError = true;
+      } else {
+        for (let attempt = 1; attempt <= 2; attempt++) {
+          try {
+            const keyDocSnap: any = await runWithTimeout(getDoc(keyDocRef), 12000, 'TIMEOUT');
+            if (keyDocSnap && typeof keyDocSnap.exists === 'function') {
+              checkedFirestore = true;
+              lookupTimedOut = false;
+              if (keyDocSnap.exists()) {
+                existsInFirestore = true;
+                keyData = keyDocSnap.data();
+              }
+              break;
+            }
+          } catch (dbErr: any) {
+            const errMsg = dbErr instanceof Error ? dbErr.message : String(dbErr || '');
+            const errCode = typeof dbErr?.code === 'string' ? dbErr.code : '';
+            if (isFirestoreQuotaError(dbErr)) {
+              lookupQuotaError = true;
+              markFirestoreQuotaExceeded();
+              break;
+            }
+            const isTransient = errMsg === 'TIMEOUT' || errCode === 'unavailable' || errCode === 'deadline-exceeded';
+            if (isTransient) {
+              lookupTimedOut = true;
+              if (attempt < 2) {
+                await new Promise((resolve) => setTimeout(resolve, 400));
+                continue;
+              }
+              console.warn(`Course code lookup timed out for activation_keys/${cleanCode}`);
+            } else {
+              reportFirestoreNonFatal(dbErr, OperationType.GET, `activation_keys/${cleanCode}`);
+              break;
+            }
           }
         }
-      } catch (dbErr: any) {
-        reportFirestoreNonFatal('Course code lookup', dbErr);
       }
 
       if (!checkedFirestore) {
+        try {
+          const cachedSnap = await getDocFromCache(keyDocRef);
+          if (cachedSnap.exists()) {
+            keyData = cachedSnap.data();
+          }
+        } catch {
+          // Document not present in IndexedDB cache
+        }
+      }
+
+      if (!checkedFirestore && !keyData) {
         const cachedKeysStr = localStorage.getItem('clipzone_admin_keys_cache');
         let cachedKeys: any[] = [];
         try {
@@ -2804,6 +2852,17 @@ export default function App() {
           cachedKeys.find((k: any) => (k.code || k.id) === cleanCode) ||
           allActivationKeys.find((k: any) => (k.code || k.id) === cleanCode) ||
           null;
+      }
+
+      if (!checkedFirestore && !keyData) {
+        const msg = lookupQuotaError
+          ? 'Database quota reached temporarily. Please try again later or contact support.'
+          : lookupTimedOut
+          ? 'Could not verify your course code due to a slow connection. Please check your internet and try again.'
+          : 'Unable to verify your course code right now. Please try again.';
+        setAuthError(msg);
+        showToast(msg, 'error');
+        return false;
       }
 
       if (!keyData || (checkedFirestore && !existsInFirestore) || keyData.status === 'deleted') {
@@ -2887,11 +2946,16 @@ export default function App() {
         updatePayload.studentAvatarUpdatedAt = now;
       }
 
-      await Promise.race([
+      await runWithTimeout(
         updateDoc(keyDocRef, updatePayload),
-        new Promise((_, reject) => setTimeout(() => reject(new Error('UPDATE_TIMEOUT')), 3500)),
-      ]).catch((dbErr) => {
-        reportFirestoreNonFatal('claim course key', dbErr);
+        10000,
+        'UPDATE_TIMEOUT'
+      ).catch((dbErr) => {
+        if (dbErr instanceof Error && dbErr.message === 'UPDATE_TIMEOUT') {
+          console.warn(`Claim course key update timed out for activation_keys/${cleanCode}`);
+        } else {
+          reportFirestoreNonFatal(dbErr, OperationType.UPDATE, `activation_keys/${cleanCode}`);
+        }
       });
 
       // Ensure support conversation document exists for assigned Course Sub-Admin
@@ -4096,13 +4160,14 @@ export default function App() {
     };
 
     try {
-      await Promise.race([
+      await runWithTimeout(
         setDoc(doc(db, 'activation_keys', freeKeyCode), {
           ...keyPayload,
           originalOwnerUid: permanentStudentUid,
         }),
-        new Promise((_, reject) => setTimeout(() => reject(new Error('KEY_SYNC_TIMEOUT')), 2500)),
-      ]);
+        10000,
+        'KEY_SYNC_TIMEOUT'
+      );
     } catch (err) {
       console.warn('Free enrollment key cloud sync deferred/offline:', err);
     }
@@ -9749,10 +9814,10 @@ export default function App() {
         )}
       </AnimatePresence>
 
-      {/* Fullscreen Immersive Video Player Overlay with Auto-Rotate & Simple 'X' Close Button */}
+      {/* Fullscreen Immersive Video Player Overlay with Only Rotate & Close Controls */}
       {fullscreenVideo && (
         <div 
-          className="fixed inset-0 bg-black z-[9999] flex flex-col md:flex-row text-white font-sans overflow-hidden select-none"
+          className="fixed inset-0 bg-black z-[9999] flex text-white font-sans overflow-hidden select-none"
           style={{ width: '100vw', height: '100vh' }}
           onContextMenu={(e) => e.preventDefault()}
           onCopy={(e) => e.preventDefault()}
@@ -9760,55 +9825,31 @@ export default function App() {
           {/* Main Video Container */}
           <div className="flex-1 relative flex flex-col justify-center bg-black h-full w-full">
             
-            {/* Top Bar - Video Title Info, Full Screen Button & "X" Close Button */}
-            <div className="absolute top-0 inset-x-0 bg-gradient-to-b from-black/90 via-black/60 to-transparent p-4 flex items-center justify-between z-50">
-              <div className="text-left pr-4">
-                <span className="text-[10px] text-purple-400 font-black uppercase tracking-widest block font-sans">
-                  {fullscreenVideo.courseTitle}
-                </span>
-                <h4 className="text-white text-xs md:text-base font-black truncate max-w-[180px] sm:max-w-md md:max-w-xl font-sans mt-0.5">
-                  {fullscreenVideo.title} (Lecture {fullscreenVideo.idx + 1})
-                </h4>
-              </div>
-
-              {/* Top Controls: 🔄 Rotate Button, Full Screen Button & 'X' Close Button */}
-              <div className="flex items-center gap-2">
-                {/* Manual Rotate 🔄 Button */}
+            {/* Top Controls: Rotate Button & 'X' Close Button Only */}
+            {videoRotation === 0 && (
+              <div className="absolute top-4 right-4 flex items-center gap-2 z-50">
                 <button
                   onClick={(e) => {
                     e.stopPropagation();
                     handleRotateVideo();
                   }}
-                  className="bg-purple-900/90 hover:bg-purple-600 text-white font-extrabold text-xs px-3 py-2 rounded-xl border border-purple-500/50 transition cursor-pointer flex items-center gap-1.5 font-sans shadow-lg active:scale-95"
-                  title="Rotate Video Screen 🔄 (भिडियो घुमाउनुहोस्)"
+                  className="bg-purple-900/90 hover:bg-purple-600 text-white font-bold text-xs px-3.5 py-2.5 rounded-full border border-purple-500/50 transition cursor-pointer flex items-center gap-1.5 font-sans shadow-lg active:scale-95 whitespace-nowrap"
+                  title="Rotate Video Screen"
                 >
-                  <RotateCw className="w-4 h-4" />
-                  <span className="font-sans font-bold">Rotate 🔄</span>
+                  <RotateCw className="w-4 h-4 shrink-0" />
+                  <span>Rotate</span>
                 </button>
 
-                {/* Full Screen Mode Toggle Button */}
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    toggleFullscreenMode();
-                  }}
-                  className="bg-slate-900/90 hover:bg-purple-600 text-white font-extrabold text-xs px-3 py-2 rounded-xl border border-slate-800 hover:border-purple-500/50 transition cursor-pointer flex items-center gap-1.5 font-sans shadow-lg active:scale-95"
-                  title="Full Screen Mode"
-                >
-                  <Maximize2 className="w-4 h-4" />
-                  <span className="hidden sm:inline">Full Screen ⛶</span>
-                </button>
-
-                {/* 'X' Close Button */}
                 <button
                   onClick={handleCloseVideo}
-                  className="bg-rose-600 hover:bg-rose-700 text-white p-2.5 rounded-full border border-rose-500/50 transition cursor-pointer flex items-center justify-center shadow-2xl active:scale-95 z-50"
-                  title="Close Video (भिडियो बन्द गर्नुहोस्)"
+                  className="bg-rose-600 hover:bg-rose-700 text-white p-2.5 rounded-full border border-rose-500/50 transition cursor-pointer flex items-center justify-center shadow-2xl active:scale-95"
+                  title="Close Video"
+                  aria-label="Close Video"
                 >
                   <X className="w-5 h-5 stroke-[2.5]" />
                 </button>
               </div>
-            </div>
+            )}
 
             {/* Embed Video Iframe Container with Manual Rotation Support */}
             <div 
@@ -9825,7 +9866,7 @@ export default function App() {
                 className="absolute inset-0 z-50 pointer-events-none"
               />
 
-              {/* Floating Rotate 🔄 & Close X Button Overlay directly on rotated video view */}
+              {/* Floating Rotate & Close X Button Overlay directly on rotated video view */}
               {videoRotation !== 0 && (
                 <div className="absolute top-4 right-4 z-[10001] flex items-center gap-2">
                   <button
@@ -9834,14 +9875,16 @@ export default function App() {
                       handleRotateVideo();
                     }}
                     className="bg-purple-900/90 hover:bg-purple-600 text-white p-3 rounded-full border border-purple-400/50 shadow-2xl transition cursor-pointer flex items-center justify-center active:scale-95"
-                    title="Rotate Video Screen 🔄"
+                    title="Rotate Video Screen"
+                    aria-label="Rotate Video Screen"
                   >
                     <RotateCw className="w-6 h-6" />
                   </button>
                   <button
                     onClick={handleCloseVideo}
                     className="bg-rose-600 hover:bg-rose-700 text-white p-3 rounded-full border border-rose-400/50 shadow-2xl transition cursor-pointer flex items-center justify-center active:scale-95"
-                    title="Close Video (भिडियो बन्द गर्नुहोस्)"
+                    title="Close Video"
+                    aria-label="Close Video"
                   >
                     <X className="w-6 h-6 stroke-[3]" />
                   </button>
@@ -9880,14 +9923,6 @@ export default function App() {
                 onTouchStart={(e) => { e.stopPropagation(); e.preventDefault(); }}
               />
 
-              {/* Watermark in fullscreen */}
-              <div className="absolute bottom-6 left-6 z-40 bg-slate-950/80 backdrop-blur-md px-3 py-1.5 rounded-xl border border-purple-500/20 pointer-events-none select-none shadow-lg">
-                <p className="text-[9px] md:text-[10px] text-slate-300 font-mono font-bold flex items-center gap-2">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
-                  {currentUser?.email || localStorage.getItem('clipzone_student_name') || 'Student Learner'} • Verified Session
-                </p>
-              </div>
-
               <iframe
                 src={getSecureYouTubeEmbedUrl(fullscreenVideo.videoUrl, true)}
                 className="w-full h-full absolute inset-0 border-0"
@@ -9896,61 +9931,6 @@ export default function App() {
                 sandbox="allow-scripts allow-same-origin allow-presentation"
                 title={fullscreenVideo.title}
               />
-            </div>
-
-            {/* Audio watermark / security controls info */}
-            <div className="absolute bottom-4 right-4 text-[9px] text-slate-500 font-mono select-none pointer-events-none">
-              IP Security Monitored • {siteSettings.instituteName || 'HamroLms'}
-            </div>
-          </div>
-
-          {/* Fullscreen Sidebar Playlist */}
-          <div className="w-full md:w-80 bg-slate-950 border-t md:border-t-0 md:border-l border-slate-900 flex flex-col p-4 text-left font-sans h-[250px] md:h-full">
-            <div className="pb-2 border-b border-slate-900 mb-3">
-              <h5 className="text-xs font-black uppercase tracking-wider text-purple-400">
-                📚 Full Playlist ({fullscreenVideo.playlist.length} Lectures)
-              </h5>
-            </div>
-
-            <div className="flex-1 overflow-y-auto space-y-2 pr-1 scrollbar-thin">
-              {fullscreenVideo.playlist.map((video, idx) => {
-                const isPlaying = fullscreenVideo.idx === idx;
-
-                return (
-                  <div
-                    key={idx}
-                    onClick={() => {
-                      const securePlayUrl = getSecureYouTubeEmbedUrl(video.videoUrl, true);
-                      setFullscreenVideo({
-                        ...fullscreenVideo,
-                        title: video.title,
-                        videoUrl: securePlayUrl,
-                        idx: idx,
-                      });
-                      showToast(`Playing Lecture ${idx + 1}`, 'info');
-                    }}
-                    className={`p-3 rounded-xl border transition cursor-pointer flex items-start gap-3 text-xs ${
-                      isPlaying
-                        ? 'bg-purple-900/40 border-purple-500/50 text-purple-200 shadow-md shadow-purple-950/25'
-                        : 'bg-slate-900 hover:bg-slate-800 border-slate-950 text-slate-400 hover:text-white'
-                    }`}
-                  >
-                    <div className={`w-5 h-5 rounded-lg border flex items-center justify-center font-black shrink-0 text-[9px] ${
-                      isPlaying
-                        ? 'bg-purple-600 text-white border-purple-400'
-                        : 'bg-slate-950 text-slate-400 border-slate-800'
-                    }`}>
-                      {idx + 1}
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <p className={`font-bold line-clamp-2 leading-tight ${isPlaying ? 'text-white' : ''}`}>
-                        {video.title}
-                      </p>
-                      <span className="text-[9px] text-slate-500 font-mono mt-1 block">⏳ {video.duration} mins</span>
-                    </div>
-                  </div>
-                );
-              })}
             </div>
           </div>
         </div>
