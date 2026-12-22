@@ -21,7 +21,6 @@ export const CORE_INSTRUCTORS: PublicInstructorProfile[] = [
     languages: ['English'],
     courseIds: [
       'Ai master class course by Ai clipzone',
-      'youtube-blueprint-course-by-al-clipzone',
     ],
     isFounder: true,
     socialLinks: {

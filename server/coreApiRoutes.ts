@@ -2148,7 +2148,7 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
       if (!ai) {
         return res.json({
           reply:
-            'Hello! Welcome to HamroLms. For information about our premium courses (AI Masterclass, YouTube Blueprint, AI Video & Song Creation), Activation Keys, or eSewa payments, please contact our official WhatsApp at 981-6689232.',
+            'Hello! Welcome to HamroLms. For information about our premium courses (AI Masterclass, AI Video & Song Creation), Activation Keys, or eSewa payments, please contact our official WhatsApp at 981-6689232.',
         });
       }
 
@@ -2177,7 +2177,6 @@ Our Course Catalog:
 2. "AI Video, Image & Song Creation" — Rs. 350
 3. "AI Song Creation Course" — Rs. 299
 4. "AI Presentation Making Course" — Rs. 199
-5. "YouTube Blueprint Course" — Rs. 549
 
 Payment & Activation Flow:
 - Payment Modes: eSewa (9816689232 - Rajababu Mehta), Khalti, IME Pay, Bank Transfer.
@@ -2204,7 +2203,7 @@ Respond concisely and politely in English.`;
       console.error('Gemini API Error:', error);
       res.json({
         reply:
-          'Hello! Welcome to HamroLms. For information about our premium courses (AI Masterclass, YouTube Blueprint, AI Video & Song Creation), Activation Keys, or eSewa payments, please contact our official WhatsApp at 981-6689232.',
+          'Hello! Welcome to HamroLms. For information about our premium courses (AI Masterclass, AI Video & Song Creation), Activation Keys, or eSewa payments, please contact our official WhatsApp at 981-6689232.',
       });
     }
   });

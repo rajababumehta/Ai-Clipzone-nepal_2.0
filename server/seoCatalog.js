@@ -61,41 +61,6 @@ export const SEED_COURSES = [
       'https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEiMBjnyDK0lXwuSXOriM05OQPKeCOWsX3jnnrZUrQMK-RlYRTM91s3c-tpEwRCOzGlyUUS3c3fpqMmQRtMiVweJRI2x1W7IW_7rwTv5D5cDK4h_jHUKOG2chJQEMkJA2rEoH60zX9vsZZqJlB53bn7n9DYa2_cdL67FbtC3qjzbH1EQEbjJdaigkzFgL2Zn/s1685/37585.png',
     updatedAt: '2026-11-20',
   },
-  {
-    id: 'youtube-blueprint-course-by-al-clipzone',
-    slug: 'youtube-blueprint-course-by-hamrolms',
-    title: 'YouTube Blueprint Course by Hamro LMS',
-    seoTitle: 'YouTube Blueprint Course in Nepal – Creator Training | Hamro LMS',
-    seoDescription:
-      'Learn YouTube channel setup, storytelling scripts, video editing, thumbnail design, and AI content workflows on Hamro LMS online learning platform in Nepal.',
-    overview:
-      'Step-by-step creator training covering YouTube niche selection, script storytelling, high-retention editing, thumbnail strategy, growth systems, and AI-assisted content workflows.',
-    category: 'Creator Growth',
-    level: 'All Levels',
-    price: 'Rs. 849',
-    amount: 849,
-    isFree: false,
-    order: 1,
-    language: 'English',
-    instructorSlug: 'rajababu-mehta',
-    instructorName: 'Rajababu Mehta',
-    includeCertificate: true,
-    includeLive: false,
-    learn: [
-      'Channel setup & niche selection',
-      'Finding winning video ideas',
-      'Script writing & storytelling',
-      'Shooting & presentation',
-      'Editing skills',
-      'Thumbnail & title strategy',
-      'YouTube growth strategy',
-      'Monetization & earning methods',
-      'Creating content with AI tools',
-    ],
-    image:
-      'https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEh0HHAMfJvAn3a08BTUd1ayj-Jo1A0C8abgyeft2SGJw_Q-AeiLwxD0DY6Ho8IcmU62EXVnzDtHJ4bZErIVuFi8vGipXH9AxO6vRwesLUcHIVLLbozUyVwq4mZFEixr2vEduC-RxIQ5q13R-tngJPDFgCA0oJr9EbVuivCA6VCTz1BLb3Y9DcZJQtcroANa/s1672/37587.png',
-    updatedAt: '2026-11-20',
-  },
 ];
 
 export const CORE_INSTRUCTORS = [
@@ -117,7 +82,6 @@ export const CORE_INSTRUCTORS = [
     languages: ['English'],
     courseIds: [
       'Ai master class course by Ai clipzone',
-      'youtube-blueprint-course-by-al-clipzone',
     ],
     isFounder: true,
     socialLinks: {
@@ -1002,6 +966,25 @@ function isCourseMarkedHidden(c) {
   return Boolean(c && (c.isHidden === true || String(c.isHidden || '').toLowerCase() === 'true'));
 }
 
+const PERMANENTLY_DELETED_COURSE_IDS = new Set([
+  'youtube-blueprint-course-by-al-clipzone',
+  'youtube-blueprint-course-by-hamrolms',
+]);
+
+function isPermanentlyDeletedCourse(c) {
+  if (!c || typeof c !== 'object') return false;
+  const id = String(c.id || '').trim().toLowerCase();
+  const slug = String(c.slug || '').trim().toLowerCase();
+  const title = String(c.title || '').trim().toLowerCase();
+  if (PERMANENTLY_DELETED_COURSE_IDS.has(id) || PERMANENTLY_DELETED_COURSE_IDS.has(slug)) {
+    return true;
+  }
+  if (title.includes('youtube blueprint course') || id.includes('youtube-blueprint')) {
+    return true;
+  }
+  return false;
+}
+
 function extractHiddenCourseIdsFromList(list, existingHidden = []) {
   const set = new Set((Array.isArray(existingHidden) ? existingHidden : []).map(String).filter(Boolean));
   if (Array.isArray(list)) {
@@ -1019,6 +1002,7 @@ function readLocalSnapshotSafe() {
     path.join(process.cwd(), 'data', 'site-snapshot.json'),
     '/tmp/hamrolms-site-snapshot.json',
   ];
+  const validSnapshots = [];
   for (const filePath of candidates) {
     try {
       if (!fs.existsSync(filePath)) continue;
@@ -1026,7 +1010,7 @@ function readLocalSnapshotSafe() {
       if (!raw.trim()) continue;
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed === 'object') {
-        return parsed;
+        validSnapshots.push(parsed);
       }
     } catch {
       // ignore invalid file
@@ -1034,9 +1018,53 @@ function readLocalSnapshotSafe() {
   }
   const globalMem = globalThis.__HAMROLMS_LOCAL_SNAPSHOT__;
   if (globalMem && typeof globalMem === 'object') {
-    return globalMem;
+    validSnapshots.push(globalMem);
   }
-  return null;
+  if (validSnapshots.length === 0) return null;
+
+  // Prefer snapshots that actually contain courses, then newest updatedAt
+  validSnapshots.sort((a, b) => {
+    const aHasCourses = Array.isArray(a.courses) && a.courses.length > 0 ? 1 : 0;
+    const bHasCourses = Array.isArray(b.courses) && b.courses.length > 0 ? 1 : 0;
+    if (aHasCourses !== bHasCourses) return bHasCourses - aHasCourses;
+    return (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0);
+  });
+  return validSnapshots[0];
+}
+
+function writeLocalSnapshotSafe(snapshot) {
+  if (!snapshot || typeof snapshot !== 'object') return;
+  const existing = readLocalSnapshotSafe() || {};
+  const hasNewCourses = Array.isArray(snapshot.courses) && snapshot.courses.length > 0;
+  // Never overwrite a populated course snapshot with an empty list unless explicitly empty + liveVerified
+  const merged = {
+    ...existing,
+    ...snapshot,
+    courses: hasNewCourses
+      ? snapshot.courses
+      : Array.isArray(existing.courses)
+      ? existing.courses
+      : [],
+    updatedAt: Date.now(),
+  };
+  globalThis.__HAMROLMS_LOCAL_SNAPSHOT__ = merged;
+  const serialized = JSON.stringify(merged, null, 2);
+  const projectPath = path.join(process.cwd(), 'data', 'site-snapshot.json');
+  const tmpPath = '/tmp/hamrolms-site-snapshot.json';
+  try {
+    const dir = path.dirname(projectPath);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    fs.writeFileSync(projectPath, serialized, 'utf-8');
+  } catch {
+    // Ignore read-only filesystem errors (e.g. Vercel serverless)
+  }
+  try {
+    fs.writeFileSync(tmpPath, serialized, 'utf-8');
+  } catch {
+    // Ignore tmp write errors
+  }
 }
 
 function readPrivateSubAdminsPublicFallbackSafe() {
@@ -1206,14 +1234,15 @@ function buildFallbackCatalogSnapshot() {
   const nextMediaReg = createEmptyMediaRegistry();
   registerSiteSettingsMediaAssets(nextMediaReg, localSnap?.siteSettings);
 
-  // Never emit hardcoded SEED_COURSES placeholders into initial UI/bootstrap when server has no live or synced catalog.
+  // Serve last verified real snapshot courses (never resurrect hardcoded deleted/seed courses).
   let courses = [];
-  if (Array.isArray(localSnap?.courses)) {
+  if (Array.isArray(localSnap?.courses) && localSnap.courses.length > 0) {
     for (const c of localSnap.courses) {
+      if (isPermanentlyDeletedCourse(c)) continue;
       registerCourseMediaAssets(nextMediaReg, c);
     }
     courses = localSnap.courses
-      .filter((c) => c && c.id && !deletedIds.includes(c.id) && !isCourseMarkedHidden(c) && !hiddenCourseIds.includes(c.id))
+      .filter((c) => c && c.id && !deletedIds.includes(c.id) && !isPermanentlyDeletedCourse(c) && !isCourseMarkedHidden(c) && !hiddenCourseIds.includes(c.id))
       .map((c, idx) => normalizeServerCourseRecord(c, idx))
       .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
   }
@@ -1234,10 +1263,10 @@ function buildFallbackCatalogSnapshot() {
     subAdminsResolved: hasLocalSubAdmins,
     deletedCourseIds: deletedIds,
     hiddenCourseIds,
-    coursesSeeded,
-    siteSettings: compactSiteSettingsForPublic(localSnap?.siteSettings || null),
-    paymentQr: compactPaymentQrForPublic(localSnap?.paymentQr || null),
-    faqs: Array.isArray(localSnap?.faqs) ? localSnap.faqs : null,
+    coursesSeeded: coursesSeeded || courses.length > 0,
+    siteSettings: compactSiteSettingsForPublic(normalizeLegacyContactDeep(localSnap?.siteSettings || null)),
+    paymentQr: compactPaymentQrForPublic(normalizeLegacyContactDeep(localSnap?.paymentQr || null)),
+    faqs: Array.isArray(localSnap?.faqs) ? normalizeLegacyContactDeep(localSnap.faqs) : null,
     liveSessions: Array.isArray(localSnap?.liveSessions) ? localSnap.liveSessions : null,
     liveFetched: false,
     quotaCooldownActive: Date.now() < quotaBlockedUntil,
@@ -1460,6 +1489,7 @@ export async function fetchPublicCatalogSnapshot(opts = {}) {
                 c &&
                 c.id &&
                 !deletedIds.includes(c.id) &&
+                !isPermanentlyDeletedCourse(c) &&
                 !isCourseMarkedHidden(c) &&
                 !hiddenIds.includes(c.id)
             )
@@ -1472,7 +1502,7 @@ export async function fetchPublicCatalogSnapshot(opts = {}) {
           for (const docItem of docList) {
             const d = fromFirestoreDoc(docItem);
             const docId = String(docItem?.name?.split('/').pop() || d.id || '');
-            if (!docId || deletedIds.includes(docId)) continue;
+            if (!docId || deletedIds.includes(docId) || isPermanentlyDeletedCourse({ ...d, id: docId })) continue;
             registerCourseMediaAssets(nextMediaReg, d, docId);
             if (isCourseMarkedHidden(d)) {
               liveHiddenIds.add(docId);
@@ -1489,10 +1519,11 @@ export async function fetchPublicCatalogSnapshot(opts = {}) {
         }
       } else if (Array.isArray(localSnap?.courses)) {
         for (const c of localSnap.courses) {
+          if (isPermanentlyDeletedCourse(c)) continue;
           registerCourseMediaAssets(nextMediaReg, c);
         }
         courses = localSnap.courses
-          .filter((c) => c && c.id && !deletedIds.includes(c.id) && !isCourseMarkedHidden(c) && !hiddenIds.includes(c.id))
+          .filter((c) => c && c.id && !deletedIds.includes(c.id) && !isPermanentlyDeletedCourse(c) && !isCourseMarkedHidden(c) && !hiddenIds.includes(c.id))
           .map((c, idx) => normalizeServerCourseRecord(c, idx))
           .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
       }
@@ -1569,10 +1600,11 @@ export async function fetchPublicCatalogSnapshot(opts = {}) {
         Array.isArray(localSnap.hiddenCourseIds) ? localSnap.hiddenCourseIds : []
       );
       for (const c of localSnap.courses) {
+        if (isPermanentlyDeletedCourse(c)) continue;
         registerCourseMediaAssets(nextMediaReg, c);
       }
       courses = localSnap.courses
-        .filter((c) => c && c.id && !deletedIds.includes(c.id) && !isCourseMarkedHidden(c) && !hiddenIds.includes(c.id))
+        .filter((c) => c && c.id && !deletedIds.includes(c.id) && !isPermanentlyDeletedCourse(c) && !isCourseMarkedHidden(c) && !hiddenIds.includes(c.id))
         .map((c, idx) => normalizeServerCourseRecord(c, idx))
         .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
     }
@@ -1601,6 +1633,36 @@ export async function fetchPublicCatalogSnapshot(opts = {}) {
     if (liveFetched) {
       cachedCatalogSnapshot = snapshot;
       cachedCatalogAt = Date.now();
+      if (courses.length > 0) {
+        writeLocalSnapshotSafe({
+          courses,
+          subAdmins,
+          deletedCourseIds: deletedIds,
+          hiddenCourseIds: hiddenIds,
+          coursesSeeded: true,
+          siteSettings: rawSiteSettings,
+          paymentQr,
+          faqs,
+          liveSessions,
+        });
+      }
+      return snapshot;
+    }
+    if (coursesFetched && courses.length > 0) {
+      // Partial live fetch still gave us fresh public courses — persist to disk so quota outages never blank the site
+      writeLocalSnapshotSafe({
+        courses,
+        subAdmins,
+        deletedCourseIds: deletedIds,
+        hiddenCourseIds: hiddenIds,
+        coursesSeeded: true,
+        siteSettings: rawSiteSettings,
+        paymentQr,
+        faqs,
+        liveSessions,
+      });
+      cachedCatalogSnapshot = snapshot;
+      cachedCatalogAt = Date.now();
       return snapshot;
     }
     if (cachedCatalogSnapshot && Array.isArray(cachedCatalogSnapshot.courses) && cachedCatalogSnapshot.courses.length > 0) {
@@ -1609,6 +1671,9 @@ export async function fetchPublicCatalogSnapshot(opts = {}) {
         liveFetched: false,
         quotaCooldownActive: Date.now() < quotaBlockedUntil,
       };
+    }
+    if (!Array.isArray(snapshot.courses) || snapshot.courses.length === 0) {
+      return buildFallbackCatalogSnapshot();
     }
     return snapshot;
   })();

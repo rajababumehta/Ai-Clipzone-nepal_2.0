@@ -335,7 +335,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
   const [instituteName, setInstituteName] = useState(siteSettings.instituteName || 'HAMROLMS');
   const [instituteLogoUrl, setInstituteLogoUrl] = useState(cleanLegacyLogoUrl(siteSettings.instituteLogoUrl));
   const [noticeBannerText, setNoticeBannerText] = useState(
-    siteSettings.noticeBannerText || '🎉 New AI Tools & YouTube Blueprint Masterclasses Live! 50% Early Bird Discount.'
+    siteSettings.noticeBannerText || '🎉 New AI Tools Masterclasses Live! 50% Early Bird Discount.'
   );
   const [showNoticeBanner, setShowNoticeBanner] = useState(siteSettings.showNoticeBanner !== false);
   const [supportPhone, setSupportPhone] = useState(normalizeLegacyContactText(siteSettings.supportPhone || '9816689232'));
@@ -423,7 +423,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
     setInstituteName(siteSettings.instituteName || 'HAMROLMS');
     setInstituteLogoUrl(cleanLegacyLogoUrl(siteSettings.instituteLogoUrl));
     setNoticeBannerText(
-      siteSettings.noticeBannerText || '🎉 New AI Tools & YouTube Blueprint Masterclasses Live! 50% Early Bird Discount.'
+      siteSettings.noticeBannerText || '🎉 New AI Tools Masterclasses Live! 50% Early Bird Discount.'
     );
     setShowNoticeBanner(siteSettings.showNoticeBanner !== false);
     setSupportPhone(normalizeLegacyContactText(siteSettings.supportPhone || '9816689232'));
@@ -2387,7 +2387,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                     type="text"
                     value={noticeBannerText}
                     onChange={(e) => setNoticeBannerText(e.target.value)}
-                    placeholder="उदा: 🎉 New AI Tools & YouTube Blueprint Masterclasses Live! 50% Early Bird Discount."
+                    placeholder="उदा: 🎉 New AI Tools Masterclasses Live! 50% Early Bird Discount."
                     className="w-full bg-slate-50 border border-slate-200 focus:border-purple-500 focus:bg-white rounded-xl px-3.5 py-2.5 text-xs transition outline-hidden font-bold text-slate-800"
                   />
                 </div>
@@ -2832,7 +2832,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                     type="text"
                     value={certCourseTitleOverride}
                     onChange={(e) => setCertCourseTitleOverride(e.target.value)}
-                    placeholder="e.g. YouTube Blueprint & AI Video Editing Masterclass"
+                    placeholder="e.g. AI Video Editing & Digital Skills Masterclass"
                     className="w-full bg-slate-50 border border-slate-200 focus:border-purple-500 focus:bg-white rounded-xl px-3.5 py-2.5 text-xs transition outline-hidden font-bold text-slate-800"
                   />
                   <p className="text-[10px] text-slate-400 mt-1 font-medium">

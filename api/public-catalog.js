@@ -35,11 +35,15 @@ export default async function handler(req, res) {
 
     res.statusCode = 200;
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    const hasCourses = Array.isArray(catalog.courses) && catalog.courses.length > 0;
     if (forceFresh) {
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     } else if (catalog.liveFetched && !catalog.quotaCooldownActive) {
       res.setHeader('Cache-Control', 'public, max-age=120, s-maxage=600, stale-while-revalidate=3600');
       res.setHeader('CDN-Cache-Control', 'public, s-maxage=600, stale-while-revalidate=3600');
+    } else if (hasCourses) {
+      res.setHeader('Cache-Control', 'public, max-age=120, s-maxage=600, stale-while-revalidate=86400');
+      res.setHeader('CDN-Cache-Control', 'public, s-maxage=600, stale-while-revalidate=86400');
     } else {
       res.setHeader('Cache-Control', 'public, max-age=30, s-maxage=60, stale-while-revalidate=300');
       res.setHeader('CDN-Cache-Control', 'public, s-maxage=60, stale-while-revalidate=300');

@@ -634,9 +634,22 @@ export default function App() {
       }
     })();
 
+    const isDeletedLegacyCourse = (c: any) => {
+      const cid = String(c?.id || '').trim().toLowerCase();
+      const cslug = String(c?.slug || '').trim().toLowerCase();
+      const ctitle = String(c?.title || '').trim().toLowerCase();
+      return (
+        cid === 'youtube-blueprint-course-by-al-clipzone' ||
+        cid === 'youtube-blueprint-course-by-hamrolms' ||
+        cslug === 'youtube-blueprint-course-by-hamrolms' ||
+        cid.includes('youtube-blueprint') ||
+        ctitle.includes('youtube blueprint course')
+      );
+    };
+
     const normalizeList = (rawList: Course[]) =>
       rawList
-        .filter((c) => c && c.id && !deletedIds.includes(c.id))
+        .filter((c) => c && c.id && !deletedIds.includes(c.id) && !isDeletedLegacyCourse(c))
         .map((c, index) => {
           const contactCleaned = normalizeLegacyContactDeep(c);
           return {
@@ -652,10 +665,10 @@ export default function App() {
         })
         .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
 
-    // 1. Live SSR bootstrap payload (instant first paint for first-time visitors when server has live data)
+    // 1. Server SSR bootstrap payload (instant 0-read paint — includes verified disk snapshot courses during quota outages!)
     try {
       const boot = (window as unknown as { __HAMROLMS_BOOTSTRAP__?: { liveFetched?: boolean; courses?: Course[] } }).__HAMROLMS_BOOTSTRAP__;
-      if (boot && boot.liveFetched === true && Array.isArray(boot.courses) && boot.courses.length > 0) {
+      if (boot && Array.isArray(boot.courses) && boot.courses.length > 0) {
         const sanitized = normalizeList(boot.courses);
         if (sanitized.length > 0) {
           return sanitized;
@@ -663,11 +676,12 @@ export default function App() {
       }
     } catch {}
 
-    // 2. Verified synced localStorage cache (instant paint for returning visitors)
+    // 2. Verified synced localStorage cache or durable backup (instant 0-read paint for returning visitors)
     try {
-      const isInitialized = localStorage.getItem('clipzone_courses_initialized') === 'true';
-      const cached = localStorage.getItem('clipzone_dynamic_courses');
-      if (isInitialized && cached) {
+      const cached =
+        localStorage.getItem('clipzone_dynamic_courses') ||
+        localStorage.getItem('hamrolms_courses_backup_v1');
+      if (cached) {
         const parsed: Course[] = JSON.parse(cached);
         if (Array.isArray(parsed) && parsed.length > 0) {
           const sanitized = normalizeList(parsed);
@@ -699,14 +713,15 @@ export default function App() {
   const [isCoursesLoading, setIsCoursesLoading] = useState<boolean>(() => {
     try {
       const boot = (window as unknown as { __HAMROLMS_BOOTSTRAP__?: { liveFetched?: boolean; courses?: Course[] } }).__HAMROLMS_BOOTSTRAP__;
-      if (boot && boot.liveFetched === true && Array.isArray(boot.courses) && boot.courses.length > 0) {
+      if (boot && Array.isArray(boot.courses) && boot.courses.length > 0) {
         return false;
       }
     } catch {}
     try {
-      const isInitialized = localStorage.getItem('clipzone_courses_initialized') === 'true';
-      const cached = localStorage.getItem('clipzone_dynamic_courses');
-      if (isInitialized && cached) {
+      const cached =
+        localStorage.getItem('clipzone_dynamic_courses') ||
+        localStorage.getItem('hamrolms_courses_backup_v1');
+      if (cached) {
         const parsed = JSON.parse(cached);
         if (Array.isArray(parsed) && parsed.length > 0) return false;
       }
@@ -925,16 +940,32 @@ export default function App() {
     if (srvCourses.length === 0) {
       return { loaded: false, quotaCooldownActive };
     }
+    const isDeletedLegacyCourse = (c: any) => {
+      const cid = String(c?.id || '').trim().toLowerCase();
+      const cslug = String(c?.slug || '').trim().toLowerCase();
+      const ctitle = String(c?.title || '').trim().toLowerCase();
+      return (
+        cid === 'youtube-blueprint-course-by-al-clipzone' ||
+        cid === 'youtube-blueprint-course-by-hamrolms' ||
+        cslug === 'youtube-blueprint-course-by-hamrolms' ||
+        cid.includes('youtube-blueprint') ||
+        ctitle.includes('youtube blueprint course')
+      );
+    };
+
     const sanitized = srvCourses
-      .filter((c: any) => c && c.id && !mergedDeleted.includes(String(c.id)))
+      .filter((c: any) => c && c.id && !mergedDeleted.includes(String(c.id)) && !isDeletedLegacyCourse(c))
       .map((c: any, idx: number) => sanitizeCourseRecord(c, idx))
       .sort((a: Course, b: Course) => (a.order ?? 0) - (b.order ?? 0));
     if (sanitized.length === 0) {
-      return { loaded: false, quotaCooldownActive };
+      return { loaded: hasLoadedCoursesRef.current, quotaCooldownActive };
     }
-    // Merge fresh public catalog metadata while preserving any already-hydrated full videos/PDFs and hidden courses
+    const isServerLive = Boolean(srv.liveFetched);
+    // Merge fresh public catalog metadata while preserving any already-hydrated full videos/PDFs, hidden courses,
+    // AND all real cached courses when the server is serving a fallback/quota snapshot!
     setCourses((prev) => {
-      const prevById = new Map(prev.map((c) => [c.id, c]));
+      const prevClean = prev.filter((c) => c && c.id && !mergedDeleted.includes(c.id) && !isDeletedLegacyCourse(c));
+      const prevById = new Map(prevClean.map((c) => [c.id, c]));
       const catalogIds = new Set(sanitized.map((c: Course) => c.id));
       const hasMediaUrls = (c?: Course) =>
         Boolean(
@@ -954,10 +985,10 @@ export default function App() {
         }
         return c;
       });
-      // Keep any hidden or admin-loaded courses not in the public catalog
-      for (const existing of prev) {
-        if (existing && existing.id && !catalogIds.has(existing.id) && !mergedDeleted.includes(existing.id)) {
-          if (existing.isHidden || hasMediaUrls(existing)) {
+      // Keep hidden/admin-loaded courses AND (during fallback/quota mode) keep ALL previously cached real courses!
+      for (const existing of prevClean) {
+        if (!catalogIds.has(existing.id)) {
+          if (!isServerLive || existing.isHidden || hasMediaUrls(existing)) {
             merged.push(existing);
           }
         }
@@ -965,6 +996,9 @@ export default function App() {
       merged.sort((a: Course, b: Course) => (a.order ?? 0) - (b.order ?? 0));
       try {
         localStorage.setItem('clipzone_dynamic_courses', JSON.stringify(merged));
+        if (merged.length > 0) {
+          localStorage.setItem('hamrolms_courses_backup_v1', JSON.stringify(merged));
+        }
         localStorage.setItem('clipzone_courses_initialized', 'true');
       } catch {}
       return merged;
@@ -1011,6 +1045,9 @@ export default function App() {
         setIsCoursesLoading(false);
         try {
           localStorage.setItem('clipzone_dynamic_courses', JSON.stringify(sortedCourses));
+          if (sortedCourses.length > 0) {
+            localStorage.setItem('hamrolms_courses_backup_v1', JSON.stringify(sortedCourses));
+          }
           localStorage.setItem('clipzone_courses_initialized', 'true');
         } catch (e) {}
         return;

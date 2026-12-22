@@ -2743,30 +2743,6 @@ var COURSES = [
         title: "Course about pdf ai tools "
       }
     ]
-  },
-  {
-    id: "youtube-blueprint-course-by-al-clipzone",
-    title: "YouTube Blueprint Course by HamroLms",
-    order: 1,
-    price: "Rs. 849",
-    amount: 849,
-    message: "I want to buy YouTube blue print course",
-    learn: [
-      "Channel setup \u0930 niche \u091B\u0928\u094B\u091F",
-      "Video idea \u0916\u094B\u091C\u094D\u0928\u0947 \u0924\u0930\u093F\u0915\u093E",
-      "Script writing storytelling",
-      "Shooting presentation",
-      "Editing skills",
-      "Thumbnail title",
-      "YouTube growth strategy",
-      "Monetizationearning methods",
-      "Al tools \u092A\u094D\u0930\u092F\u094B\u0917 \u0917\u0930\u0947\u0930 content \u092C\u0928\u093E\u0909\u0928\u0947  \u0924\u0930\u093F\u0915\u093E"
-    ],
-    image: "https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEh0HHAMfJvAn3a08BTUd1ayj-Jo1A0C8abgyeft2SGJw_Q-AeiLwxD0DY6Ho8IcmU62EXVnzDtHJ4bZErIVuFi8vGipXH9AxO6vRwesLUcHIVLLbozUyVwq4mZFEixr2vEduC-RxIQ5q13R-tngJPDFgCA0oJr9EbVuivCA6VCTz1BLb3Y9DcZJQtcroANa/s1672/37587.png",
-    isPopular: false,
-    language: "Hindi",
-    videos: [],
-    pdfs: []
   }
 ];
 
@@ -2829,7 +2805,7 @@ var BLOG_POSTS = [
     readTimeMinutes: 7,
     coverImage: "/institute-logo.png",
     coverAlt: "High-retention video editing and visual storytelling workflow",
-    relatedCourseIds: ["youtube-blueprint-course-by-al-clipzone", "Ai master class course by Ai clipzone"],
+    relatedCourseIds: ["Ai master class course by Ai clipzone"],
     sections: [
       {
         heading: "Start with Narrative Clarity Before Timeline Effects",
@@ -2866,7 +2842,7 @@ var BLOG_POSTS = [
     readTimeMinutes: 8,
     coverImage: "/institute-logo.png",
     coverAlt: "YouTube educational channel strategy and packaging workflow",
-    relatedCourseIds: ["youtube-blueprint-course-by-al-clipzone"],
+    relatedCourseIds: ["Ai master class course by Ai clipzone"],
     sections: [
       {
         heading: "Choosing an Intersection of Skill and Learner Demand",
@@ -2965,8 +2941,7 @@ var CORE_INSTRUCTORS = [
     location: "South Asia (Global Online)",
     languages: ["English", "Nepali", "Hindi"],
     courseIds: [
-      "Ai master class course by Ai clipzone",
-      "youtube-blueprint-course-by-al-clipzone"
+      "Ai master class course by Ai clipzone"
     ],
     isFounder: true,
     socialLinks: {
@@ -3416,7 +3391,7 @@ function mountSharedApiMiddlewareAndRoutes(app2) {
       }
       if (!ai) {
         return res.json({
-          reply: "\u0928\u092E\u0938\u094D\u0924\u0947! \u{1F64F} HamroLms \u092E\u093E \u092F\u0939\u093E\u0901\u0932\u093E\u0908 \u0938\u094D\u0935\u093E\u0917\u0924 \u091B\u0964 \u0939\u093E\u092E\u094D\u0930\u093E \u092A\u094D\u0930\u093F\u092E\u093F\u092F\u092E \u0915\u094B\u0930\u094D\u0937\u0939\u0930\u0942 (AI Masterclass, YouTube Blueprint, AI Video & Song Creation), Activation Key, \u0935\u093E eSewa \u092D\u0941\u0915\u094D\u0924\u093E\u0928\u0940 \u0938\u092E\u094D\u092C\u0928\u094D\u0927\u0940 \u091C\u093E\u0928\u0915\u093E\u0930\u0940\u0915\u093E \u0932\u093E\u0917\u093F \u0938\u093F\u0927\u0948 \u0939\u093E\u092E\u094D\u0930\u094B \u0906\u0927\u093F\u0915\u093E\u0930\u093F\u0915 WhatsApp \u0928\u092E\u094D\u092C\u0930 981-6689232 \u092E\u093E \u0938\u092E\u094D\u092A\u0930\u094D\u0915 \u0917\u0930\u094D\u0928\u0941\u0939\u094B\u0938\u094D\u0964"
+          reply: "\u0928\u092E\u0938\u094D\u0924\u0947! \u{1F64F} HamroLms \u092E\u093E \u092F\u0939\u093E\u0901\u0932\u093E\u0908 \u0938\u094D\u0935\u093E\u0917\u0924 \u091B\u0964 \u0939\u093E\u092E\u094D\u0930\u093E \u092A\u094D\u0930\u093F\u092E\u093F\u092F\u092E \u0915\u094B\u0930\u094D\u0937\u0939\u0930\u0942 (AI Masterclass, AI Video & Song Creation), Activation Key, \u0935\u093E eSewa \u092D\u0941\u0915\u094D\u0924\u093E\u0928\u0940 \u0938\u092E\u094D\u092C\u0928\u094D\u0927\u0940 \u091C\u093E\u0928\u0915\u093E\u0930\u0940\u0915\u093E \u0932\u093E\u0917\u093F \u0938\u093F\u0927\u0948 \u0939\u093E\u092E\u094D\u0930\u094B \u0906\u0927\u093F\u0915\u093E\u0930\u093F\u0915 WhatsApp \u0928\u092E\u094D\u092C\u0930 981-6689232 \u092E\u093E \u0938\u092E\u094D\u092A\u0930\u094D\u0915 \u0917\u0930\u094D\u0928\u0941\u0939\u094B\u0938\u094D\u0964"
         });
       }
       const contents = [];
@@ -3441,7 +3416,6 @@ Our Course Catalog:
 2. "AI Video, Image & Song Creation" \u2014 Rs. 350
 3. "AI Song Creation Course" \u2014 Rs. 299
 4. "AI Presentation Making Course" \u2014 Rs. 199
-5. "YouTube Blueprint Course" \u2014 Rs. 549
 
 Payment & Activation Flow:
 - Payment Modes: eSewa (9816689232 - Rajababu Mehta), Khalti, IME Pay, Bank Transfer.
@@ -3463,7 +3437,7 @@ Respond concisely and politely in the user's language (Nepali or English).`;
     } catch (error) {
       console.error("Gemini API Error:", error);
       res.json({
-        reply: "\u0928\u092E\u0938\u094D\u0924\u0947! \u{1F64F} HamroLms \u092E\u093E \u092F\u0939\u093E\u0901\u0932\u093E\u0908 \u0938\u094D\u0935\u093E\u0917\u0924 \u091B\u0964 \u0939\u093E\u092E\u094D\u0930\u093E \u092A\u094D\u0930\u093F\u092E\u093F\u092F\u092E \u0915\u094B\u0930\u094D\u0937\u0939\u0930\u0942 (AI Masterclass, YouTube Blueprint, AI Video & Song Creation), Activation Key, \u0935\u093E eSewa \u092D\u0941\u0915\u094D\u0924\u093E\u0928\u0940 \u0938\u092E\u094D\u092C\u0928\u094D\u0927\u0940 \u091C\u093E\u0928\u0915\u093E\u0930\u0940\u0915\u093E \u0932\u093E\u0917\u093F \u0938\u093F\u0927\u0948 \u0939\u093E\u092E\u094D\u0930\u094B \u0906\u0927\u093F\u0915\u093E\u0930\u093F\u0915 WhatsApp \u0928\u092E\u094D\u092C\u0930 981-6689232 \u092E\u093E \u0938\u092E\u094D\u092A\u0930\u094D\u0915 \u0917\u0930\u094D\u0928\u0941\u0939\u094B\u0938\u094D\u0964"
+        reply: "\u0928\u092E\u0938\u094D\u0924\u0947! \u{1F64F} HamroLms \u092E\u093E \u092F\u0939\u093E\u0901\u0932\u093E\u0908 \u0938\u094D\u0935\u093E\u0917\u0924 \u091B\u0964 \u0939\u093E\u092E\u094D\u0930\u093E \u092A\u094D\u0930\u093F\u092E\u093F\u092F\u092E \u0915\u094B\u0930\u094D\u0937\u0939\u0930\u0942 (AI Masterclass, AI Video & Song Creation), Activation Key, \u0935\u093E eSewa \u092D\u0941\u0915\u094D\u0924\u093E\u0928\u0940 \u0938\u092E\u094D\u092C\u0928\u094D\u0927\u0940 \u091C\u093E\u0928\u0915\u093E\u0930\u0940\u0915\u093E \u0932\u093E\u0917\u093F \u0938\u093F\u0927\u0948 \u0939\u093E\u092E\u094D\u0930\u094B \u0906\u0927\u093F\u0915\u093E\u0930\u093F\u0915 WhatsApp \u0928\u092E\u094D\u092C\u0930 981-6689232 \u092E\u093E \u0938\u092E\u094D\u092A\u0930\u094D\u0915 \u0917\u0930\u094D\u0928\u0941\u0939\u094B\u0938\u094D\u0964"
       });
     }
   });

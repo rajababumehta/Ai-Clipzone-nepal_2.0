@@ -101,8 +101,8 @@ export const AdminNotificationsTab: React.FC<AdminNotificationsTabProps> = ({
         setUrl('/');
         break;
       case 'course':
-        setTitle('🔥 New Course: YouTube Blueprint Masterclass Live!');
-        setBody('Our complete blueprint course on launching a YouTube channel and growing viral videos is now live. Check it out today!');
+        setTitle('🔥 New Course: AI Masterclass Live!');
+        setBody('Our complete AI Tools & Digital Skills course is now live. Check it out today!');
         setType('course');
         setBadge('NEW COURSE');
         setUrl('/#courses');
