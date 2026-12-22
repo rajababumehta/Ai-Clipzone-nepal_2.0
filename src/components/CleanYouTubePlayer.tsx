@@ -9,9 +9,12 @@ interface CleanYouTubePlayerProps {
   videoKey?: string;
   watermarkText?: string;
   iframeId?: string;
+  rotationKey?: number;
 }
 
 const SPEED_OPTIONS = [1, 1.25, 1.5, 2] as const;
+const VIDEO_ASPECT_RATIO = 16 / 9;
+const CHROME_OVERSCAN_PX = 66;
 
 function extractYouTubeId(url: string): string {
   if (!url) return '';
@@ -54,6 +57,7 @@ export const CleanYouTubePlayer: React.FC<CleanYouTubePlayerProps> = ({
   videoKey,
   watermarkText,
   iframeId,
+  rotationKey,
 }) => {
   const ytId = useMemo(() => extractYouTubeId(videoUrl), [videoUrl]);
 
@@ -93,6 +97,7 @@ export const CleanYouTubePlayer: React.FC<CleanYouTubePlayerProps> = ({
   const [hasStartedOnce, setHasStartedOnce] = useState<boolean>(false);
   const [veilActive, setVeilActive] = useState<boolean>(true);
   const [seekPreviewTime, setSeekPreviewTime] = useState<number | null>(null);
+  const [videoBox, setVideoBox] = useState<{ width: number; height: number } | null>(null);
 
   const playerStateRef = useRef<number>(-1);
   const currentTimeRef = useRef<number>(0);
@@ -452,6 +457,42 @@ export const CleanYouTubePlayer: React.FC<CleanYouTubePlayerProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [ytId, variant, togglePlayPause, seekToTime, toggleMute, revealControls]);
 
+  // Measure the un-transformed container box so rotated 90°/270° and portrait/landscape screens always render an unzoomed 16:9 frame while clipping YouTube's top/bottom chrome
+  useEffect(() => {
+    if (!ytId) return;
+    const el = containerRef.current;
+    if (!el) return;
+
+    const measure = () => {
+      const cw = el.clientWidth;
+      const ch = el.clientHeight;
+      if (cw <= 0 || ch <= 0) return;
+
+      const width = Math.min(cw, ch * VIDEO_ASPECT_RATIO);
+      const height = width / VIDEO_ASPECT_RATIO;
+      setVideoBox((prev) =>
+        prev && Math.abs(prev.width - width) < 0.5 && Math.abs(prev.height - height) < 0.5
+          ? prev
+          : { width, height }
+      );
+    };
+
+    measure();
+    const rafId = requestAnimationFrame(measure);
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(measure);
+      observer.observe(el);
+    }
+    window.addEventListener('resize', measure);
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      observer?.disconnect();
+      window.removeEventListener('resize', measure);
+    };
+  }, [ytId, rotationKey, variant, videoKey]);
+
   // Non-YouTube fallback (e.g. Google Drive embeds)
   if (!ytId) {
     return (
@@ -500,22 +541,33 @@ export const CleanYouTubePlayer: React.FC<CleanYouTubePlayerProps> = ({
         if (isPlaying) revealControls(true);
       }}
     >
-      {/* Clipped YouTube Iframe: pointer-events-none prevents hover/channel/link popups, vertical overscan clips YouTube's top title/channel bar and bottom logo outside view */}
-      <div className="absolute inset-0 overflow-hidden bg-black pointer-events-none">
-        <iframe
-          ref={iframeRef}
-          id={iframeId}
-          src={embedSrc}
-          className="absolute left-0 w-full border-0 pointer-events-none"
-          style={{
-            top: '-64px',
-            height: 'calc(100% + 128px)',
-          }}
-          allow="accelerometer; autoplay; encrypted-media; gyroscope; picture-in-picture"
-          sandbox="allow-scripts allow-same-origin allow-presentation"
-          title={title}
-          tabIndex={-1}
-        />
+      {/* Centered exact-16:9 clipping box: zero zoom/crop in any rotation while clipping YouTube's top title/channel bar and bottom logo outside view */}
+      <div className="absolute inset-0 flex items-center justify-center bg-black overflow-hidden pointer-events-none">
+        <div
+          className={
+            videoBox
+              ? 'relative overflow-hidden bg-black pointer-events-none shrink-0'
+              : 'relative w-full aspect-video max-h-full overflow-hidden bg-black pointer-events-none shrink-0'
+          }
+          style={videoBox ? { width: `${videoBox.width}px`, height: `${videoBox.height}px` } : undefined}
+        >
+          <iframe
+            ref={iframeRef}
+            id={iframeId}
+            src={embedSrc}
+            className="absolute left-0 w-full border-0 pointer-events-none"
+            style={{
+              top: `-${CHROME_OVERSCAN_PX}px`,
+              height: videoBox
+                ? `${videoBox.height + CHROME_OVERSCAN_PX * 2}px`
+                : `calc(100% + ${CHROME_OVERSCAN_PX * 2}px)`,
+            }}
+            allow="accelerometer; autoplay; encrypted-media; gyroscope; picture-in-picture"
+            sandbox="allow-scripts allow-same-origin allow-presentation"
+            title={title}
+            tabIndex={-1}
+          />
+        </div>
       </div>
 
       {/* Click/Tap Layer: toggles controls visibility cleanly while keeping YouTube iframe untouchable */}

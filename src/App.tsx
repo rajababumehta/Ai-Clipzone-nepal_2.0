@@ -9923,6 +9923,7 @@ export default function App() {
                 autoplay={true}
                 variant="fullscreen"
                 videoKey={`${fullscreenVideo.courseId}-${fullscreenVideo.idx}`}
+                rotationKey={videoRotation}
               />
             </div>
           </div>
