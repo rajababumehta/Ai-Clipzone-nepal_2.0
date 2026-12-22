@@ -45,8 +45,8 @@ import { AdminAskTab } from './AdminAskTab';
 import { AdminSubAdminsTab } from './AdminSubAdminsTab';
 import { LiveSessionsPanel, SaveLiveSessionInput } from './LiveSessionsPanel';
 import {
-  IMAGEKIT_URL_PLACEHOLDER,
-  IMAGEKIT_REQUIRED_MSG,
+  BLOGGER_URL_PLACEHOLDER,
+  BLOGGER_REQUIRED_MSG,
   isDataImageUrl,
   sanitizeImageUrlForFirestore,
   validateExternalImageUrl,
@@ -479,11 +479,11 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
 
     if (isSubAdmin) {
       if (!qrImageUrl.trim()) {
-        showToast('कृपया ImageKit.io Payment QR URL राख्नुहोस्!', 'error');
+        showToast('कृपया Blogger Payment QR URL राख्नुहोस्!', 'error');
         return;
       }
     } else if (!qrImageUrl.trim() && (!qrEsewaId.trim() || !qrAccountName.trim())) {
-      showToast('Please enter an ImageKit.io QR URL or eSewa ID and Account Name!', 'error');
+      showToast('Please enter a Blogger QR URL or eSewa ID and Account Name!', 'error');
       return;
     }
 
@@ -960,12 +960,13 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                     setShowSubAvatarEditor((v) => !v);
                   }}
                   className="relative w-11 h-11 rounded-2xl bg-purple-600/30 border border-purple-500/40 overflow-hidden text-white flex items-center justify-center font-black text-base shadow-md cursor-pointer group/subhead"
-                  title="ImageKit.io लोगो / फोटो URL परिवर्तन गर्नुहोस्"
+                  title="Blogger लोगो / फोटो URL परिवर्तन गर्नुहोस्"
                 >
                   {subAdminSession?.avatarUrl ? (
                     <img
                       src={subAdminSession.avatarUrl}
                       alt={subAdminSession.name}
+                      referrerPolicy="no-referrer"
                       className="w-full h-full object-cover"
                     />
                   ) : (
@@ -980,7 +981,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                 {showSubAvatarEditor && (
                   <div className="absolute left-0 top-13 z-50 w-72 sm:w-80 bg-zinc-950 border border-zinc-700 rounded-2xl p-3 shadow-2xl space-y-2.5">
                     <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-bold text-white">Profile ImageKit.io URL</span>
+                      <span className="text-[11px] font-bold text-white">Profile Blogger Image URL</span>
                       <button
                         type="button"
                         onClick={() => setShowSubAvatarEditor(false)}
@@ -993,11 +994,11 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                       type="url"
                       value={subAvatarDraft}
                       onChange={(e) => setSubAvatarDraft(e.target.value)}
-                      placeholder={IMAGEKIT_URL_PLACEHOLDER}
+                      placeholder={BLOGGER_URL_PLACEHOLDER}
                       className="w-full bg-zinc-900 border border-zinc-700 focus:border-purple-500 rounded-xl px-3 py-2 text-xs font-mono text-zinc-100 outline-hidden"
                     />
                     <p className="text-[10px] text-zinc-400">
-                      ImageKit.io मा अपलोड गरेर URL मात्र पेस्ट गर्नुहोस्।
+                      Blogger मा अपलोड गरेर image URL मात्र पेस्ट गर्नुहोस्।
                     </p>
                     <div className="flex items-center gap-2">
                       <button
@@ -1797,14 +1798,14 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                     <div className="space-y-4">
                       <div>
                         <label className="block text-[10px] font-black uppercase text-purple-700 mb-1.5">
-                          Payment QR ImageKit.io URL *
+                          Payment QR Blogger Image URL *
                         </label>
                         <div className="flex gap-2">
                           <input
                             type="url"
                             value={isDataImageUrl(qrImageUrl) ? '' : qrImageUrl}
                             onChange={(e) => setQrImageUrl(e.target.value)}
-                            placeholder={IMAGEKIT_URL_PLACEHOLDER}
+                            placeholder={BLOGGER_URL_PLACEHOLDER}
                             className="grow bg-slate-50 border border-slate-200 focus:border-purple-500 focus:bg-white rounded-xl px-3.5 py-2.5 text-xs font-mono transition outline-hidden font-medium text-slate-800"
                           />
                           {qrImageUrl && (
@@ -1812,7 +1813,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                               type="button"
                               onClick={() => {
                                 setQrImageUrl('');
-                                showToast('QR URL हटाइयो। नयाँ ImageKit.io URL राख्नुहोस्।', 'info');
+                                showToast('QR URL हटाइयो। नयाँ Blogger image URL राख्नुहोस्।', 'info');
                               }}
                               className="bg-rose-50 hover:bg-rose-100 text-rose-600 font-bold px-3 py-2 rounded-xl text-xs transition cursor-pointer border border-rose-200 shrink-0"
                             >
@@ -1822,11 +1823,11 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                         </div>
                         {isDataImageUrl(qrImageUrl) ? (
                           <p className="text-[10.5px] text-amber-700 font-semibold mt-1.5">
-                            ⚠️ पुरानो अपलोड गरिएको QR इमेज भेटियो। {IMAGEKIT_REQUIRED_MSG}
+                            ⚠️ पुरानो अपलोड गरिएको QR इमेज भेटियो। {BLOGGER_REQUIRED_MSG}
                           </p>
                         ) : (
                           <p className="text-[10px] text-slate-500 mt-1">
-                            इमेज यहाँ अपलोड गर्न मिल्दैन। ImageKit.io मा QR अपलोड गरेर URL मात्र राख्नुहोस्।
+                            इमेज यहाँ अपलोड गर्न मिल्दैन। Blogger मा QR अपलोड गरेर image URL मात्र राख्नुहोस्।
                           </p>
                         )}
                       </div>
@@ -1909,14 +1910,14 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
 
                       <div>
                         <label className="block text-[10px] font-black uppercase text-slate-500 mb-1.5">
-                          Custom QR Code ImageKit.io URL
+                          Custom QR Code Blogger Image URL
                         </label>
                         <div className="flex gap-2">
                           <input
                             type="url"
                             value={isDataImageUrl(qrImageUrl) ? '' : qrImageUrl}
                             onChange={(e) => setQrImageUrl(e.target.value)}
-                            placeholder={`${IMAGEKIT_URL_PLACEHOLDER} (खाली छाडेमा स्वतः eSewa QR बन्छ)`}
+                            placeholder={`${BLOGGER_URL_PLACEHOLDER} (खाली छाडेमा स्वतः eSewa QR बन्छ)`}
                             className="grow bg-slate-50 border border-slate-200 focus:border-purple-500 focus:bg-white rounded-xl px-3.5 py-2 text-xs font-mono transition outline-hidden font-medium text-slate-800"
                           />
                           {qrImageUrl && (
@@ -1934,11 +1935,11 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                         </div>
                         {isDataImageUrl(qrImageUrl) ? (
                           <p className="text-[10.5px] text-amber-700 font-semibold mt-1">
-                            ⚠️ पुरानो अपलोड गरिएको QR इमेज भेटियो। {IMAGEKIT_REQUIRED_MSG}
+                            ⚠️ पुरानो अपलोड गरिएको QR इमेज भेटियो। {BLOGGER_REQUIRED_MSG}
                           </p>
                         ) : (
                           <p className="text-[10px] text-slate-400 mt-1">
-                            ImageKit.io मा QR अपलोड गरेर URL मात्र राख्नुहोस्।
+                            Blogger मा QR अपलोड गरेर image URL मात्र राख्नुहोस्।
                           </p>
                         )}
                       </div>
@@ -2281,14 +2282,14 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
 
                   <div>
                     <label className="block text-[10px] font-black uppercase text-slate-500 mb-1.5">
-                      Institute Official Logo (ImageKit.io URL)
+                      Institute Official Logo (Blogger Image URL)
                     </label>
                     <div className="flex gap-2">
                       <input
                         type="url"
                         value={isDataImageUrl(instituteLogoUrl) ? '' : instituteLogoUrl}
                         onChange={(e) => setInstituteLogoUrl(e.target.value)}
-                        placeholder={IMAGEKIT_URL_PLACEHOLDER}
+                        placeholder={BLOGGER_URL_PLACEHOLDER}
                         className="grow bg-white border border-slate-200 focus:border-purple-500 rounded-xl px-3.5 py-2.5 text-xs transition outline-hidden font-mono text-slate-800"
                       />
                       {instituteLogoUrl && (
@@ -2303,7 +2304,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                     </div>
                     {isDataImageUrl(instituteLogoUrl) && (
                       <p className="text-[10.5px] text-amber-700 font-semibold mt-1">
-                        ⚠️ पुरानो अपलोड गरिएको लोगो भेटियो। {IMAGEKIT_REQUIRED_MSG}
+                        ⚠️ पुरानो अपलोड गरिएको लोगो भेटियो। {BLOGGER_REQUIRED_MSG}
                       </p>
                     )}
 
@@ -2844,7 +2845,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                 <div className="md:col-span-2">
                   <div className="flex items-center justify-between mb-1.5">
                     <label className="block text-[10px] font-black uppercase text-slate-500">
-                      Certificate Logo (ImageKit.io URL)
+                      Certificate Logo (Blogger Image URL)
                     </label>
                     {instituteLogoUrl && !isDataImageUrl(instituteLogoUrl) && (
                       <button
@@ -2861,7 +2862,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                       type="url"
                       value={isDataImageUrl(certificateLogoUrl) ? '' : certificateLogoUrl}
                       onChange={(e) => setCertificateLogoUrl(e.target.value)}
-                      placeholder={IMAGEKIT_URL_PLACEHOLDER}
+                      placeholder={BLOGGER_URL_PLACEHOLDER}
                       className="grow bg-slate-50 border border-slate-200 focus:border-purple-500 focus:bg-white rounded-xl px-3.5 py-2.5 text-xs transition outline-hidden font-mono text-slate-800"
                     />
                     {certificateLogoUrl && (
@@ -2876,7 +2877,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                   </div>
                   {isDataImageUrl(certificateLogoUrl) && (
                     <p className="text-[10.5px] text-amber-700 font-semibold mt-1">
-                      ⚠️ पुरानो अपलोड गरिएको इमेज भेटियो। {IMAGEKIT_REQUIRED_MSG}
+                      ⚠️ पुरानो अपलोड गरिएको इमेज भेटियो। {BLOGGER_REQUIRED_MSG}
                     </p>
                   )}
                 </div>
@@ -2933,14 +2934,14 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
 
                   <div>
                     <label className="block text-[10px] font-black uppercase text-slate-500 mb-1">
-                      Director Digital Signature (ImageKit.io URL)
+                      Director Digital Signature (Blogger Image URL)
                     </label>
                     <div className="flex gap-2">
                       <input
                         type="url"
                         value={isDataImageUrl(certificateDirectorSignatureUrl) ? '' : certificateDirectorSignatureUrl}
                         onChange={(e) => setCertificateDirectorSignatureUrl(e.target.value)}
-                        placeholder={IMAGEKIT_URL_PLACEHOLDER}
+                        placeholder={BLOGGER_URL_PLACEHOLDER}
                         className="grow bg-white border border-slate-200 focus:border-purple-500 rounded-xl px-3 py-2 text-xs transition outline-hidden font-mono text-slate-800"
                       />
                       {certificateDirectorSignatureUrl && (
@@ -2955,7 +2956,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                     </div>
                     {isDataImageUrl(certificateDirectorSignatureUrl) && (
                       <p className="text-[10.5px] text-amber-700 font-semibold mt-1">
-                        ⚠️ पुरानो अपलोड गरिएको हस्ताक्षर भेटियो। {IMAGEKIT_REQUIRED_MSG}
+                        ⚠️ पुरानो अपलोड गरिएको हस्ताक्षर भेटियो। {BLOGGER_REQUIRED_MSG}
                       </p>
                     )}
 
@@ -3019,14 +3020,14 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
 
                   <div>
                     <label className="block text-[10px] font-black uppercase text-slate-500 mb-1">
-                      CEO Digital Signature (ImageKit.io URL)
+                      CEO Digital Signature (Blogger Image URL)
                     </label>
                     <div className="flex gap-2">
                       <input
                         type="url"
                         value={isDataImageUrl(certificateCeoSignatureUrl) ? '' : certificateCeoSignatureUrl}
                         onChange={(e) => setCertificateCeoSignatureUrl(e.target.value)}
-                        placeholder={IMAGEKIT_URL_PLACEHOLDER}
+                        placeholder={BLOGGER_URL_PLACEHOLDER}
                         className="grow bg-white border border-slate-200 focus:border-purple-500 rounded-xl px-3 py-2 text-xs transition outline-hidden font-mono text-slate-800"
                       />
                       {certificateCeoSignatureUrl && (
@@ -3041,7 +3042,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                     </div>
                     {isDataImageUrl(certificateCeoSignatureUrl) && (
                       <p className="text-[10.5px] text-amber-700 font-semibold mt-1">
-                        ⚠️ पुरानो अपलोड गरिएको हस्ताक्षर भेटियो। {IMAGEKIT_REQUIRED_MSG}
+                        ⚠️ पुरानो अपलोड गरिएको हस्ताक्षर भेटियो। {BLOGGER_REQUIRED_MSG}
                       </p>
                     )}
 
@@ -3080,14 +3081,14 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div>
                     <label className="block text-[10px] font-black uppercase text-slate-500 mb-1.5">
-                      Certificate Stamp ImageKit.io URL (Optional)
+                      Certificate Stamp Blogger Image URL (Optional)
                     </label>
                     <div className="flex gap-2">
                       <input
                         type="url"
                         value={isDataImageUrl(certificateStampUrl) ? '' : certificateStampUrl}
                         onChange={(e) => setCertificateStampUrl(e.target.value)}
-                        placeholder={IMAGEKIT_URL_PLACEHOLDER}
+                        placeholder={BLOGGER_URL_PLACEHOLDER}
                         className="grow bg-white border border-slate-200 focus:border-purple-500 rounded-xl px-3.5 py-2.5 text-xs transition outline-hidden font-mono text-slate-800"
                       />
                       {certificateStampUrl && (
@@ -3102,7 +3103,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                     </div>
                     {isDataImageUrl(certificateStampUrl) && (
                       <p className="text-[10.5px] text-amber-700 font-semibold mt-1">
-                        ⚠️ पुरानो अपलोड गरिएको छाप भेटियो। {IMAGEKIT_REQUIRED_MSG}
+                        ⚠️ पुरानो अपलोड गरिएको छाप भेटियो। {BLOGGER_REQUIRED_MSG}
                       </p>
                     )}
                   </div>

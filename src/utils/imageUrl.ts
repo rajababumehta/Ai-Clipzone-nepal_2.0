@@ -1,7 +1,7 @@
-export const IMAGEKIT_URL_PLACEHOLDER = 'https://ik.imagekit.io/your_id/image.webp';
+export const BLOGGER_URL_PLACEHOLDER = 'https://blogger.googleusercontent.com/img/b/...';
 
-export const IMAGEKIT_REQUIRED_MSG =
-  'इमेज यहाँ अपलोड गर्न मिल्दैन। कृपया ImageKit.io मा अपलोड गरेर URL (https://ik.imagekit.io/...) मात्र राख्नुहोस्।';
+export const BLOGGER_REQUIRED_MSG =
+  'इमेज यहाँ अपलोड गर्न मिल्दैन। कृपया Blogger मा अपलोड गरेर image URL (https://blogger.googleusercontent.com/...) मात्र राख्नुहोस्।';
 
 /**
  * Returns true if the string is an inline base64 data:image/... URI.
@@ -52,10 +52,10 @@ export const validateExternalImageUrl = (value?: string | null, label = 'Image U
   const trimmed = value.trim();
   if (!trimmed) return null;
   if (isDataImageUrl(trimmed)) {
-    return `${label}: ${IMAGEKIT_REQUIRED_MSG}`;
+    return `${label}: ${BLOGGER_REQUIRED_MSG}`;
   }
   if (!isAllowedImageUrl(trimmed)) {
-    return `${label}: कृपया मान्य ImageKit.io URL (https://ik.imagekit.io/...) राख्नुहोस्।`;
+    return `${label}: कृपया मान्य Blogger image URL (https://blogger.googleusercontent.com/...) राख्नुहोस्।`;
   }
   return null;
 };

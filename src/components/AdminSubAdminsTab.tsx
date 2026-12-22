@@ -20,8 +20,8 @@ import {
 import { Course, SubAdminAccount } from '../types';
 import { getSubAdminCourseIds, getSubAdminCourseTitles } from '../utils/subAdminCourses';
 import {
-  IMAGEKIT_URL_PLACEHOLDER,
-  IMAGEKIT_REQUIRED_MSG,
+  BLOGGER_URL_PLACEHOLDER,
+  BLOGGER_REQUIRED_MSG,
   isDataImageUrl,
   sanitizeImageUrlForFirestore,
   validateExternalImageUrl,
@@ -287,7 +287,7 @@ export const AdminSubAdminsTab: React.FC<AdminSubAdminsTabProps> = ({
 
           <div>
             <label className="block text-[10px] font-black uppercase text-slate-500 mb-1.5">
-              Sub-Admin Logo / Profile Photo (ImageKit.io URL)
+              Sub-Admin Logo / Profile Photo (Blogger Image URL)
             </label>
             <div className="flex items-center gap-2.5">
               <div className="w-11 h-11 rounded-full bg-slate-200 border border-slate-300 overflow-hidden flex items-center justify-center shrink-0">
@@ -314,7 +314,7 @@ export const AdminSubAdminsTab: React.FC<AdminSubAdminsTabProps> = ({
                   type="url"
                   value={isDataImageUrl(avatarInput) ? '' : avatarInput}
                   onChange={(e) => setAvatarInput(e.target.value)}
-                  placeholder={IMAGEKIT_URL_PLACEHOLDER}
+                  placeholder={BLOGGER_URL_PLACEHOLDER}
                   className="w-full bg-white border border-slate-200 focus:border-purple-500 rounded-xl px-3 py-2 text-xs font-mono transition outline-hidden font-medium text-slate-700"
                 />
                 {avatarInput && (
@@ -331,8 +331,8 @@ export const AdminSubAdminsTab: React.FC<AdminSubAdminsTabProps> = ({
             </div>
             <p className="text-[10px] text-slate-500 mt-1">
               {isDataImageUrl(avatarInput)
-                ? IMAGEKIT_REQUIRED_MSG
-                : 'ImageKit.io मा अपलोड गरेर URL मात्र राख्नुहोस्।'}
+                ? BLOGGER_REQUIRED_MSG
+                : 'Blogger मा अपलोड गरेर image URL मात्र राख्नुहोस्।'}
             </p>
           </div>
 
@@ -423,7 +423,7 @@ export const AdminSubAdminsTab: React.FC<AdminSubAdminsTabProps> = ({
                   >
                     <div className="flex items-start justify-between gap-3 flex-wrap">
                       <div className="flex items-start gap-3 min-w-0">
-                        {/* Clickable Logo / Photo for Sub-Admin (ImageKit.io URL editor) */}
+                        {/* Clickable Logo / Photo for Sub-Admin (Blogger Image URL editor) */}
                         <div className="relative shrink-0">
                           <button
                             type="button"
@@ -437,7 +437,7 @@ export const AdminSubAdminsTab: React.FC<AdminSubAdminsTabProps> = ({
                               }
                             }}
                             className="relative w-12 h-12 rounded-full bg-slate-100 border-2 border-purple-200 hover:border-purple-500 overflow-hidden flex items-center justify-center shrink-0 cursor-pointer group/ava transition shadow-xs"
-                            title="ImageKit.io फोटो URL परिवर्तन गर्नुहोस्"
+                            title="Blogger फोटो URL परिवर्तन गर्नुहोस्"
                           >
                             {sa.avatarUrl ? (
                               <img
@@ -473,7 +473,7 @@ export const AdminSubAdminsTab: React.FC<AdminSubAdminsTabProps> = ({
                             <div className="absolute left-0 top-14 z-40 w-64 sm:w-72 bg-white border border-slate-200 rounded-xl p-2.5 shadow-xl space-y-2">
                               <div className="flex items-center justify-between">
                                 <span className="text-[10px] font-black uppercase text-slate-600">
-                                  ImageKit.io Avatar URL
+                                  Blogger Avatar URL
                                 </span>
                                 <button
                                   type="button"
@@ -487,7 +487,7 @@ export const AdminSubAdminsTab: React.FC<AdminSubAdminsTabProps> = ({
                                 type="url"
                                 value={draftAvatarUrl}
                                 onChange={(e) => setDraftAvatarUrl(e.target.value)}
-                                placeholder={IMAGEKIT_URL_PLACEHOLDER}
+                                placeholder={BLOGGER_URL_PLACEHOLDER}
                                 className="w-full bg-slate-50 border border-slate-200 focus:border-purple-500 rounded-lg px-2.5 py-1.5 text-[11px] font-mono outline-hidden text-slate-800"
                               />
                               <div className="flex items-center gap-1.5">

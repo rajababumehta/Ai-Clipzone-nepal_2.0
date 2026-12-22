@@ -109,8 +109,8 @@ import { showNativeNotification, isNotificationSupported } from './utils/notific
 import { getDirectPdfViewerUrl, getDirectPdfDownloadUrl } from './pdfUtils';
 import { estimateJsonByteSize } from './utils/chatMedia';
 import {
-  IMAGEKIT_URL_PLACEHOLDER,
-  IMAGEKIT_REQUIRED_MSG,
+  BLOGGER_URL_PLACEHOLDER,
+  BLOGGER_REQUIRED_MSG,
   isDataImageUrl,
   sanitizeImageUrlForFirestore,
   validateExternalImageUrl,
@@ -5298,7 +5298,7 @@ export default function App() {
 
     const cleanFormImage = formImage.trim();
     if (!formTitle.trim() || (!resolvedIsFree && !resolvedPrice) || !cleanFormImage) {
-      showToast('Please fill in all required fields (Course Title, Price, and ImageKit.io Thumbnail URL)', 'error');
+      showToast('Please fill in all required fields (Course Title, Price, and Blogger Thumbnail URL)', 'error');
       return;
     }
     const thumbErr = validateExternalImageUrl(cleanFormImage, 'Course Thumbnail URL');
@@ -9239,10 +9239,10 @@ export default function App() {
                   />
                 </div>
 
-                {/* Course Thumbnail ImageKit.io URL */}
+                {/* Course Thumbnail Blogger Image URL */}
                 <div className="space-y-2.5">
                   <label className="block text-[10px] font-black uppercase text-blue-400">
-                    Course Thumbnail ImageKit.io URL *
+                    Course Thumbnail Blogger Image URL *
                   </label>
 
                   <div className="flex items-center gap-2">
@@ -9250,7 +9250,7 @@ export default function App() {
                       type="url"
                       value={isDataImageUrl(formImage) ? '' : formImage}
                       onChange={(e) => setFormImage(e.target.value)}
-                      placeholder={IMAGEKIT_URL_PLACEHOLDER}
+                      placeholder={BLOGGER_URL_PLACEHOLDER}
                       className="flex-1 bg-zinc-900 border border-zinc-800 focus:border-blue-500 rounded-xl px-4 py-2.5 text-xs font-mono text-zinc-100 transition outline-hidden placeholder-zinc-600"
                     />
                     {formImage && (
@@ -9268,7 +9268,7 @@ export default function App() {
                   {isDataImageUrl(formImage) ? (
                     <div className="bg-amber-950/50 border border-amber-500/40 rounded-xl p-3 text-[11px] text-amber-200 flex flex-col gap-2">
                       <p className="font-semibold">
-                        ⚠️ पुरानो अपलोड गरिएको इमेज भेटियो। {IMAGEKIT_REQUIRED_MSG}
+                        ⚠️ पुरानो अपलोड गरिएको इमेज भेटियो। {BLOGGER_REQUIRED_MSG}
                       </p>
                       <button
                         type="button"
@@ -9280,7 +9280,7 @@ export default function App() {
                     </div>
                   ) : (
                     <p className="text-[11px] text-zinc-400">
-                      इमेज यहाँ अपलोड गर्न मिल्दैन। ImageKit.io मा अपलोड गरेर सिधा URL पेस्ट गर्नुहोस्।
+                      इमेज यहाँ अपलोड गर्न मिल्दैन। Blogger मा अपलोड गरेर सिधा image URL पेस्ट गर्नुहोस्।
                     </p>
                   )}
 
