@@ -39,7 +39,7 @@ import {
 } from 'lucide-react';
 
 import { Course, FAQItem, PaymentQrConfig, SiteSettingsConfig, PushNotificationItem, SubAdminAccount, SubAdminPublicProfile, LiveSession } from '../types';
-import { DEFAULT_PAYMENT_CONFIG, DEFAULT_SITE_SETTINGS, FAQS as INITIAL_DEFAULT_FAQS, cleanLegacyLogoUrl } from '../data';
+import { DEFAULT_PAYMENT_CONFIG, DEFAULT_SITE_SETTINGS, FAQS as INITIAL_DEFAULT_FAQS, cleanLegacyLogoUrl, normalizeLegacyContactText } from '../data';
 import { AdminNotificationsTab } from './AdminNotificationsTab';
 import { AdminAskTab } from './AdminAskTab';
 import { AdminSubAdminsTab } from './AdminSubAdminsTab';
@@ -306,9 +306,9 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
     ? (assignedCourseIds.includes(selectedPaymentScope) ? selectedPaymentScope : primaryAssignedCourseId)
     : selectedPaymentScope;
   const selectedPaymentCourse = courses.find((c) => c.id === effectivePaymentScope);
-  const [qrEsewaId, setQrEsewaId] = useState(paymentConfig.esewaId || '9763323268');
-  const [qrAccountName, setQrAccountName] = useState(paymentConfig.accountName || 'Ayush Chaurasiya');
-  const [qrWhatsappNumber, setQrWhatsappNumber] = useState(paymentConfig.whatsappNumber || '9763323268');
+  const [qrEsewaId, setQrEsewaId] = useState(normalizeLegacyContactText(paymentConfig.esewaId || '9816689232'));
+  const [qrAccountName, setQrAccountName] = useState(normalizeLegacyContactText(paymentConfig.accountName || 'Rajababu Mehta'));
+  const [qrWhatsappNumber, setQrWhatsappNumber] = useState(normalizeLegacyContactText(paymentConfig.whatsappNumber || '9816689232'));
   const [qrWhatsappMessage, setQrWhatsappMessage] = useState('');
   const [qrBankName, setQrBankName] = useState(paymentConfig.bankName || 'Global IME / Nabil Bank');
   const [qrBankAccountNo, setQrBankAccountNo] = useState(paymentConfig.bankAccountNo || '');
@@ -338,7 +338,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
     siteSettings.noticeBannerText || '🎉 New AI Tools & YouTube Blueprint Masterclasses Live! 50% Early Bird Discount.'
   );
   const [showNoticeBanner, setShowNoticeBanner] = useState(siteSettings.showNoticeBanner !== false);
-  const [supportPhone, setSupportPhone] = useState(siteSettings.supportPhone || '9763323268');
+  const [supportPhone, setSupportPhone] = useState(normalizeLegacyContactText(siteSettings.supportPhone || '9816689232'));
   const [supportEmail, setSupportEmail] = useState(siteSettings.supportEmail || 'support.hamrolms@gmail.com');
   const [apkDownloadUrl, setApkDownloadUrl] = useState(siteSettings.apkDownloadUrl || '');
 
@@ -365,9 +365,9 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
   // Load payment & WhatsApp fields for the active scope ('global' or specific courseId)
   const loadPaymentScopeFields = useCallback((scopeId: string) => {
     if (scopeId === 'global' && isMainAdmin) {
-      setQrEsewaId(paymentConfig.esewaId || '9763323268');
-      setQrAccountName(paymentConfig.accountName || 'Ayush Chaurasiya');
-      setQrWhatsappNumber(paymentConfig.whatsappNumber || '9763323268');
+      setQrEsewaId(normalizeLegacyContactText(paymentConfig.esewaId || '9816689232'));
+      setQrAccountName(normalizeLegacyContactText(paymentConfig.accountName || 'Rajababu Mehta'));
+      setQrWhatsappNumber(normalizeLegacyContactText(paymentConfig.whatsappNumber || '9816689232'));
       setQrWhatsappMessage('');
       setQrBankName(paymentConfig.bankName || 'Global IME / Nabil Bank');
       setQrBankAccountNo(paymentConfig.bankAccountNo || '');
@@ -385,24 +385,24 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
       if (isSubAdmin) {
         setQrEsewaId('');
         setQrAccountName('');
-        setQrWhatsappNumber(cp?.whatsappNumber ?? '');
-        setQrWhatsappMessage(crs?.message || (crs ? `I want to buy ${crs.title}` : ''));
+        setQrWhatsappNumber(normalizeLegacyContactText(cp?.whatsappNumber ?? ''));
+        setQrWhatsappMessage(normalizeLegacyContactText(crs?.message || (crs ? `I want to buy ${crs.title}` : '')));
         setQrBankName('');
         setQrBankAccountNo('');
         setQrBankBranch('');
         setQrImageUrl(cp?.qrImageUrl ?? '');
-        setQrPaymentInstruction(cp?.paymentInstruction ?? '');
+        setQrPaymentInstruction(normalizeLegacyContactText(cp?.paymentInstruction ?? ''));
       } else {
-        setQrEsewaId(cp?.esewaId ?? '');
-        setQrAccountName(cp?.accountName ?? '');
-        setQrWhatsappNumber(cp?.whatsappNumber ?? '');
-        setQrWhatsappMessage(crs?.message || (crs ? `I want to buy ${crs.title}` : ''));
+        setQrEsewaId(normalizeLegacyContactText(cp?.esewaId ?? ''));
+        setQrAccountName(normalizeLegacyContactText(cp?.accountName ?? ''));
+        setQrWhatsappNumber(normalizeLegacyContactText(cp?.whatsappNumber ?? ''));
+        setQrWhatsappMessage(normalizeLegacyContactText(crs?.message || (crs ? `I want to buy ${crs.title}` : '')));
         setQrBankName(cp?.bankName ?? '');
         setQrBankAccountNo(cp?.bankAccountNo ?? '');
         setQrBankBranch(cp?.bankBranch ?? '');
         setQrImageUrl(cp?.qrImageUrl ?? '');
         setQrPaymentInstruction(
-          cp?.paymentInstruction ?? '📌 भुक्तानी निर्देशन: QR स्क्यान गरी वा eSewa ID मा रकम पठाएर स्क्रीनसट WhatsApp मा पठाउनुहोस्।'
+          normalizeLegacyContactText(cp?.paymentInstruction ?? '📌 भुक्तानी निर्देशन: QR स्क्यान गरी वा eSewa ID मा रकम पठाएर स्क्रीनसट WhatsApp मा पठाउनुहोस्।')
         );
       }
     }
@@ -426,7 +426,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
       siteSettings.noticeBannerText || '🎉 New AI Tools & YouTube Blueprint Masterclasses Live! 50% Early Bird Discount.'
     );
     setShowNoticeBanner(siteSettings.showNoticeBanner !== false);
-    setSupportPhone(siteSettings.supportPhone || '9763323268');
+    setSupportPhone(normalizeLegacyContactText(siteSettings.supportPhone || '9816689232'));
     setSupportEmail(siteSettings.supportEmail || 'support.hamrolms@gmail.com');
     setCertificateTitle(siteSettings.certificateTitle || 'CERTIFICATE');
     setCertificateSubtitle(siteSettings.certificateSubtitle || 'OF ACHIEVEMENT');
@@ -449,8 +449,8 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
   useEffect(() => {
     if (activeTab === 'qr' && previewCanvasRef.current && !qrImageUrl) {
       const qrPayload = JSON.stringify({
-        eSewa_id: qrEsewaId.trim() || '9763323268',
-        name: qrAccountName.trim() || 'Ayush Chaurasiya'
+        eSewa_id: qrEsewaId.trim() || '9816689232',
+        name: qrAccountName.trim() || 'Rajababu Mehta'
       });
       QRCode.toCanvas(
         previewCanvasRef.current,
@@ -1773,7 +1773,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                             type="text"
                             value={qrEsewaId}
                             onChange={(e) => setQrEsewaId(e.target.value)}
-                            placeholder="उदा: 9763323268"
+                            placeholder="उदा: 9816689232"
                             className="w-full bg-slate-50 border border-slate-200 focus:border-purple-500 focus:bg-white rounded-xl px-3.5 py-2.5 text-xs transition outline-hidden font-bold text-slate-800"
                           />
                         </div>
@@ -1786,7 +1786,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                             type="text"
                             value={qrAccountName}
                             onChange={(e) => setQrAccountName(e.target.value)}
-                            placeholder="उदा: Ayush Chaurasiya"
+                            placeholder="उदा: Rajababu Mehta"
                             className="w-full bg-slate-50 border border-slate-200 focus:border-purple-500 focus:bg-white rounded-xl px-3.5 py-2.5 text-xs transition outline-hidden font-bold text-slate-800"
                           />
                         </div>
@@ -1841,7 +1841,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                           required
                           value={qrWhatsappNumber}
                           onChange={(e) => setQrWhatsappNumber(e.target.value)}
-                          placeholder="उदा: 9763323268 वा 9779763323268"
+                          placeholder="उदा: 9816689232 वा 9779816689232"
                           className="w-full bg-slate-50 border border-slate-200 focus:border-purple-500 focus:bg-white rounded-xl px-3.5 py-2.5 text-xs transition outline-hidden font-bold text-slate-800"
                         />
                       </div>
@@ -1858,7 +1858,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                             required
                             value={qrWhatsappNumber}
                             onChange={(e) => setQrWhatsappNumber(e.target.value)}
-                            placeholder="उदा: 9763323268 वा 9779763323268"
+                            placeholder="उदा: 9816689232 वा 9779816689232"
                             className="w-full bg-slate-50 border border-slate-200 focus:border-purple-500 focus:bg-white rounded-xl px-3.5 py-2.5 text-xs transition outline-hidden font-bold text-slate-800"
                           />
                           <span className="text-[9.5px] text-slate-400 mt-1 block font-medium">
@@ -2002,10 +2002,10 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                           eSewa Official
                         </span>
                         <h4 className="text-xs font-black text-slate-900 mt-1 truncate">
-                          👤 {qrAccountName || 'Ayush Chaurasiya'}
+                          👤 {qrAccountName || 'Rajababu Mehta'}
                         </h4>
                         <p className="text-[11px] font-black text-slate-700 mt-0.5">
-                          📱 eSewa ID: <span className="font-mono text-purple-900 bg-purple-100 px-1.5 py-0.2 rounded text-[10px]">{qrEsewaId || '9763323268'}</span>
+                          📱 eSewa ID: <span className="font-mono text-purple-900 bg-purple-100 px-1.5 py-0.2 rounded text-[10px]">{qrEsewaId || '9816689232'}</span>
                         </p>
                       </div>
                     )}
@@ -2415,7 +2415,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                     required
                     value={supportPhone}
                     onChange={(e) => setSupportPhone(e.target.value)}
-                    placeholder="उदा: 9763323268"
+                    placeholder="उदा: 9816689232"
                     className="w-full bg-slate-50 border border-slate-200 focus:border-purple-500 focus:bg-white rounded-xl px-3.5 py-2.5 text-xs transition outline-hidden font-bold text-slate-800"
                   />
                 </div>
@@ -2508,7 +2508,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                     setSiteTagline(DEFAULT_SITE_SETTINGS.siteTagline || "Nepal's #1 AI Video Editing & Learning Platform");
                     setNoticeBannerText(DEFAULT_SITE_SETTINGS.noticeBannerText || '');
                     setShowNoticeBanner(true);
-                    setSupportPhone(DEFAULT_SITE_SETTINGS.supportPhone || '9763323268');
+                    setSupportPhone(DEFAULT_SITE_SETTINGS.supportPhone || '9816689232');
                     setSupportEmail(DEFAULT_SITE_SETTINGS.supportEmail || 'support.hamrolms@gmail.com');
                     showToast('Reset site settings form to default values. Click Save to apply.', 'info');
                   }}

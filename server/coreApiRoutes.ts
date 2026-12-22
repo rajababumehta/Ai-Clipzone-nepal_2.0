@@ -2148,7 +2148,7 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
       if (!ai) {
         return res.json({
           reply:
-            'Hello! Welcome to HamroLms. For information about our premium courses (AI Masterclass, YouTube Blueprint, AI Video & Song Creation), Activation Keys, or eSewa payments, please contact our official WhatsApp at 976-3323268.',
+            'Hello! Welcome to HamroLms. For information about our premium courses (AI Masterclass, YouTube Blueprint, AI Video & Song Creation), Activation Keys, or eSewa payments, please contact our official WhatsApp at 981-6689232.',
         });
       }
 
@@ -2180,8 +2180,8 @@ Our Course Catalog:
 5. "YouTube Blueprint Course" — Rs. 549
 
 Payment & Activation Flow:
-- Payment Modes: eSewa (9763323268 - Ayush Chaurasiya), Khalti, IME Pay, Bank Transfer.
-- Activation: Send payment screenshot to official WhatsApp 976-3323268 to receive instant course activation code.
+- Payment Modes: eSewa (9816689232 - Rajababu Mehta), Khalti, IME Pay, Bank Transfer.
+- Activation: Send payment screenshot to official WhatsApp 981-6689232 to receive instant course activation code.
 - Live Classes are available inside the website classroom for live-enabled courses; recorded courses include completion certificates.
 
 Respond concisely and politely in English.`;
@@ -2198,13 +2198,13 @@ Respond concisely and politely in English.`;
 
       const replyText =
         response.text ||
-        'For further information, please contact our official WhatsApp number at 976-3323268.';
+        'For further information, please contact our official WhatsApp number at 981-6689232.';
       res.json({ reply: replyText });
     } catch (error) {
       console.error('Gemini API Error:', error);
       res.json({
         reply:
-          'Hello! Welcome to HamroLms. For information about our premium courses (AI Masterclass, YouTube Blueprint, AI Video & Song Creation), Activation Keys, or eSewa payments, please contact our official WhatsApp at 976-3323268.',
+          'Hello! Welcome to HamroLms. For information about our premium courses (AI Masterclass, YouTube Blueprint, AI Video & Song Creation), Activation Keys, or eSewa payments, please contact our official WhatsApp at 981-6689232.',
       });
     }
   });

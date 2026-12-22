@@ -11,10 +11,28 @@ import {
   ExternalLink,
   Smartphone,
   RotateCcw,
+  Cookie,
+  Info,
+  Globe,
+  MapPin,
+  BookOpen,
+  Award,
+  Video,
+  MessageSquare,
 } from 'lucide-react';
 import { SiteSettingsConfig } from '../types';
 
-export type LegalPageType = 'privacy-policy' | 'terms' | 'refund-policy' | 'delete-account';
+export type LegalPageType =
+  | 'privacy-policy'
+  | 'terms'
+  | 'refund-policy'
+  | 'cookies-policy'
+  | 'about-us'
+  | 'delete-account';
+
+const FOUNDER_NAME = 'Rajababu Mehta';
+const FOUNDER_WEBSITE = 'https://rajababumehta.com.np/';
+const FOUNDER_LOCATION = 'Birgunj, Nepal';
 
 interface LegalPagesViewProps {
   page: LegalPageType;
@@ -40,7 +58,7 @@ export const LegalPagesView: React.FC<LegalPagesViewProps> = ({
 
   const instituteName = siteSettings.instituteName || 'HamroLms';
   const supportEmail = siteSettings.supportEmail || 'support.hamrolms@gmail.com';
-  const supportPhone = siteSettings.supportPhone || '9763323268';
+  const supportPhone = siteSettings.supportPhone || '9816689232';
   const digitsOnly = supportPhone.replace(/[^0-9]/g, '');
   const whatsappClean = digitsOnly.startsWith('977') ? digitsOnly : `977${digitsOnly}`;
 
@@ -108,6 +126,17 @@ export const LegalPagesView: React.FC<LegalPagesViewProps> = ({
           </button>
           <button
             type="button"
+            onClick={() => onSwitchPage('cookies-policy')}
+            className={`px-3 py-1.5 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+              page === 'cookies-policy'
+                ? 'bg-purple-600 text-white shadow'
+                : 'text-zinc-400 hover:text-white'
+            }`}
+          >
+            Cookies Policy
+          </button>
+          <button
+            type="button"
             onClick={() => onSwitchPage('delete-account')}
             className={`px-3 py-1.5 rounded-lg text-[11px] font-bold transition cursor-pointer ${
               page === 'delete-account'
@@ -116,6 +145,17 @@ export const LegalPagesView: React.FC<LegalPagesViewProps> = ({
             }`}
           >
             Data Deletion
+          </button>
+          <button
+            type="button"
+            onClick={() => onSwitchPage('about-us')}
+            className={`px-3 py-1.5 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+              page === 'about-us'
+                ? 'bg-cyan-600 text-white shadow'
+                : 'text-zinc-400 hover:text-white'
+            }`}
+          >
+            About Us
           </button>
         </div>
       </div>
@@ -202,7 +242,16 @@ export const LegalPagesView: React.FC<LegalPagesViewProps> = ({
               <section className="space-y-1.5">
                 <h2 className="text-base font-extrabold text-white">6. Contact Us</h2>
                 <p className="text-zinc-300">
-                  For privacy questions or records requests, contact {instituteName} (Nepal) at{' '}
+                  For privacy questions or records requests, contact {instituteName} (Founded by{' '}
+                  <a
+                    href={FOUNDER_WEBSITE}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-blue-400 underline font-semibold"
+                  >
+                    {FOUNDER_NAME}
+                  </a>
+                  , {FOUNDER_LOCATION}) at{' '}
                   <a href={`mailto:${supportEmail}`} className="text-blue-400 underline font-semibold">
                     {supportEmail}
                   </a>{' '}
@@ -331,6 +380,234 @@ export const LegalPagesView: React.FC<LegalPagesViewProps> = ({
                   your name, phone number, course title, and payment receipt. Requests are reviewed within
                   3–5 business days.
                 </p>
+              </section>
+            </div>
+          </>
+        )}
+
+        {page === 'cookies-policy' && (
+          <>
+            <div className="flex items-start gap-3 border-b border-zinc-800 pb-5">
+              <div className="w-11 h-11 rounded-2xl bg-purple-500/15 border border-purple-500/30 flex items-center justify-center shrink-0">
+                <Cookie className="w-6 h-6 text-purple-400" />
+              </div>
+              <div>
+                <h1 className="text-xl sm:text-2xl font-black text-white tracking-tight">
+                  Cookies Policy — {instituteName}
+                </h1>
+                <p className="text-xs text-zinc-400 mt-1">
+                  Updated 2026 • Essential Local Storage, Cache &amp; Embedded Media Notice
+                </p>
+              </div>
+            </div>
+
+            <div className="space-y-5 text-sm text-zinc-300 leading-relaxed">
+              <section className="space-y-1.5">
+                <h2 className="text-base font-extrabold text-white">1. What Are Cookies &amp; Local Storage?</h2>
+                <p>
+                  Cookies, <code className="text-purple-300 font-mono text-xs">localStorage</code>, and
+                  browser cache are small pieces of data saved on your phone or computer so websites
+                  and installed apps can remember your session, speed up loading, and work smoothly.
+                </p>
+              </section>
+
+              <section className="space-y-1.5">
+                <h2 className="text-base font-extrabold text-white">2. Essential Storage We Use</h2>
+                <p>
+                  <strong>{instituteName}</strong> uses strictly essential local storage to operate
+                  learning features reliably with minimal network usage:
+                </p>
+                <ul className="list-disc pl-5 space-y-1 text-zinc-300">
+                  <li><strong>Course Session &amp; Access Cache:</strong> Stores your active course code session, enrolled course list, and video watch progress on your device.</li>
+                  <li><strong>Anonymous Device Identifier:</strong> A random local ID used solely to enforce single-device license security and prevent unauthorized key sharing.</li>
+                  <li><strong>Local-Only Profile Photo:</strong> Any profile photo you choose is stored strictly on your device (<code className="text-purple-300 font-mono text-xs">clipzone_student_avatar</code>) and is never uploaded to Firebase or any remote server.</li>
+                  <li><strong>Performance Cache (IndexedDB / localStorage):</strong> Temporarily caches public course details and offline data so pages open faster and reduce server requests.</li>
+                  <li><strong>Optional Notification State:</strong> Remembers whether you opted in to live-class or announcement reminders.</li>
+                </ul>
+              </section>
+
+              <section className="space-y-1.5">
+                <h2 className="text-base font-extrabold text-white">3. No Advertising or Tracking Cookies</h2>
+                <p>
+                  We do <strong>not</strong> use third-party advertising networks, behavioral tracking
+                  pixels, or cross-site marketing cookies to profile students or sell browsing habits.
+                </p>
+              </section>
+
+              <section className="space-y-1.5">
+                <h2 className="text-base font-extrabold text-white">4. Third-Party Embedded Media Cookies</h2>
+                <p>
+                  Some course videos play via embedded YouTube players. YouTube / Google may set their
+                  own cookies or local storage according to the{' '}
+                  <a
+                    href="https://policies.google.com/technologies/cookies"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-blue-400 underline"
+                  >
+                    Google Cookie Policy
+                  </a>{' '}
+                  and{' '}
+                  <a
+                    href="https://policies.google.com/privacy"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-blue-400 underline"
+                  >
+                    Google Privacy Policy
+                  </a>
+                  .
+                </p>
+              </section>
+
+              <section className="space-y-1.5">
+                <h2 className="text-base font-extrabold text-white">5. How to Manage or Clear Stored Data</h2>
+                <p>
+                  You can clear your saved session, local profile photo, and cached data inside this
+                  app anytime from the{' '}
+                  <button
+                    type="button"
+                    onClick={() => onSwitchPage('delete-account')}
+                    className="text-blue-400 underline font-bold cursor-pointer"
+                  >
+                    Account &amp; Data Deletion page
+                  </button>
+                  , or clear cookies/site data directly through your browser or Android app settings.
+                  Disabling essential storage may sign you out or limit course access features.
+                </p>
+              </section>
+
+              <section className="space-y-1.5">
+                <h2 className="text-base font-extrabold text-white">6. Contact Us</h2>
+                <p>
+                  Questions about our Cookies Policy? Contact us at{' '}
+                  <a href={`mailto:${supportEmail}`} className="text-blue-400 underline font-semibold">
+                    {supportEmail}
+                  </a>{' '}
+                  or WhatsApp <span className="font-mono font-bold text-white">{supportPhone}</span>.
+                </p>
+              </section>
+            </div>
+          </>
+        )}
+
+        {page === 'about-us' && (
+          <>
+            <div className="flex items-start gap-3 border-b border-zinc-800 pb-5">
+              <div className="w-11 h-11 rounded-2xl bg-cyan-500/15 border border-cyan-500/30 flex items-center justify-center shrink-0">
+                <Info className="w-6 h-6 text-cyan-400" />
+              </div>
+              <div>
+                <h1 className="text-xl sm:text-2xl font-black text-white tracking-tight">
+                  About Us — {instituteName}
+                </h1>
+                <p className="text-xs text-zinc-400 mt-1">
+                  Online Learning &amp; AI Skills Platform • {FOUNDER_LOCATION}
+                </p>
+              </div>
+            </div>
+
+            <div className="space-y-5 text-sm text-zinc-300 leading-relaxed">
+              <section className="space-y-2">
+                <h2 className="text-base font-extrabold text-white">Our Mission</h2>
+                <p>
+                  <strong>{instituteName}</strong> is an accessible online learning platform built in
+                  Nepal to help students, creators, and professionals master practical AI tools,
+                  digital skills, and career-ready workflows in simple, easy-to-follow Nepali and
+                  English lessons.
+                </p>
+              </section>
+
+              <section className="space-y-2.5">
+                <h2 className="text-base font-extrabold text-white">What Learners Get</h2>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="p-3.5 rounded-2xl bg-zinc-900/80 border border-zinc-800 flex items-start gap-2.5">
+                    <BookOpen className="w-4 h-4 text-blue-400 shrink-0 mt-0.5" />
+                    <div>
+                      <p className="text-xs font-bold text-white">Structured Video Courses</p>
+                      <p className="text-[11px] text-zinc-400 mt-0.5">Step-by-step recorded lessons and downloadable PDF notes.</p>
+                    </div>
+                  </div>
+                  <div className="p-3.5 rounded-2xl bg-zinc-900/80 border border-zinc-800 flex items-start gap-2.5">
+                    <Video className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                    <div>
+                      <p className="text-xs font-bold text-white">Live Classes &amp; Updates</p>
+                      <p className="text-[11px] text-zinc-400 mt-0.5">Interactive live sessions with optional class reminders.</p>
+                    </div>
+                  </div>
+                  <div className="p-3.5 rounded-2xl bg-zinc-900/80 border border-zinc-800 flex items-start gap-2.5">
+                    <MessageSquare className="w-4 h-4 text-purple-400 shrink-0 mt-0.5" />
+                    <div>
+                      <p className="text-xs font-bold text-white">Direct Mentor Support</p>
+                      <p className="text-[11px] text-zinc-400 mt-0.5">Ask questions directly to assigned course instructors.</p>
+                    </div>
+                  </div>
+                  <div className="p-3.5 rounded-2xl bg-zinc-900/80 border border-zinc-800 flex items-start gap-2.5">
+                    <Award className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                    <div>
+                      <p className="text-xs font-bold text-white">Digital Certificates</p>
+                      <p className="text-[11px] text-zinc-400 mt-0.5">Earn completion certificates for eligible courses.</p>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              {/* Founder Card */}
+              <section className="p-5 rounded-2xl bg-gradient-to-br from-cyan-950/35 via-zinc-900 to-zinc-900 border border-cyan-500/30 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-cyan-400">
+                      Founder &amp; Creator
+                    </p>
+                    <h2 className="text-lg sm:text-xl font-black text-white mt-0.5">
+                      {FOUNDER_NAME}
+                    </h2>
+                  </div>
+                  <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-zinc-950/80 border border-zinc-800 text-xs text-zinc-200 font-semibold">
+                    <MapPin className="w-3.5 h-3.5 text-rose-400" />
+                    <span>{FOUNDER_LOCATION}</span>
+                  </div>
+                </div>
+                <p className="text-xs text-zinc-300 leading-relaxed">
+                  {instituteName} is founded and operated by <strong>{FOUNDER_NAME}</strong> from{' '}
+                  <strong>{FOUNDER_LOCATION}</strong>, dedicated to making modern AI education and
+                  practical digital skills simple, affordable, and accessible for learners across Nepal.
+                </p>
+                <div className="flex flex-wrap gap-2.5 pt-1">
+                  <a
+                    href={FOUNDER_WEBSITE}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-extrabold transition"
+                  >
+                    <Globe className="w-4 h-4" />
+                    <span>rajababumehta.com.np</span>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                </div>
+              </section>
+
+              <section className="space-y-2">
+                <h2 className="text-base font-extrabold text-white">Official Contact &amp; Support</h2>
+                <div className="flex flex-wrap gap-2.5">
+                  <a
+                    href={`mailto:${supportEmail}`}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-100 text-xs font-bold transition"
+                  >
+                    <Mail className="w-4 h-4 text-blue-400" />
+                    <span>{supportEmail}</span>
+                  </a>
+                  <a
+                    href={`https://wa.me/${whatsappClean}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 text-xs font-bold transition"
+                  >
+                    <Phone className="w-4 h-4" />
+                    <span>+977-{supportPhone.replace(/^\+?977-?/, '')}</span>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                </div>
               </section>
             </div>
           </>

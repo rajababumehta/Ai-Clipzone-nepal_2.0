@@ -77,8 +77,8 @@ export const CourseEnrollPage: React.FC<CourseEnrollPageProps> = ({
   }>({});
 
   const cleanPhoneNumber = (raw?: string) => {
-    const digits = (raw || '9763323268').replace(/\D/g, '');
-    if (!digits) return '9779763323268';
+    const digits = (raw || '9816689232').replace(/\D/g, '');
+    if (!digits) return '9779816689232';
     return digits.startsWith('977') ? digits : `977${digits}`;
   };
 
@@ -87,8 +87,8 @@ export const CourseEnrollPage: React.FC<CourseEnrollPageProps> = ({
   useEffect(() => {
     if (!isRegistrationClosed && !isFreeCourse && !paymentConfig.qrImageUrl && qrCanvasRef.current) {
       const qrPayload = JSON.stringify({
-        eSewa_id: paymentConfig.esewaId || '9763323268',
-        name: paymentConfig.accountName || 'Ayush Chaurasiya',
+        eSewa_id: paymentConfig.esewaId || '9816689232',
+        name: paymentConfig.accountName || 'Rajababu Mehta',
       });
       QRCode.toCanvas(
         qrCanvasRef.current,

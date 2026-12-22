@@ -70,7 +70,7 @@ import {
   Key
 } from 'lucide-react';
 
-import { COURSES, TESTIMONIALS, FAQS, DEFAULT_PAYMENT_CONFIG, DEFAULT_SITE_SETTINGS, cleanLegacyLogoUrl, normalizeLegacyBrandText } from './data';
+import { COURSES, TESTIMONIALS, FAQS, DEFAULT_PAYMENT_CONFIG, DEFAULT_SITE_SETTINGS, cleanLegacyLogoUrl, normalizeLegacyBrandText, normalizeLegacyContactDeep } from './data';
 import { Course, ChatMessage, CourseVideo, CoursePdf, PaymentQrConfig, SiteSettingsConfig, FAQItem, PushNotificationItem, SubAdminAccount, SubAdminPublicProfile, LiveSession, ActivationKey } from './types';
 import { collection, getDocs, doc, setDoc, deleteDoc, updateDoc, query, where, getDoc, getDocFromCache, onSnapshot, arrayUnion, writeBatch, limit, orderBy, serverTimestamp } from 'firebase/firestore';
 import { onAuthStateChanged, signOut, User as FirebaseUser } from 'firebase/auth';
@@ -398,7 +398,11 @@ export default function App() {
   const [paymentConfig, setPaymentConfig] = useState<PaymentQrConfig>(() => {
     try {
       const saved = localStorage.getItem('clipzone_payment_config');
-      if (saved) return JSON.parse(saved);
+      if (saved) {
+        const cleaned = normalizeLegacyContactDeep(JSON.parse(saved) as PaymentQrConfig);
+        try { localStorage.setItem('clipzone_payment_config', JSON.stringify(cleaned)); } catch {}
+        return cleaned;
+      }
     } catch {}
     return DEFAULT_PAYMENT_CONFIG;
   });
@@ -407,7 +411,11 @@ export default function App() {
   const [faqs, setFaqs] = useState<FAQItem[]>(() => {
     try {
       const saved = localStorage.getItem('clipzone_faqs_config');
-      if (saved) return JSON.parse(saved);
+      if (saved) {
+        const cleaned = normalizeLegacyContactDeep(JSON.parse(saved) as FAQItem[]);
+        try { localStorage.setItem('clipzone_faqs_config', JSON.stringify(cleaned)); } catch {}
+        return cleaned;
+      }
     } catch {}
     return FAQS;
   });
@@ -417,9 +425,9 @@ export default function App() {
     try {
       const saved = localStorage.getItem('clipzone_site_settings');
       if (saved) {
-        const parsed = JSON.parse(saved);
+        const parsed = normalizeLegacyContactDeep(JSON.parse(saved));
         const cleanedLogo = cleanLegacyLogoUrl(parsed.instituteLogoUrl);
-        return {
+        const cleaned: SiteSettingsConfig = {
           ...parsed,
           instituteName: normalizeLegacyBrandText(parsed.instituteName) || DEFAULT_SITE_SETTINGS.instituteName,
           siteTitle: normalizeLegacyBrandText(parsed.siteTitle) || DEFAULT_SITE_SETTINGS.siteTitle,
@@ -432,6 +440,8 @@ export default function App() {
           instituteLogoUrl: cleanedLogo || DEFAULT_SITE_SETTINGS.instituteLogoUrl || '',
           certificateLogoUrl: cleanLegacyLogoUrl(parsed.certificateLogoUrl),
         };
+        try { localStorage.setItem('clipzone_site_settings', JSON.stringify(cleaned)); } catch {}
+        return cleaned;
       }
     } catch {}
     return DEFAULT_SITE_SETTINGS;
@@ -600,16 +610,17 @@ export default function App() {
       id = 'Ai master class course by Ai clipzone';
     }
 
+    const contactCleaned = normalizeLegacyContactDeep(c);
     return {
-      ...c,
+      ...contactCleaned,
       id,
-      title: normalizeLegacyBrandText(c.title) || c.title,
-      message: c.message ? normalizeLegacyBrandText(c.message) : c.message,
-      certificateInstituteName: c.certificateInstituteName ? normalizeLegacyBrandText(c.certificateInstituteName) : c.certificateInstituteName,
-      certificateCeoName: c.certificateCeoName ? normalizeLegacyBrandText(c.certificateCeoName) : c.certificateCeoName,
-      certificateSealText: c.certificateSealText ? normalizeLegacyBrandText(c.certificateSealText) : c.certificateSealText,
+      title: normalizeLegacyBrandText(contactCleaned.title) || contactCleaned.title,
+      message: contactCleaned.message ? normalizeLegacyBrandText(contactCleaned.message) : contactCleaned.message,
+      certificateInstituteName: contactCleaned.certificateInstituteName ? normalizeLegacyBrandText(contactCleaned.certificateInstituteName) : contactCleaned.certificateInstituteName,
+      certificateCeoName: contactCleaned.certificateCeoName ? normalizeLegacyBrandText(contactCleaned.certificateCeoName) : contactCleaned.certificateCeoName,
+      certificateSealText: contactCleaned.certificateSealText ? normalizeLegacyBrandText(contactCleaned.certificateSealText) : contactCleaned.certificateSealText,
       image: img,
-      order: typeof c.order === 'number' ? c.order : index
+      order: typeof contactCleaned.order === 'number' ? contactCleaned.order : index
     };
   }, []);
 
@@ -626,16 +637,19 @@ export default function App() {
     const normalizeList = (rawList: Course[]) =>
       rawList
         .filter((c) => c && c.id && !deletedIds.includes(c.id))
-        .map((c, index) => ({
-          ...c,
-          id: c.id === 'al-master-class-course-by-al-clipzone' ? 'Ai master class course by Ai clipzone' : c.id,
-          title: normalizeLegacyBrandText(c.title) || c.title,
-          message: c.message ? normalizeLegacyBrandText(c.message) : c.message,
-          certificateInstituteName: c.certificateInstituteName ? normalizeLegacyBrandText(c.certificateInstituteName) : c.certificateInstituteName,
-          certificateCeoName: c.certificateCeoName ? normalizeLegacyBrandText(c.certificateCeoName) : c.certificateCeoName,
-          certificateSealText: c.certificateSealText ? normalizeLegacyBrandText(c.certificateSealText) : c.certificateSealText,
-          order: typeof c.order === 'number' ? c.order : index,
-        }))
+        .map((c, index) => {
+          const contactCleaned = normalizeLegacyContactDeep(c);
+          return {
+            ...contactCleaned,
+            id: contactCleaned.id === 'al-master-class-course-by-al-clipzone' ? 'Ai master class course by Ai clipzone' : contactCleaned.id,
+            title: normalizeLegacyBrandText(contactCleaned.title) || contactCleaned.title,
+            message: contactCleaned.message ? normalizeLegacyBrandText(contactCleaned.message) : contactCleaned.message,
+            certificateInstituteName: contactCleaned.certificateInstituteName ? normalizeLegacyBrandText(contactCleaned.certificateInstituteName) : contactCleaned.certificateInstituteName,
+            certificateCeoName: contactCleaned.certificateCeoName ? normalizeLegacyBrandText(contactCleaned.certificateCeoName) : contactCleaned.certificateCeoName,
+            certificateSealText: contactCleaned.certificateSealText ? normalizeLegacyBrandText(contactCleaned.certificateSealText) : contactCleaned.certificateSealText,
+            order: typeof contactCleaned.order === 'number' ? contactCleaned.order : index,
+          };
+        })
         .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
 
     // 1. Live SSR bootstrap payload (instant first paint for first-time visitors when server has live data)
@@ -859,21 +873,23 @@ export default function App() {
     }
 
     if (srv.paymentQr && typeof srv.paymentQr === 'object') {
-      setPaymentConfig(prev => ({ ...prev, ...(srv.paymentQr as PaymentQrConfig) }));
+      const cleanedPay = normalizeLegacyContactDeep(srv.paymentQr as PaymentQrConfig);
+      setPaymentConfig(prev => ({ ...prev, ...cleanedPay }));
       try {
-        localStorage.setItem('clipzone_payment_config', JSON.stringify(srv.paymentQr));
+        localStorage.setItem('clipzone_payment_config', JSON.stringify(cleanedPay));
       } catch {}
     }
 
     if (Array.isArray(srv.faqs) && srv.faqs.length > 0) {
-      setFaqs(srv.faqs as FAQItem[]);
+      const cleanedFaqs = normalizeLegacyContactDeep(srv.faqs as FAQItem[]);
+      setFaqs(cleanedFaqs);
       try {
-        localStorage.setItem('clipzone_faqs_config', JSON.stringify(srv.faqs));
+        localStorage.setItem('clipzone_faqs_config', JSON.stringify(cleanedFaqs));
       } catch {}
     }
 
     if (srv.siteSettings && typeof srv.siteSettings === 'object') {
-      const data = srv.siteSettings as SiteSettingsConfig;
+      const data = normalizeLegacyContactDeep(srv.siteSettings as SiteSettingsConfig);
       const cleanedLogo = cleanLegacyLogoUrl(data.instituteLogoUrl);
       const cleaned: SiteSettingsConfig = {
         ...data,
@@ -4311,6 +4327,8 @@ export default function App() {
       if (p.endsWith('/privacy-policy')) return 'privacy-policy';
       if (p.endsWith('/terms') || p.endsWith('/terms-of-use')) return 'terms';
       if (p.endsWith('/refund-policy')) return 'refund-policy';
+      if (p.endsWith('/cookies-policy') || p.endsWith('/cookies')) return 'cookies-policy';
+      if (p.endsWith('/about-us') || p.endsWith('/about')) return 'about-us';
       if (p.endsWith('/delete-account') || p.endsWith('/account-deletion')) return 'delete-account';
     } catch {}
     return 'home';
@@ -5809,7 +5827,7 @@ export default function App() {
   // Effective Payment Config helper (per-course override with fallback to global paymentConfig)
   const getEffectivePaymentConfig = useCallback((course?: Course | null): PaymentQrConfig => {
     const cp = course?.paymentConfig;
-    if (!cp) return paymentConfig;
+    if (!cp) return normalizeLegacyContactDeep(paymentConfig);
 
     const hasCustomAccount = Boolean(
       cp.esewaId?.trim() ||
@@ -5817,7 +5835,7 @@ export default function App() {
       cp.qrImageUrl?.trim()
     );
 
-    return {
+    return normalizeLegacyContactDeep({
       esewaId: cp.esewaId?.trim() || paymentConfig.esewaId,
       accountName: cp.accountName?.trim() || paymentConfig.accountName,
       whatsappNumber: cp.whatsappNumber?.trim() || paymentConfig.whatsappNumber,
@@ -5827,7 +5845,7 @@ export default function App() {
       bankBranch: hasCustomAccount ? (cp.bankBranch?.trim() || '') : (cp.bankBranch?.trim() || paymentConfig.bankBranch || ''),
       paymentInstruction: cp.paymentInstruction?.trim() || paymentConfig.paymentInstruction || '',
       updatedAt: cp.updatedAt || paymentConfig.updatedAt,
-    };
+    });
   }, [paymentConfig]);
 
   // Render QR Code inside canvas once QR modal opens (respecting per-course payment override)
@@ -5836,8 +5854,8 @@ export default function App() {
     if (showQrModal && selectedCourse && qrCanvasRef.current && !effPayment.qrImageUrl) {
       // eSewa QR payload using effective payment config - clean format without remarks
       const qrPayload = JSON.stringify({ 
-        eSewa_id: effPayment.esewaId || "9763323268", 
-        name: effPayment.accountName || "Ayush Chaurasiya" 
+        eSewa_id: effPayment.esewaId || "9816689232", 
+        name: effPayment.accountName || "Rajababu Mehta" 
       });
       QRCode.toCanvas(
         qrCanvasRef.current,
@@ -5876,7 +5894,7 @@ export default function App() {
       return;
     }
     const fullMessage = `Name: ${contactName}\nPhone: ${contactPhone || 'N/A'}\nSelected Course: ${contactCourse}\nMessage: ${contactMsg}`;
-    const whatsappUrl = `https://wa.me/9779763323268?text=${encodeURIComponent(fullMessage)}`;
+    const whatsappUrl = `https://wa.me/${getFormattedWhatsappNumber(paymentConfig.whatsappNumber || siteSettings.supportPhone)}?text=${encodeURIComponent(fullMessage)}`;
     window.open(whatsappUrl, '_blank');
     
     // Clear Inputs
@@ -5889,7 +5907,7 @@ export default function App() {
 
   // WhatsApp Number & Purchase helper
   const getFormattedWhatsappNumber = (rawNumber?: string) => {
-    const num = (rawNumber || paymentConfig.whatsappNumber || siteSettings.supportPhone || '9763323268').replace(/\D/g, '');
+    const num = (rawNumber || paymentConfig.whatsappNumber || siteSettings.supportPhone || '9816689232').replace(/\D/g, '');
     if (num.startsWith('977')) return num;
     return `977${num}`;
   };
@@ -5915,7 +5933,7 @@ export default function App() {
     if (!selectedCourse) return;
     const effPayment = getEffectivePaymentConfig(selectedCourse);
     const fullNumber = getFormattedWhatsappNumber(effPayment.whatsappNumber);
-    const accountName = effPayment.accountName || 'Ayush Chaurasiya';
+    const accountName = effPayment.accountName || 'Rajababu Mehta';
     const customMsg = selectedCourse.message?.trim() ? `\n\n${selectedCourse.message.trim()}` : '';
     const message = `Hello! I have completed payment for "${selectedCourse.title}" (${selectedCourse.price}) via eSewa/QR (${accountName}). Please provide my secret course activation key!${customMsg}`;
     window.open(`https://wa.me/${fullNumber}?text=${encodeURIComponent(message)}`, '_blank');
@@ -6316,7 +6334,7 @@ export default function App() {
             onFreeEnrollComplete={handleFreeEnrollComplete}
             showToast={showToast}
           />
-        ) : (currentView === 'privacy-policy' || currentView === 'terms' || currentView === 'refund-policy' || currentView === 'delete-account') ? (
+        ) : (currentView === 'privacy-policy' || currentView === 'terms' || currentView === 'refund-policy' || currentView === 'cookies-policy' || currentView === 'about-us' || currentView === 'delete-account') ? (
           <LegalPagesView
             page={currentView}
             siteSettings={siteSettings}
@@ -6951,45 +6969,91 @@ export default function App() {
                   </div>
                   <ArrowRight className="w-4 h-4 text-zinc-500 group-hover:text-emerald-400 transition" />
                 </a>
-
-                {/* 5. GOOGLE PLAY POLICIES & ACCOUNT DELETION (0 Firestore reads) */}
-                <div className="bg-zinc-950 border border-zinc-800/80 rounded-2xl p-4 space-y-2.5">
-                  <p className="text-[11px] font-bold uppercase tracking-wider text-zinc-400">
-                    Legal Policies &amp; Data Safety
-                  </p>
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => openLegalPage('privacy-policy')}
-                      className="px-3 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-200 text-xs font-semibold text-left transition cursor-pointer"
-                    >
-                      Privacy Policy
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => openLegalPage('terms')}
-                      className="px-3 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-200 text-xs font-semibold text-left transition cursor-pointer"
-                    >
-                      Terms &amp; Conditions
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => openLegalPage('refund-policy')}
-                      className="px-3 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-200 text-xs font-semibold text-left transition cursor-pointer"
-                    >
-                      Refund Policy
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => openLegalPage('delete-account')}
-                      className="px-3 py-2 rounded-xl bg-rose-950/30 hover:bg-rose-950/50 border border-rose-500/30 text-rose-300 text-xs font-bold text-left transition cursor-pointer"
-                    >
-                      Delete Account / Data
-                    </button>
-                  </div>
-                </div>
               </div>
             )}
+
+            {/* ABOUT & LEGAL POLICIES (Visible to both logged-in & logged-out users — 0 Firestore reads) */}
+            <div className="bg-zinc-950 border border-zinc-800/80 rounded-2xl p-4 sm:p-5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-zinc-400">
+                  About &amp; Legal Policies
+                </p>
+                <span className="text-[10px] font-semibold text-zinc-500">Tap any item to read</span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => openLegalPage('privacy-policy')}
+                  className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-200 text-xs font-semibold text-left transition cursor-pointer group"
+                >
+                  <span className="flex items-center gap-2">
+                    <ShieldCheck className="w-4 h-4 text-blue-400 shrink-0" />
+                    <span>Privacy Policy</span>
+                  </span>
+                  <ChevronRight className="w-3.5 h-3.5 text-zinc-500 group-hover:text-white transition" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openLegalPage('terms')}
+                  className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-200 text-xs font-semibold text-left transition cursor-pointer group"
+                >
+                  <span className="flex items-center gap-2">
+                    <FileText className="w-4 h-4 text-emerald-400 shrink-0" />
+                    <span>Terms &amp; Conditions</span>
+                  </span>
+                  <ChevronRight className="w-3.5 h-3.5 text-zinc-500 group-hover:text-white transition" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openLegalPage('refund-policy')}
+                  className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-200 text-xs font-semibold text-left transition cursor-pointer group"
+                >
+                  <span className="flex items-center gap-2">
+                    <RotateCcw className="w-4 h-4 text-amber-400 shrink-0" />
+                    <span>Refund Policy</span>
+                  </span>
+                  <ChevronRight className="w-3.5 h-3.5 text-zinc-500 group-hover:text-white transition" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openLegalPage('cookies-policy')}
+                  className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-200 text-xs font-semibold text-left transition cursor-pointer group"
+                >
+                  <span className="flex items-center gap-2">
+                    <Layers className="w-4 h-4 text-purple-400 shrink-0" />
+                    <span>Cookies Policy</span>
+                  </span>
+                  <ChevronRight className="w-3.5 h-3.5 text-zinc-500 group-hover:text-white transition" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openLegalPage('delete-account')}
+                  className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-rose-950/30 hover:bg-rose-950/50 border border-rose-500/30 text-rose-300 text-xs font-bold text-left transition cursor-pointer group"
+                >
+                  <span className="flex items-center gap-2">
+                    <Trash2 className="w-4 h-4 text-rose-400 shrink-0" />
+                    <span>Account &amp; Data Deletion</span>
+                  </span>
+                  <ChevronRight className="w-3.5 h-3.5 text-rose-400/70 group-hover:text-rose-200 transition" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openLegalPage('about-us')}
+                  className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-cyan-950/25 hover:bg-cyan-950/45 border border-cyan-500/30 text-cyan-200 text-xs font-bold text-left transition cursor-pointer group"
+                >
+                  <span className="flex items-center gap-2 min-w-0">
+                    <Globe className="w-4 h-4 text-cyan-400 shrink-0" />
+                    <span className="truncate">
+                      <span className="block leading-tight">About Us</span>
+                      <span className="block text-[10px] font-medium text-cyan-300/80 truncate">
+                        Founder: Rajababu Mehta • Birgunj, Nepal
+                      </span>
+                    </span>
+                  </span>
+                  <ChevronRight className="w-3.5 h-3.5 text-cyan-400/70 group-hover:text-cyan-200 transition shrink-0" />
+                </button>
+              </div>
+            </div>
           </section>
         ) : (
           /* 2. COURSES / CLASSROOM VIEW (when not in account) */
@@ -8077,7 +8141,7 @@ export default function App() {
                   <div className="space-y-1.5">
                     <p className="text-xs font-bold uppercase tracking-wider text-zinc-300">Official Support</p>
                     <p>Email: {siteSettings.supportEmail || 'support.hamrolms@gmail.com'}</p>
-                    <p>Phone / WhatsApp: +977-{(siteSettings.supportPhone || '9763323268').replace(/^\+?977-?/, '')}</p>
+                    <p>Phone / WhatsApp: +977-{(siteSettings.supportPhone || '9816689232').replace(/^\+?977-?/, '')}</p>
                   </div>
                   <div className="space-y-1.5 sm:text-right">
                     <p className="text-xs font-bold uppercase tracking-wider text-zinc-300">Policies &amp; Safety</p>
@@ -8105,17 +8169,42 @@ export default function App() {
                       </button>
                       <button
                         type="button"
+                        onClick={() => openLegalPage('cookies-policy')}
+                        className="hover:text-white underline-offset-4 hover:underline transition cursor-pointer"
+                      >
+                        Cookies Policy
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => openLegalPage('delete-account')}
                         className="text-rose-400/90 hover:text-rose-300 underline-offset-4 hover:underline transition cursor-pointer"
                       >
                         Account Deletion
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openLegalPage('about-us')}
+                        className="text-cyan-400/90 hover:text-cyan-300 underline-offset-4 hover:underline transition cursor-pointer"
+                      >
+                        About Us
                       </button>
                     </div>
                   </div>
                 </div>
                 <div className="mt-6 pt-4 border-t border-zinc-900/80 text-[11px] text-zinc-500 flex flex-col sm:flex-row items-center justify-between gap-2">
                   <span>© {new Date().getFullYear()} {siteSettings.instituteName || 'HamroLms'}. All rights reserved.</span>
-                  <span>Online Learning &amp; AI Skills Platform — Nepal</span>
+                  <span>
+                    Founded by{' '}
+                    <a
+                      href="https://rajababumehta.com.np/"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-zinc-300 hover:text-white underline underline-offset-2"
+                    >
+                      Rajababu Mehta
+                    </a>{' '}
+                    • Birgunj, Nepal
+                  </span>
                 </div>
               </footer>
             )}
@@ -8635,10 +8724,10 @@ export default function App() {
                     eSewa Official Account
                   </span>
                   <h4 className="text-base font-black text-white mt-2 flex items-center justify-center gap-1.5">
-                    👤 {effectivePayment.accountName || 'Ayush Chaurasiya'}
+                    👤 {effectivePayment.accountName || 'Rajababu Mehta'}
                   </h4>
                   <p className="text-xs font-extrabold text-zinc-300 mt-1 flex items-center justify-center gap-1">
-                    📱 eSewa ID: <span className="font-mono text-emerald-400 bg-black px-2 py-0.5 rounded text-xs select-all font-bold border border-zinc-800">{effectivePayment.esewaId || '9763323268'}</span>
+                    📱 eSewa ID: <span className="font-mono text-emerald-400 bg-black px-2 py-0.5 rounded text-xs select-all font-bold border border-zinc-800">{effectivePayment.esewaId || '9816689232'}</span>
                   </p>
 
                   {effectivePayment.bankAccountNo && (
@@ -8652,7 +8741,7 @@ export default function App() {
               </div>
 
               <div className="bg-emerald-500/10 p-3.5 rounded-xl border border-emerald-500/30 text-xs text-emerald-300 font-medium leading-normal mb-6 text-left">
-                📌 <strong>भुक्तानी निर्देशन:</strong> {effectivePayment.paymentInstruction || `QR स्क्यान गरी वा eSewa ID ${effectivePayment.esewaId || '9763323268'} (${effectivePayment.accountName || 'Ayush Chaurasiya'}) मा रकम पठाएर स्क्रीनसट WhatsApp मा पठाउनुहोस्।`}
+                📌 <strong>भुक्तानी निर्देशन:</strong> {effectivePayment.paymentInstruction || `QR स्क्यान गरी वा eSewa ID ${effectivePayment.esewaId || '9816689232'} (${effectivePayment.accountName || 'Rajababu Mehta'}) मा रकम पठाएर स्क्रीनसट WhatsApp मा पठाउनुहोस्।`}
               </div>
 
               {/* Action buttons */}

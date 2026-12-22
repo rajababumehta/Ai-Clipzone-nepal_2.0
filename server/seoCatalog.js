@@ -196,6 +196,31 @@ export function normalizeLegacyBrandText(val) {
     .replace(/\bHamroLms\b/g, 'Hamro LMS');
 }
 
+export function normalizeLegacyContactText(val) {
+  if (!val || typeof val !== 'string') return '';
+  return val
+    .replace(/976[-.\s]?332[-.\s]?3268/g, '9816689232')
+    .replace(/९७६[-.\s]?३३२[-.\s]?३२६८/g, '9816689232')
+    .replace(/ayush\s+chaurasiya/gi, 'Rajababu Mehta');
+}
+
+export function normalizeLegacyContactDeep(input) {
+  if (typeof input === 'string') {
+    return normalizeLegacyContactText(input);
+  }
+  if (Array.isArray(input)) {
+    return input.map((item) => normalizeLegacyContactDeep(item));
+  }
+  if (input && typeof input === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(input)) {
+      out[k] = normalizeLegacyContactDeep(v);
+    }
+    return out;
+  }
+  return input;
+}
+
 export function getCourseSlug(course) {
   if (course?.slug && String(course.slug).trim()) {
     return slugifyText(course.slug);
@@ -1091,7 +1116,7 @@ function normalizeCompactPaymentConfig(pc, courseId) {
   const out = {};
   for (const key of ['esewaId', 'accountName', 'whatsappNumber', 'bankName', 'bankAccountNo', 'bankBranch', 'paymentInstruction']) {
     if (typeof pc[key] === 'string' && pc[key].trim()) {
-      out[key] = pc[key].trim();
+      out[key] = normalizeLegacyContactText(pc[key].trim());
     }
   }
   if (typeof pc.qrImageUrl === 'string' && pc.qrImageUrl.trim()) {
@@ -1364,18 +1389,18 @@ export async function fetchPublicCatalogSnapshot(opts = {}) {
           (!Number.isFinite(siteSettingsUpdateMs) || siteSettingsUpdateMs <= localSnap.updatedAt)
       );
       if (!isFreshSiteSync && siteSettingsJson?.fields) {
-        rawSiteSettings = fromFirestoreDoc(siteSettingsJson);
+        rawSiteSettings = normalizeLegacyContactDeep(fromFirestoreDoc(siteSettingsJson));
         registerSiteSettingsMediaAssets(nextMediaReg, rawSiteSettings);
       }
 
       if (paymentQrJson?.fields) {
-        paymentQr = fromFirestoreDoc(paymentQrJson);
+        paymentQr = normalizeLegacyContactDeep(fromFirestoreDoc(paymentQrJson));
       }
 
       if (faqsJson?.fields) {
         const faqsDoc = fromFirestoreDoc(faqsJson);
         if (Array.isArray(faqsDoc?.items)) {
-          faqs = faqsDoc.items.slice(0, 50);
+          faqs = normalizeLegacyContactDeep(faqsDoc.items.slice(0, 50));
         }
       }
 

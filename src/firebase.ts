@@ -205,7 +205,8 @@ export function markFirestoreQuotaExceeded(cooldownMs = 5 * 60 * 1000): void {
 }
 
 const PUBLIC_CATALOG_CLIENT_TTL_MS = 10 * 60 * 1000;
-const PUBLIC_CATALOG_STORAGE_KEY = 'hamrolms_public_catalog_cache_v1';
+const PUBLIC_CATALOG_STORAGE_KEY = 'hamrolms_public_catalog_cache_v2';
+const LEGACY_PUBLIC_CATALOG_STORAGE_KEY = 'hamrolms_public_catalog_cache_v1';
 let cachedPublicCatalogData: Record<string, any> | null = null;
 let cachedPublicCatalogAt = 0;
 let inflightPublicCatalogPromise: Promise<Record<string, any> | null> | null = null;
@@ -239,6 +240,7 @@ export function invalidateServerPublicCatalogCache(): void {
   try {
     if (typeof localStorage !== 'undefined') {
       localStorage.removeItem(PUBLIC_CATALOG_STORAGE_KEY);
+      localStorage.removeItem(LEGACY_PUBLIC_CATALOG_STORAGE_KEY);
     }
   } catch {}
 }

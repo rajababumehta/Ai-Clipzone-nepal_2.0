@@ -1,12 +1,12 @@
 import type { Course, CoursePdf, Testimonial, FAQItem, PaymentQrConfig, SiteSettingsConfig } from './types.ts';
 
 export const DEFAULT_PAYMENT_CONFIG: PaymentQrConfig = {
-  esewaId: "9763323268",
-  accountName: "Ayush Chaurasiya",
+  esewaId: "9816689232",
+  accountName: "Rajababu Mehta",
   bankName: "Global IME / Nabil Bank",
   bankAccountNo: "",
   bankBranch: "",
-  whatsappNumber: "9763323268",
+  whatsappNumber: "9816689232",
   qrImageUrl: "",
   paymentInstruction: "📌 Payment Instruction: Scan the QR code or send the amount to our eSewa ID, then send the payment screenshot on WhatsApp.",
 };
@@ -41,6 +41,32 @@ export const normalizeLegacyBrandText = (val?: string): string => {
     .replace(/clipzone/gi, 'HamroLms');
 };
 
+export const normalizeLegacyContactText = (val?: string): string => {
+  if (!val || typeof val !== 'string') return '';
+  return val
+    .replace(/976[-.\s]?332[-.\s]?3268/g, '9816689232')
+    .replace(/९७६[-.\s]?३३२[-.\s]?३२६८/g, '9816689232')
+    .replace(/ayush\s+chaurasiya/gi, 'Rajababu Mehta');
+};
+
+export const normalizeLegacyContactDeep = <T>(input: T): T => {
+  if (typeof input === 'string') {
+    return normalizeLegacyContactText(input) as unknown as T;
+  }
+  if (Array.isArray(input)) {
+    return input.map((item) => normalizeLegacyContactDeep(item)) as unknown as T;
+  }
+  if (input && typeof input === 'object') {
+    const out: Record<string, any> = {};
+    for (const [k, v] of Object.entries(input as Record<string, any>)) {
+      out[k] = normalizeLegacyContactDeep(v);
+    }
+    return out as T;
+  }
+  return input;
+};
+
+
 export const DEFAULT_SITE_SETTINGS: SiteSettingsConfig = {
   siteTitle: "Hamro LMS – Online Courses & Learning Platform in Nepal",
   siteTagline: "Nepal's Online Learning Platform & Multi-Instructor LMS",
@@ -49,7 +75,7 @@ export const DEFAULT_SITE_SETTINGS: SiteSettingsConfig = {
   noticeBannerText: "",
   showNoticeBanner: false,
   supportEmail: "support.hamrolms@gmail.com",
-  supportPhone: "9763323268",
+  supportPhone: "9816689232",
   certificateTitle: "CERTIFICATE",
   certificateSubtitle: "OF ACHIEVEMENT",
   certificateInstituteName: "HAMROLMS",
