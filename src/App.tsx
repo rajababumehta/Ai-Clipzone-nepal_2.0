@@ -104,6 +104,7 @@ import { NotificationPromptModal } from './components/NotificationPromptModal';
 import { NotificationCenterModal } from './components/NotificationCenterModal';
 import { LiveSessionsPanel, SaveLiveSessionInput } from './components/LiveSessionsPanel';
 import { CourseEnrollPage } from './components/CourseEnrollPage';
+import { CleanYouTubePlayer } from './components/CleanYouTubePlayer';
 import { showNativeNotification, isNotificationSupported } from './utils/notifications';
 import { getDirectPdfViewerUrl, getDirectPdfDownloadUrl } from './pdfUtils';
 import { compressImageFile, estimateJsonByteSize } from './utils/chatMedia';
@@ -8068,60 +8069,23 @@ export default function App() {
 
                   {/* Player container */}
                   <div className="relative aspect-video w-full bg-slate-900 rounded-2xl overflow-hidden mt-6 border border-slate-800/80 group">
-                    {/* Security Overlay (blocks context menus & right clicks) */}
-                    <div 
-                      onContextMenu={(e) => e.preventDefault()}
-                      className="absolute inset-0 z-50 pointer-events-none"
-                    />
-
-                    {/* Slim Click-Prevention Overlays: keep title/share & corner YouTube link blocked without blocking progress bar/seeking */}
-                    <div 
-                      className="absolute top-0 inset-x-0 h-12 bg-transparent z-45 cursor-default pointer-events-auto select-none" 
-                      title="Secure Player Header" 
-                      onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); }}
-                      onClick={(e) => { e.stopPropagation(); e.preventDefault(); }}
-                      onCopy={(e) => { e.stopPropagation(); e.preventDefault(); }}
-                      onCut={(e) => { e.stopPropagation(); e.preventDefault(); }}
-                      onDragStart={(e) => { e.stopPropagation(); e.preventDefault(); }}
-                      onTouchStart={(e) => { e.stopPropagation(); e.preventDefault(); }}
-                    />
-                    <div 
-                      className="absolute bottom-0 right-0 w-24 h-9 bg-transparent z-45 cursor-default pointer-events-auto select-none" 
-                      title="Secure Player Branding Block" 
-                      onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); }}
-                      onClick={(e) => { e.stopPropagation(); e.preventDefault(); }}
-                      onCopy={(e) => { e.stopPropagation(); e.preventDefault(); }}
-                      onCut={(e) => { e.stopPropagation(); e.preventDefault(); }}
-                      onDragStart={(e) => { e.stopPropagation(); e.preventDefault(); }}
-                      onTouchStart={(e) => { e.stopPropagation(); e.preventDefault(); }}
-                    />
-
-                    {/* Watermark to discourage screen records */}
-                    <div className="absolute bottom-14 left-4 z-40 bg-slate-950/60 backdrop-blur-xs px-2.5 py-1 rounded-lg border border-slate-800 pointer-events-none select-none">
-                      <p className="text-[10px] text-slate-400 font-mono font-bold flex items-center gap-1.5">
-                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
-                        {currentUser?.email || 'Student Learner'} • Protected View
-                      </p>
-                    </div>
-
-                    {/* YouTube non-cookie security iframe embed with scale crop to remove YouTube logos & brandings */}
+                    {/* Clean YouTube Player: hides YouTube logo, channel info, title & end-screen while enabling smooth seeking */}
                     {(() => {
                       const activePlaylist = selectedCourse.videos && selectedCourse.videos.length > 0 
                         ? selectedCourse.videos 
                         : [{ title: 'Introductory Lecture & Overview', duration: '12:15', videoUrl: 'https://www.youtube.com/embed/dQw4w9WgXcQ' }];
                       
                       const currentLecture = activePlaylist[currentVideoIndex] || activePlaylist[0];
-                      const secureEmbedSrc = getSecureYouTubeEmbedUrl(currentLecture.videoUrl, false);
 
                       return (
-                        <iframe
-                          src={secureEmbedSrc}
-                          className="w-full h-full object-cover"
-                          allow="accelerometer; autoplay; encrypted-media; gyroscope; picture-in-picture"
-                          allowFullScreen
-                          sandbox="allow-scripts allow-same-origin allow-presentation"
+                        <CleanYouTubePlayer
+                          videoUrl={currentLecture.videoUrl}
                           title={currentLecture.title}
-                          id="secure-lecture-iframe"
+                          autoplay={false}
+                          variant="modal"
+                          videoKey={`${selectedCourse.id}-${currentVideoIndex}`}
+                          watermarkText={`${currentUser?.email || 'Student Learner'} • Protected View`}
+                          iframeId="secure-lecture-iframe"
                         />
                       );
                     })()}
@@ -9953,35 +9917,12 @@ export default function App() {
                 </div>
               )}
 
-              {/* Slim Click-Prevention Overlays: keep title/share & corner YouTube link blocked without blocking progress bar/seeking */}
-              <div 
-                className="absolute top-0 inset-x-0 h-14 bg-transparent z-45 cursor-default pointer-events-auto select-none" 
-                title="Protected Player Header" 
-                onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); }}
-                onClick={(e) => { e.stopPropagation(); e.preventDefault(); }}
-                onCopy={(e) => { e.stopPropagation(); e.preventDefault(); }}
-                onCut={(e) => { e.stopPropagation(); e.preventDefault(); }}
-                onDragStart={(e) => { e.stopPropagation(); e.preventDefault(); }}
-                onTouchStart={(e) => { e.stopPropagation(); e.preventDefault(); }}
-              />
-              <div 
-                className="absolute bottom-0 right-0 w-24 h-9 bg-transparent z-45 cursor-default pointer-events-auto select-none" 
-                title="Protected Player Branding Block" 
-                onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); }}
-                onClick={(e) => { e.stopPropagation(); e.preventDefault(); }}
-                onCopy={(e) => { e.stopPropagation(); e.preventDefault(); }}
-                onCut={(e) => { e.stopPropagation(); e.preventDefault(); }}
-                onDragStart={(e) => { e.stopPropagation(); e.preventDefault(); }}
-                onTouchStart={(e) => { e.stopPropagation(); e.preventDefault(); }}
-              />
-
-              <iframe
-                src={getSecureYouTubeEmbedUrl(fullscreenVideo.videoUrl, true)}
-                className="w-full h-full absolute inset-0 border-0"
-                allow="accelerometer; autoplay; encrypted-media; gyroscope; picture-in-picture"
-                allowFullScreen
-                sandbox="allow-scripts allow-same-origin allow-presentation"
+              <CleanYouTubePlayer
+                videoUrl={fullscreenVideo.videoUrl}
                 title={fullscreenVideo.title}
+                autoplay={true}
+                variant="fullscreen"
+                videoKey={`${fullscreenVideo.courseId}-${fullscreenVideo.idx}`}
               />
             </div>
           </div>
