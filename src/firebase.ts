@@ -204,14 +204,43 @@ export function markFirestoreQuotaExceeded(cooldownMs = 5 * 60 * 1000): void {
   }
 }
 
-const PUBLIC_CATALOG_CLIENT_TTL_MS = 60_000;
+const PUBLIC_CATALOG_CLIENT_TTL_MS = 10 * 60 * 1000;
+const PUBLIC_CATALOG_STORAGE_KEY = 'hamrolms_public_catalog_cache_v1';
 let cachedPublicCatalogData: Record<string, any> | null = null;
 let cachedPublicCatalogAt = 0;
 let inflightPublicCatalogPromise: Promise<Record<string, any> | null> | null = null;
 
+function readStoredPublicCatalog(): { data: Record<string, any>; cachedAt: number } | null {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const raw = localStorage.getItem(PUBLIC_CATALOG_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && parsed.data && typeof parsed.cachedAt === 'number') {
+      return { data: parsed.data as Record<string, any>, cachedAt: parsed.cachedAt };
+    }
+  } catch {}
+  return null;
+}
+
+function writeStoredPublicCatalog(data: Record<string, any>): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(
+      PUBLIC_CATALOG_STORAGE_KEY,
+      JSON.stringify({ data, cachedAt: Date.now() })
+    );
+  } catch {}
+}
+
 export function invalidateServerPublicCatalogCache(): void {
   cachedPublicCatalogData = null;
   cachedPublicCatalogAt = 0;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(PUBLIC_CATALOG_STORAGE_KEY);
+    }
+  } catch {}
 }
 
 export async function fetchServerPublicCatalog(
@@ -223,6 +252,14 @@ export async function fetchServerPublicCatalog(
   const now = Date.now();
   if (!forceFresh && cachedPublicCatalogData && now - cachedPublicCatalogAt < PUBLIC_CATALOG_CLIENT_TTL_MS) {
     return cachedPublicCatalogData;
+  }
+  if (!forceFresh) {
+    const stored = readStoredPublicCatalog();
+    if (stored && now - stored.cachedAt < PUBLIC_CATALOG_CLIENT_TTL_MS) {
+      cachedPublicCatalogData = stored.data;
+      cachedPublicCatalogAt = stored.cachedAt;
+      return stored.data;
+    }
   }
   if (!forceFresh && inflightPublicCatalogPromise) {
     return inflightPublicCatalogPromise;
@@ -244,10 +281,17 @@ export async function fetchServerPublicCatalog(
         const record = data as Record<string, any>;
         cachedPublicCatalogData = record;
         cachedPublicCatalogAt = Date.now();
+        writeStoredPublicCatalog(record);
         return record;
       }
       return null;
     } catch {
+      const stored = readStoredPublicCatalog();
+      if (stored) {
+        cachedPublicCatalogData = stored.data;
+        cachedPublicCatalogAt = stored.cachedAt;
+        return stored.data;
+      }
       return null;
     } finally {
       if (timer) clearTimeout(timer);

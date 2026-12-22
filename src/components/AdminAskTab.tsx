@@ -139,7 +139,25 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
   const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
   const [lightboxImage, setLightboxImage] = useState<{ url: string; name: string } | null>(null);
 
-  // 1. Real-time role-isolated listener
+  const latestConvPropsRef = useRef({
+    subAdmins,
+    allActivationKeys,
+    courses,
+    brandName,
+    officialLogoUrl,
+    subAdminSession,
+  });
+  latestConvPropsRef.current = {
+    subAdmins,
+    allActivationKeys,
+    courses,
+    brandName,
+    officialLogoUrl,
+    subAdminSession,
+  };
+  const rebuildConvsRef = useRef<(() => void) | null>(null);
+
+  // 1. Real-time role-isolated listener (primitive deps only — zero re-reads on key/course updates)
   useEffect(() => {
     if (!isMainAdmin && !isSubAdmin) {
       setConversations([]);
@@ -149,15 +167,24 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
 
     setIsLoadingConvs(true);
     const convsRef = collection(db, 'support_conversations');
-    const subProfileId = subAdminSession ? getSubAdminPublicProfileId(subAdminSession) : '';
+    const activeSession = latestConvPropsRef.current.subAdminSession;
+    const subProfileId = activeSession ? getSubAdminPublicProfileId(activeSession) : '';
     const q = isMainAdmin
-      ? query(convsRef, limit(500))
-      : query(convsRef, where('subAdminProfileId', '==', subProfileId), limit(500));
+      ? query(convsRef, limit(25))
+      : query(convsRef, where('subAdminProfileId', '==', subProfileId), limit(25));
 
     let officialDocRemote: any = null;
     let latestSnapshotDocs: any[] = [];
 
     const rebuildConversations = () => {
+      const {
+        subAdmins,
+        allActivationKeys,
+        courses,
+        brandName,
+        officialLogoUrl,
+        subAdminSession,
+      } = latestConvPropsRef.current;
       const snapshotDocs = latestSnapshotDocs;
         if (isMainAdmin) {
           // =================================================================
@@ -490,11 +517,21 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
           )
         : () => {};
 
+    rebuildConvsRef.current = rebuildConversations;
+
     return () => {
+      rebuildConvsRef.current = null;
       unsubscribeQuery();
       unsubscribeOfficial();
     };
-  }, [isMainAdmin, isSubAdmin, subAdminSession?.code, subAdminSession?.courseId, subAdminSession?.courseIds, subAdminSession?.courseTitle, subAdminSession?.courseTitles, subAdmins, allActivationKeys, courses, brandName, officialLogoUrl]);
+  }, [isMainAdmin, isSubAdmin, subAdminSession?.code]);
+
+  // Rebuild conversation list locally (0 Firestore reads) when props change
+  useEffect(() => {
+    if (rebuildConvsRef.current) {
+      rebuildConvsRef.current();
+    }
+  }, [subAdmins, allActivationKeys, courses, brandName, officialLogoUrl, subAdminSession?.courseId, subAdminSession?.courseIds, subAdminSession?.courseTitle, subAdminSession?.courseTitles]);
 
   // 2. Real-time listener for messages in selected conversation
   useEffect(() => {
@@ -507,7 +544,7 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
 
     setIsLoadingMsgs(true);
     const messagesRef = collection(db, 'support_conversations', selectedConvId, 'messages');
-    const q = query(messagesRef, orderBy('timestamp', 'asc'), limit(100));
+    const q = query(messagesRef, orderBy('timestamp', 'desc'), limit(40));
 
     const unsubscribe = onSnapshot(
       q,
@@ -546,6 +583,7 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
             } catch (e) {}
           }
         });
+        loadedMsgs.reverse();
         setMessages(loadedMsgs);
         setIsLoadingMsgs(false);
 
@@ -779,7 +817,7 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
     if (!convToDelete) return;
     try {
       const msgsRef = collection(db, 'support_conversations', convToDelete.id, 'messages');
-      const snap = await getDocs(query(msgsRef, limit(500)));
+      const snap = await getDocs(query(msgsRef, limit(100)));
       await Promise.all(snap.docs.map((d) => deleteDoc(d.ref)));
       await deleteDoc(doc(db, 'support_conversations', convToDelete.id));
 

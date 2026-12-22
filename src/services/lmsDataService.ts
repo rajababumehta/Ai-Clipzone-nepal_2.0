@@ -26,6 +26,7 @@ import {
 import { BUILTIN_SUB_ADMIN_INSTRUCTORS } from '../data/instructors';
 import type {
   ActivationKey,
+  Course,
   CourseRequest,
   LiveSession,
   PushNotificationItem,
@@ -33,11 +34,12 @@ import type {
 } from '../types';
 
 export const CACHE_TTLS = {
-  PUBLIC_CATALOG_MS: 2 * 60 * 1000,
-  SUB_ADMINS_MS: 5 * 60 * 1000,
-  NOTIFICATIONS_MS: 3 * 60 * 1000,
-  LIVE_SESSIONS_MS: 60 * 1000,
-  ADMIN_STATS_MS: 60 * 1000,
+  PUBLIC_CATALOG_MS: 10 * 60 * 1000,
+  SUB_ADMINS_MS: 15 * 60 * 1000,
+  NOTIFICATIONS_MS: 30 * 60 * 1000,
+  LIVE_SESSIONS_MS: 5 * 60 * 1000,
+  ADMIN_STATS_MS: 15 * 60 * 1000,
+  COURSE_DETAIL_MS: 30 * 60 * 1000,
 } as const;
 
 interface CacheEntry<T> {
@@ -143,6 +145,96 @@ export function invalidatePublicCatalogCaches(): void {
   memoryCache.delete('public_catalog');
   memoryCache.delete('sub_admin_profiles:active');
   memoryCache.delete('live_sessions:latest');
+  invalidateCachePrefix('course_detail:');
+}
+
+const COURSE_DETAIL_STORAGE_PREFIX = 'hamrolms_course_detail_v1:';
+
+export function invalidateCourseDetailCache(courseId?: string): void {
+  if (courseId) {
+    memoryCache.delete(`course_detail:${courseId}`);
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.removeItem(`${COURSE_DETAIL_STORAGE_PREFIX}${courseId}`);
+      }
+    } catch {}
+    return;
+  }
+  invalidateCachePrefix('course_detail:');
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const toRemove: string[] = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith(COURSE_DETAIL_STORAGE_PREFIX)) {
+          toRemove.push(k);
+        }
+      }
+      toRemove.forEach((k) => localStorage.removeItem(k));
+    }
+  } catch {}
+}
+
+export async function getCourseDetailCached(
+  courseId: string,
+  forceRefresh = false
+): Promise<Course | null> {
+  const cleanId = String(courseId || '').trim();
+  if (!cleanId) return null;
+  const cacheKey = `course_detail:${cleanId}`;
+
+  if (!forceRefresh) {
+    const mem = getCachedValue<Course>(cacheKey);
+    if (mem) return mem;
+    try {
+      if (typeof localStorage !== 'undefined') {
+        const raw = localStorage.getItem(`${COURSE_DETAIL_STORAGE_PREFIX}${cleanId}`);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (
+            parsed &&
+            parsed.course &&
+            typeof parsed.cachedAt === 'number' &&
+            Date.now() - parsed.cachedAt < CACHE_TTLS.COURSE_DETAIL_MS
+          ) {
+            setCachedValue(cacheKey, parsed.course as Course, CACHE_TTLS.COURSE_DETAIL_MS);
+            return parsed.course as Course;
+          }
+        }
+      }
+    } catch {}
+  }
+
+  if (isFirestoreQuotaCooldownActive()) {
+    return null;
+  }
+
+  return runCachedRequest(
+    cacheKey,
+    CACHE_TTLS.COURSE_DETAIL_MS,
+    async () => {
+      try {
+        const snap = await getDoc(doc(db, 'courses', cleanId));
+        if (!snap.exists()) return null;
+        const data = { ...(snap.data() as Course), id: snap.id };
+        try {
+          if (typeof localStorage !== 'undefined') {
+            localStorage.setItem(
+              `${COURSE_DETAIL_STORAGE_PREFIX}${cleanId}`,
+              JSON.stringify({ course: data, cachedAt: Date.now() })
+            );
+          }
+        } catch {}
+        return data;
+      } catch (err) {
+        if (isFirestoreQuotaError(err)) {
+          markFirestoreQuotaExceeded();
+        }
+        return null;
+      }
+    },
+    forceRefresh
+  );
 }
 
 export async function getPublicCatalogCached(params?: {

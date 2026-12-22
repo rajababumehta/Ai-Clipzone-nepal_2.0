@@ -72,7 +72,7 @@ import {
 
 import { COURSES, TESTIMONIALS, FAQS, DEFAULT_PAYMENT_CONFIG, DEFAULT_SITE_SETTINGS, cleanLegacyLogoUrl, normalizeLegacyBrandText } from './data';
 import { Course, ChatMessage, CourseVideo, CoursePdf, PaymentQrConfig, SiteSettingsConfig, FAQItem, PushNotificationItem, SubAdminAccount, SubAdminPublicProfile, LiveSession, ActivationKey } from './types';
-import { collection, getDocs, getDocsFromServer, doc, setDoc, deleteDoc, updateDoc, query, where, getDoc, getDocFromCache, onSnapshot, arrayUnion, writeBatch, limit, orderBy, serverTimestamp } from 'firebase/firestore';
+import { collection, getDocs, doc, setDoc, deleteDoc, updateDoc, query, where, getDoc, getDocFromCache, onSnapshot, arrayUnion, writeBatch, limit, orderBy, serverTimestamp } from 'firebase/firestore';
 import { onAuthStateChanged, signOut, User as FirebaseUser } from 'firebase/auth';
 import {
   db,
@@ -120,6 +120,8 @@ import {
   getPublicSubAdminsCached,
   getNotificationsCached,
   getLiveSessionsCached,
+  getCourseDetailCached,
+  invalidateCourseDetailCache,
   invalidatePublicCatalogCaches,
   invalidateNotificationsCache,
   invalidateLiveSessionsCache,
@@ -913,18 +915,46 @@ export default function App() {
     if (sanitized.length === 0) {
       return { loaded: false, quotaCooldownActive };
     }
-    // Never overwrite courses already loaded from live Firestore (which include full videos/PDFs and hidden courses)
-    if (hasLoadedCoursesRef.current) {
-      return { loaded: true, quotaCooldownActive };
-    }
-    setCourses(sanitized);
+    // Merge fresh public catalog metadata while preserving any already-hydrated full videos/PDFs and hidden courses
+    setCourses((prev) => {
+      const prevById = new Map(prev.map((c) => [c.id, c]));
+      const catalogIds = new Set(sanitized.map((c: Course) => c.id));
+      const hasMediaUrls = (c?: Course) =>
+        Boolean(
+          c &&
+            ((Array.isArray(c.videos) && c.videos.some((v: any) => v && (v.videoUrl || v.youtubeUrl || v.url))) ||
+              (Array.isArray(c.pdfs) && c.pdfs.some((p: any) => p && (p.pdfUrl || p.url))))
+        );
+      const merged = sanitized.map((c: Course) => {
+        const existing = prevById.get(c.id);
+        if (existing && hasMediaUrls(existing) && !hasMediaUrls(c)) {
+          return {
+            ...c,
+            videos: existing.videos,
+            pdfs: existing.pdfs,
+            ...(existing.isHidden !== undefined ? { isHidden: existing.isHidden } : {}),
+          };
+        }
+        return c;
+      });
+      // Keep any hidden or admin-loaded courses not in the public catalog
+      for (const existing of prev) {
+        if (existing && existing.id && !catalogIds.has(existing.id) && !mergedDeleted.includes(existing.id)) {
+          if (existing.isHidden || hasMediaUrls(existing)) {
+            merged.push(existing);
+          }
+        }
+      }
+      merged.sort((a: Course, b: Course) => (a.order ?? 0) - (b.order ?? 0));
+      try {
+        localStorage.setItem('clipzone_dynamic_courses', JSON.stringify(merged));
+        localStorage.setItem('clipzone_courses_initialized', 'true');
+      } catch {}
+      return merged;
+    });
     hasLoadedCoursesRef.current = true;
     setCoursesLoadError(null);
     setIsCoursesLoading(false);
-    try {
-      localStorage.setItem('clipzone_dynamic_courses', JSON.stringify(sanitized));
-      localStorage.setItem('clipzone_courses_initialized', 'true');
-    } catch {}
     return { loaded: true, quotaCooldownActive };
   }, [sanitizeCourseRecord]);
 
@@ -954,16 +984,7 @@ export default function App() {
     }
 
     try {
-      let querySnapshot;
-      try {
-        querySnapshot = await getDocsFromServer(query(collection(db, 'courses'), limit(200)));
-      } catch (serverErr) {
-        if (isFirestoreQuotaError(serverErr)) {
-          throw serverErr;
-        }
-        // Fallback to getDocs (which may resolve from IndexedDB cache when offline)
-        querySnapshot = await getDocs(query(collection(db, 'courses'), limit(200)));
-      }
+      const querySnapshot = await getDocs(query(collection(db, 'courses'), limit(50)));
 
       if (!querySnapshot.empty) {
         const sortedCourses = processCourseSnapshotDocs(querySnapshot.docs);
@@ -1047,80 +1068,58 @@ export default function App() {
     }
   }, [isAdminActivated, subAdminSession?.status, loadCoursesFromPublicCatalogFallback, processCourseSnapshotDocs, sanitizeCourseRecord]);
 
-  // Hydrate settings/FAQs/payment QR/sub-admins/live sessions via CDN (/api/public-catalog)
-  // AND attach live Firestore courses listener so all courses (including hidden ones & full video/PDF URLs) load reliably.
+  // Public visitors hydrate strictly from CDN-cached /api/public-catalog + localStorage cache (0 direct Firestore reads!).
+  // Only fall back to a one-time getDocs if CDN fails and no local courses exist.
   useEffect(() => {
     let isActive = true;
 
-    void loadCoursesFromPublicCatalogFallback(3500).then((fallback) => {
+    void loadCoursesFromPublicCatalogFallback(3500).then(async (fallback) => {
       if (!isActive) return;
-      if (!fallback.loaded && fallback.quotaCooldownActive && !hasLoadedCoursesRef.current) {
-        setCoursesLoadError(QUOTA_COURSES_ERROR_MSG);
+      if (fallback.loaded) {
         setIsCoursesLoading(false);
-      } else if (fallback.loaded) {
-        setIsCoursesLoading(false);
+        return;
       }
-    });
-
-    if (isFirestoreQuotaCooldownActive()) {
-      return () => {
-        isActive = false;
-      };
-    }
-
-    const unsubscribe = onSnapshot(query(collection(db, 'courses'), limit(100)), (querySnapshot) => {
-      if (!isActive) return;
-      try {
-        if (!querySnapshot.empty) {
-          const sortedCourses = processCourseSnapshotDocs(querySnapshot.docs);
-          setCourses(sortedCourses);
-          hasLoadedCoursesRef.current = true;
-          setCoursesLoadError(null);
-          setIsCoursesLoading(false);
-          try {
-            localStorage.setItem('clipzone_dynamic_courses', JSON.stringify(sortedCourses));
-            localStorage.setItem('clipzone_courses_initialized', 'true');
-          } catch (e) {}
-        } else {
-          if (typeof navigator !== 'undefined' && !navigator.onLine) {
-            setIsCoursesLoading(false);
-            return;
-          }
-          if (querySnapshot.metadata?.fromCache) {
-            return;
-          }
-          setIsCoursesLoading(false);
+      if (fallback.quotaCooldownActive || isFirestoreQuotaCooldownActive()) {
+        if (!hasLoadedCoursesRef.current) {
+          setCoursesLoadError(QUOTA_COURSES_ERROR_MSG);
         }
-      } catch (e) {
-        console.warn('Error processing courses snapshot:', e);
         setIsCoursesLoading(false);
+        return;
       }
-    }, async (err) => {
-      if (!isActive) return;
-      const hitQuota = isFirestoreQuotaError(err);
-      if (hitQuota) {
-        markFirestoreQuotaExceeded();
-      }
-      console.warn('Realtime courses listener error (keeping available courses):', err);
       if (!hasLoadedCoursesRef.current) {
-        const fallback = await loadCoursesFromPublicCatalogFallback(3500);
-        if (!isActive) return;
-        if (!fallback.loaded && !hasLoadedCoursesRef.current) {
-          setCoursesLoadError(
-            hitQuota || fallback.quotaCooldownActive
-              ? QUOTA_COURSES_ERROR_MSG
-              : NETWORK_COURSES_ERROR_MSG
-          );
-        }
+        await refreshCoursesFromServer(false);
+      } else {
+        setIsCoursesLoading(false);
       }
-      setIsCoursesLoading(false);
     });
 
     return () => {
       isActive = false;
-      unsubscribe();
     };
-  }, [isAdminActivated, subAdminSession?.status, loadCoursesFromPublicCatalogFallback, processCourseSnapshotDocs]);
+  }, [loadCoursesFromPublicCatalogFallback, refreshCoursesFromServer]);
+
+  // Admin / Sub-Admin full course loader (includes hidden courses & full video/PDF URLs) — 15-min localStorage TTL so reopening Dashboard/Editor or refreshing uses 0 reads
+  const lastAdminCoursesFetchAtRef = useRef<number>(0);
+  useEffect(() => {
+    const isAdminOrSub = Boolean(isAdminActivated || subAdminSession?.status === 'active');
+    if (!isAdminOrSub || (!showAdminDashboard && !showCourseFormModal)) return;
+    if (isFirestoreQuotaCooldownActive()) return;
+    const now = Date.now();
+    const storedAt = (() => {
+      try {
+        return Number(localStorage.getItem('clipzone_admin_courses_fetched_at') || 0);
+      } catch {
+        return 0;
+      }
+    })();
+    const lastAt = Math.max(lastAdminCoursesFetchAtRef.current, storedAt);
+    if (now - lastAt < 15 * 60 * 1000) return;
+    lastAdminCoursesFetchAtRef.current = now;
+    try {
+      localStorage.setItem('clipzone_admin_courses_fetched_at', String(now));
+    } catch {}
+    void refreshCoursesFromServer(false);
+  }, [isAdminActivated, subAdminSession?.status, showAdminDashboard, showCourseFormModal, refreshCoursesFromServer]);
 
   // Listen for runtime Firestore quota cooldown notifications so the UI gracefully relies on cached/CDN data
   useEffect(() => {
@@ -1162,17 +1161,15 @@ export default function App() {
       setRawNotifications(localNotifs);
     }
 
-    // Only fetch from Firestore automatically when Notification Center opens, user is logged in, or admin is active
+    // Only fetch from Firestore when Notification Center opens or an enrolled student needs updates (0 idle Admin/Sub-Admin reads on startup)
     const shouldFetchNow =
       showNotifCenterModal ||
-      isAdminActivated ||
-      subAdminSession?.status === 'active' ||
-      activeCourseIds.length > 0;
+      (!isAdminActivated && subAdminSession?.status !== 'active' && activeCourseIds.length > 0);
     if (!shouldFetchNow) {
       return;
     }
 
-    getNotificationsCached({ pageSize: 30 })
+    getNotificationsCached({ pageSize: 20 })
       .then((list) => {
         if (!cancelled && list.length > 0) {
           setRawNotifications(list);
@@ -1185,47 +1182,7 @@ export default function App() {
     };
   }, [showNotifCenterModal, isAdminActivated, subAdminSession?.status, activeCourseIds.length]);
 
-  // Live sessions: public visitors hydrate from CDN /api/public-catalog (0 Firestore reads).
-  // Attach bounded realtime listener ONLY for admins, sub-admins, or students enrolled in a live-enabled course.
-  useEffect(() => {
-    const isAdminOrSub = Boolean(isAdminActivated || subAdminSession?.status === 'active');
-    const hasEnrolledLiveCourse =
-      activeCourseIds.length > 0 &&
-      courses.some((c) => activeCourseIds.includes(c.id) && Boolean(c.includeLive));
-
-    if (!isAdminOrSub && !hasEnrolledLiveCourse) {
-      return;
-    }
-
-    if (isFirestoreQuotaCooldownActive()) {
-      void getLiveSessionsCached().then((list) => {
-        if (list.length > 0) setLiveSessions(list);
-      });
-      return;
-    }
-
-    const liveQuery = query(collection(db, 'live_sessions'), orderBy('createdAt', 'desc'), limit(50));
-    const unsubscribe = onSnapshot(liveQuery, (snapshot) => {
-      try {
-        const list: LiveSession[] = [];
-        snapshot.forEach((d) => {
-          const data = d.data() as LiveSession;
-          list.push({
-            ...data,
-            id: d.id
-          });
-        });
-        setLiveSessions(list);
-      } catch (e) {
-        console.warn('Live sessions parse error:', e);
-      }
-    }, (err) => {
-      if (isFirestoreQuotaError(err)) markFirestoreQuotaExceeded();
-      console.warn('Live sessions listener error:', err);
-    });
-
-    return () => unsubscribe();
-  }, [isAdminActivated, subAdminSession?.status, activeCourseIds, courses]);
+  // Live sessions realtime listener is mounted below (where currentView is defined) to avoid idle homepage reads.
 
   // Push Notification Handlers (Main Admin Only)
   const handleSendNotification = async (notifData: Omit<PushNotificationItem, 'id' | 'createdAt'>) => {
@@ -1268,12 +1225,28 @@ export default function App() {
     }
   };
 
-  // Realtime listener for global admin session logout commands & deletedCourseIds — gated to signed-in/admin sessions only (0 reads for anonymous browsers)
+  // Realtime listener for global admin session logout commands & deletedCourseIds — Admin only (students get deletedCourseIds from CDN /api/public-catalog)
+  // One-time system/config check for Admin Dashboard (15-min TTL; deletedCourseIds already comes from CDN /api/public-catalog)
   useEffect(() => {
-    if (!isAdminActivated && activeCourseIds.length === 0) {
+    if (!isAdminActivated || !showAdminDashboard) {
       return;
     }
-    const unsubscribe = onSnapshot(doc(db, 'system', 'config'), (docSnap) => {
+    if (isFirestoreQuotaCooldownActive()) return;
+    const now = Date.now();
+    const lastCheck = (() => {
+      try {
+        return Number(localStorage.getItem('clipzone_sys_config_fetched_at') || 0);
+      } catch {
+        return 0;
+      }
+    })();
+    if (now - lastCheck < 15 * 60 * 1000) return;
+    try {
+      localStorage.setItem('clipzone_sys_config_fetched_at', String(now));
+    } catch {}
+    let cancelled = false;
+    getDoc(doc(db, 'system', 'config')).then((docSnap) => {
+      if (cancelled) return;
       if (docSnap.exists()) {
         const data = docSnap.data();
 
@@ -1350,12 +1323,14 @@ export default function App() {
           // Silent logout - no toast or notification displayed to the user
         }
       }
-    }, (err) => {
-      console.warn('Realtime session reset listener error:', err);
+    }).catch((err) => {
+      console.warn('Admin system/config read error:', err);
     });
 
-    return () => unsubscribe();
-  }, [isAdminActivated, activeCourseIds.length]);
+    return () => {
+      cancelled = true;
+    };
+  }, [isAdminActivated, showAdminDashboard]);
 
   // Note: payment_qr, faqs, and site_settings are hydrated via edge-cached /api/public-catalog (0 idle Firestore onSnapshot reads).
 
@@ -1758,6 +1733,8 @@ export default function App() {
 
   const lastFetchedAuthUidRef = useRef<string | null>(null);
   const lastDeviceCheckAtRef = useRef<number>(0);
+  const lastUserKeysFetchAtRef = useRef<number>(0);
+  const expiredKeyWrittenRef = useRef<Set<string>>(new Set());
 
   // Firebase Authentication Observer & User Keys Fetcher
   useEffect(() => {
@@ -1808,16 +1785,15 @@ export default function App() {
     };
   }, []);
 
-  // Device session check on window focus or visibility change (throttled to avoid duplicate calls on startup/focus)
+  // Device session check on visibility/focus (heavily throttled to 10 min since live single-doc onSnapshot handles real-time kick/delete)
   useEffect(() => {
     const runThrottledDeviceCheck = () => {
       const now = Date.now();
-      if (now - lastDeviceCheckAtRef.current < 3000) return;
+      if (now - lastDeviceCheckAtRef.current < 10 * 60 * 1000) return;
       lastDeviceCheckAtRef.current = now;
       checkActiveDeviceSessions();
     };
 
-    runThrottledDeviceCheck();
     const handleFocus = () => {
       if (document.visibilityState === 'visible') {
         runThrottledDeviceCheck();
@@ -1825,10 +1801,9 @@ export default function App() {
     };
     const handleOnline = () => {
       setIsNetworkOnline(true);
-      runThrottledDeviceCheck();
-      refreshCoursesFromServer(false);
-      if (currentUser) {
-        fetchUserActiveKeys(currentUser);
+      void loadCoursesFromPublicCatalogFallback(3500);
+      if (currentUser && Date.now() - lastUserKeysFetchAtRef.current > 10 * 60 * 1000) {
+        void fetchUserActiveKeys(currentUser);
       }
     };
     const handleOffline = () => {
@@ -1846,12 +1821,22 @@ export default function App() {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
     };
-  }, [currentUser, refreshCoursesFromServer]);
+  }, [currentUser, loadCoursesFromPublicCatalogFallback]);
 
-  // Real-time snapshot listener on student's active keys for instant admin logout / delete response
+  // Real-time snapshot listener on student's active keys (primitive dep key prevents teardown/re-read churn)
+  const activeCodesDepKey = useMemo(() => {
+    try {
+      const arr = JSON.parse(localStorage.getItem('clipzone_active_codes') || '[]');
+      return Array.isArray(arr) ? [...arr].sort().join('|') : '';
+    } catch {
+      return '';
+    }
+  }, [activeCourseIds.length]);
+
   useEffect(() => {
     // If offline, do NOT attach remote snapshot listeners that can falsely report non-existence on cache miss
     if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+    if (!activeCodesDepKey) return;
 
     const activeCodesStr = localStorage.getItem('clipzone_active_codes');
     if (!activeCodesStr) return;
@@ -1972,7 +1957,7 @@ export default function App() {
     return () => {
       unsubs.forEach(u => u());
     };
-  }, [activeCourseIds]);
+  }, [activeCodesDepKey]);
 
   // Periodic check for course expirations every 10s and on tab focus
   useEffect(() => {
@@ -2027,8 +2012,12 @@ export default function App() {
               localStorage.setItem('clipzone_active_codes', JSON.stringify(unexpiredCodes));
 
               updatedKeys.forEach((k: any) => {
-                if (isCourseKeyExpired(k) && (k.code || k.id)) {
-                  updateDoc(doc(db, 'activation_keys', k.code || k.id), { status: 'expired' }).catch(() => {});
+                const expCode = k.code || k.id;
+                if (isCourseKeyExpired(k) && expCode && !expiredKeyWrittenRef.current.has(expCode)) {
+                  expiredKeyWrittenRef.current.add(expCode);
+                  updateDoc(doc(db, 'activation_keys', expCode), { status: 'expired' }).catch(() => {
+                    expiredKeyWrittenRef.current.delete(expCode);
+                  });
                 }
               });
 
@@ -2042,7 +2031,7 @@ export default function App() {
     };
 
     checkCourseExpirations();
-    const interval = setInterval(checkCourseExpirations, 10000);
+    const interval = setInterval(checkCourseExpirations, 60000);
     const handleFocus = () => checkCourseExpirations();
     window.addEventListener('focus', handleFocus);
     document.addEventListener('visibilitychange', handleFocus);
@@ -2097,19 +2086,25 @@ export default function App() {
     };
   }, [isAdminActivated, subAdminSession]);
 
-  const fetchUserActiveKeys = async (user: FirebaseUser) => {
+  const fetchUserActiveKeys = async (user: FirebaseUser, force = false) => {
     const localActivatedCourses: string[] = JSON.parse(localStorage.getItem('clipzone_local_activated_courses') || '[]');
     const localKeysInfo: any[] = JSON.parse(localStorage.getItem('clipzone_activated_keys_info') || '[]');
     const activeCodes: string[] = JSON.parse(localStorage.getItem('clipzone_active_codes') || '[]');
     const userLoginTime = Number(localStorage.getItem('clipzone_session_login_time') || 0);
 
-    // CRITICAL OFFLINE GUARD:
-    // If device is offline, immediately retain all local courses and active keys and avoid making network calls!
+    // CRITICAL OFFLINE & THROTTLE GUARD:
+    // Retain local courses and avoid redundant repeated reads within 10 min
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       if (localActivatedCourses.length > 0) setActiveCourseIds(localActivatedCourses);
       if (localKeysInfo.length > 0) setUserActivationKeys(localKeysInfo);
       return;
     }
+    if (!force && Date.now() - lastUserKeysFetchAtRef.current < 10 * 60 * 1000 && localKeysInfo.length > 0) {
+      if (localActivatedCourses.length > 0) setActiveCourseIds(localActivatedCourses);
+      setUserActivationKeys(localKeysInfo);
+      return;
+    }
+    lastUserKeysFetchAtRef.current = Date.now();
 
     try {
       const deviceId = getOrCreateDeviceId();
@@ -2197,7 +2192,7 @@ export default function App() {
           const q = query(
             collection(db, 'activation_keys'),
             where('claimedByUid', '==', currentUid),
-            limit(200)
+            limit(20)
           );
           const qSnap = await getDocs(q);
           qSnap.forEach((docSnap) => {
@@ -2255,62 +2250,69 @@ export default function App() {
     }
   };
 
-  // Fetch keys for active Main Admin (all keys) or active Course Sub-Admin (strictly scoped to assigned courses)
-  const fetchAdminKeys = async () => {
+  const ADMIN_CACHE_TTL_MS = 15 * 60 * 1000;
+  const adminKeysCursorRef = useRef<any>(null);
+  const [hasMoreAdminKeys, setHasMoreAdminKeys] = useState(false);
+  const [isLoadingMoreAdminKeys, setIsLoadingMoreAdminKeys] = useState(false);
+  const lastSubAdminsFetchAtRef = useRef<number>(0);
+
+  // One-time TTL-cached fetch for Admin/Sub-Admin keys (page size 30 + Load More pagination — NO idle onSnapshot!)
+  const fetchAdminKeys = async (forceRefresh = false) => {
     const mainAdminActive = Boolean(isAdminActivated);
     const subCourseIds =
       !mainAdminActive && subAdminSession?.status === 'active'
         ? getSubAdminCourseIds(subAdminSession)
         : [];
-    const subCourseIdSet = new Set(subCourseIds);
 
     if (!mainAdminActive && subCourseIds.length === 0) {
       return;
     }
 
+    const keysCacheKey = mainAdminActive
+      ? 'clipzone_admin_keys_cache'
+      : `clipzone_sub_keys_cache_${subAdminSession?.code || 'sub'}`;
+    const keysTimeKey = mainAdminActive
+      ? 'clipzone_admin_keys_fetched_at'
+      : `clipzone_sub_keys_fetched_at_${subAdminSession?.code || 'sub'}`;
+
     let cachedKeys: any[] = [];
-    if (mainAdminActive) {
-      const cached = localStorage.getItem('clipzone_admin_keys_cache');
+    let cachedAt = 0;
+    try {
+      const cached = localStorage.getItem(keysCacheKey);
+      cachedAt = Number(localStorage.getItem(keysTimeKey) || 0);
       if (cached) {
-        try {
-          const parsed = JSON.parse(cached);
-          if (Array.isArray(parsed) && parsed.length > 0) {
-            cachedKeys = parsed;
-            setAllActivationKeys(parsed);
-          }
-        } catch (e) {}
+        const parsed = JSON.parse(cached);
+        if (Array.isArray(parsed)) {
+          cachedKeys = parsed;
+          if (parsed.length > 0) setAllActivationKeys(parsed);
+        }
       }
+    } catch {}
+
+    // Serve fresh cached keys with 0 Firestore reads unless user explicitly clicked Refresh
+    if (!forceRefresh && cachedKeys.length > 0 && Date.now() - cachedAt < ADMIN_CACHE_TTL_MS) {
+      return;
     }
+    if (isFirestoreQuotaCooldownActive()) return;
 
     setIsAdminLoadingKeys(true);
-
     try {
-      const keysRef = mainAdminActive
-        ? query(collection(db, 'activation_keys'), limit(1000))
-        : subCourseIds.length === 1
-          ? query(collection(db, 'activation_keys'), where('courseId', '==', subCourseIds[0]), limit(500))
-          : subCourseIds.length <= 10
-            ? query(collection(db, 'activation_keys'), where('courseId', 'in', subCourseIds), limit(500))
-            : query(collection(db, 'activation_keys'), limit(500));
-
-      const querySnapshot = await getDocs(keysRef);
-
-      const firestoreKeys: any[] = [];
-      querySnapshot.forEach((docSnap: any) => {
-        const data = docSnap.data();
-        if (mainAdminActive || (data?.courseId && subCourseIdSet.has(data.courseId))) {
-          firestoreKeys.push({ id: docSnap.id, ...data });
-        }
+      const page = await fetchActivationKeysPage({
+        pageSize: 30,
+        courseIds: mainAdminActive ? undefined : subCourseIds,
       });
-
-      firestoreKeys.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-      setAllActivationKeys(firestoreKeys);
-      if (mainAdminActive) {
-        localStorage.setItem('clipzone_admin_keys_cache', JSON.stringify(firestoreKeys));
-      }
+      const sorted = [...page.items].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+      setAllActivationKeys(sorted);
+      adminKeysCursorRef.current = page.nextCursor;
+      setHasMoreAdminKeys(page.hasMore);
+      try {
+        localStorage.setItem(keysCacheKey, JSON.stringify(sorted));
+        localStorage.setItem(keysTimeKey, String(Date.now()));
+      } catch {}
     } catch (err: any) {
+      if (isFirestoreQuotaError(err)) markFirestoreQuotaExceeded();
       reportFirestoreNonFatal('Failed loading keys for admin', err);
-      if (mainAdminActive && cachedKeys.length > 0) {
+      if (cachedKeys.length > 0) {
         setAllActivationKeys(cachedKeys);
       }
     } finally {
@@ -2318,7 +2320,80 @@ export default function App() {
     }
   };
 
-  // Realtime listeners for activation_keys & sub_admins
+  const handleLoadMoreAdminKeys = async () => {
+    const mainAdminActive = Boolean(isAdminActivated);
+    const subCourseIds =
+      !mainAdminActive && subAdminSession?.status === 'active'
+        ? getSubAdminCourseIds(subAdminSession)
+        : [];
+    if ((!mainAdminActive && subCourseIds.length === 0) || !adminKeysCursorRef.current || isLoadingMoreAdminKeys) {
+      return;
+    }
+    setIsLoadingMoreAdminKeys(true);
+    try {
+      const page = await fetchActivationKeysPage({
+        pageSize: 30,
+        cursor: adminKeysCursorRef.current,
+        courseIds: mainAdminActive ? undefined : subCourseIds,
+      });
+      adminKeysCursorRef.current = page.nextCursor;
+      setHasMoreAdminKeys(page.hasMore);
+      setAllActivationKeys((prev) => {
+        const map = new Map<string, any>();
+        prev.forEach((k) => map.set(k.id || k.code, k));
+        page.items.forEach((k) => map.set(k.id || k.code, k));
+        const merged = Array.from(map.values()).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+        return merged;
+      });
+    } catch (err) {
+      if (isFirestoreQuotaError(err)) markFirestoreQuotaExceeded();
+      reportFirestoreNonFatal('Failed loading more admin keys', err);
+    } finally {
+      setIsLoadingMoreAdminKeys(false);
+    }
+  };
+
+  // One-time TTL-cached fetch for Main Admin sub_admins list (no continuous onSnapshot!)
+  const fetchSubAdminsForAdmin = async (forceRefresh = false) => {
+    if (!isAdminActivated) return;
+    let cachedAt = 0;
+    let hasCached = false;
+    try {
+      cachedAt = Number(localStorage.getItem('clipzone_sub_admins_fetched_at') || 0);
+      const raw = localStorage.getItem('clipzone_sub_admins_cache');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          hasCached = true;
+          setSubAdminList(parsed);
+        }
+      }
+    } catch {}
+    const lastAt = Math.max(lastSubAdminsFetchAtRef.current, cachedAt);
+    if (!forceRefresh && hasCached && Date.now() - lastAt < ADMIN_CACHE_TTL_MS) {
+      return;
+    }
+    if (isFirestoreQuotaCooldownActive()) return;
+    lastSubAdminsFetchAtRef.current = Date.now();
+    try {
+      const snapshot = await getDocs(query(collection(db, 'sub_admins'), limit(30)));
+      const list: SubAdminAccount[] = [];
+      snapshot.forEach((docSnap) => {
+        list.push({ id: docSnap.id, ...(docSnap.data() as Omit<SubAdminAccount, 'id'>) });
+      });
+      list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+      setSubAdminList(list);
+      try {
+        localStorage.setItem('clipzone_sub_admins_cache', JSON.stringify(list));
+        localStorage.setItem('clipzone_sub_admins_fetched_at', String(Date.now()));
+      } catch {}
+    } catch (err) {
+      if (isFirestoreQuotaError(err)) markFirestoreQuotaExceeded();
+      reportFirestoreNonFatal('Fetch sub_admins for admin', err);
+    }
+  };
+
+  // Ultra-low-read Admin/Sub-Admin Dashboard loader (TTL-cached one-time queries instead of heavy onSnapshot listeners)
   const subAdminCourseIdsDepKey =
     subAdminSession ? getSubAdminCourseIds(subAdminSession).join('|') : '';
 
@@ -2328,74 +2403,17 @@ export default function App() {
       !mainAdminActive && subAdminSession?.status === 'active'
         ? getSubAdminCourseIds(subAdminSession)
         : [];
-    const subCourseIdSet = new Set(subCourseIds);
 
     if (!mainAdminActive && subCourseIds.length === 0) {
       return;
     }
 
-    // Hydrate cached keys immediately for instant paint (onSnapshot delivers live data — no duplicate getDocs!)
-    if (mainAdminActive) {
-      try {
-        const cached = localStorage.getItem('clipzone_admin_keys_cache');
-        if (cached) {
-          const parsed = JSON.parse(cached);
-          if (Array.isArray(parsed) && parsed.length > 0) {
-            setAllActivationKeys(parsed);
-          }
-        }
-      } catch {}
-    }
-
-    // Attach heavy collection listeners ONLY while Admin Dashboard is open (prevents idle reads on home page)
-    let unsubKeys: (() => void) | null = null;
     let unsubSubAdmins: (() => void) | null = null;
 
     if (showAdminDashboard && !isFirestoreQuotaCooldownActive()) {
-      const keysQuery = mainAdminActive
-        ? query(collection(db, 'activation_keys'), limit(500))
-        : subCourseIds.length === 1
-          ? query(collection(db, 'activation_keys'), where('courseId', '==', subCourseIds[0]), limit(300))
-          : subCourseIds.length <= 10
-            ? query(collection(db, 'activation_keys'), where('courseId', 'in', subCourseIds), limit(300))
-            : query(collection(db, 'activation_keys'), limit(300));
-
-      unsubKeys = onSnapshot(keysQuery, (snapshot) => {
-        const keys: any[] = [];
-        snapshot.forEach((docSnap) => {
-          const data = docSnap.data();
-          if (mainAdminActive || (data?.courseId && subCourseIdSet.has(data.courseId))) {
-            keys.push({ id: docSnap.id, ...data });
-          }
-        });
-        keys.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-        setAllActivationKeys(keys);
-        if (mainAdminActive) {
-          localStorage.setItem('clipzone_admin_keys_cache', JSON.stringify(keys));
-        }
-      }, (err) => {
-        if (isFirestoreQuotaError(err)) markFirestoreQuotaExceeded();
-        reportFirestoreNonFatal('Realtime admin keys listener', err);
-      });
-
-      // Warm cached count stats via centralized service (no repeated count queries on tab switches)
-      void fetchActivationKeyStats(
-        mainAdminActive ? undefined : { courseIds: subCourseIds }
-      );
-
+      void fetchAdminKeys(false);
       if (mainAdminActive) {
-        unsubSubAdmins = onSnapshot(query(collection(db, 'sub_admins'), limit(200)), (snapshot) => {
-          const list: SubAdminAccount[] = [];
-          snapshot.forEach((docSnap) => {
-            list.push({ id: docSnap.id, ...(docSnap.data() as Omit<SubAdminAccount, 'id'>) });
-          });
-          list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-          setSubAdminList(list);
-          localStorage.setItem('clipzone_sub_admins_cache', JSON.stringify(list));
-        }, (err) => {
-          if (isFirestoreQuotaError(err)) markFirestoreQuotaExceeded();
-          reportFirestoreNonFatal('Realtime sub_admins listener', err);
-        });
+        void fetchSubAdminsForAdmin(false);
       }
     }
     if (!mainAdminActive && subAdminSession?.code) {
@@ -2439,7 +2457,6 @@ export default function App() {
     }
 
     return () => {
-      if (unsubKeys) unsubKeys();
       if (unsubSubAdmins) unsubSubAdmins();
     };
   }, [isAdminActivated, showAdminDashboard, subAdminSession?.status, subAdminSession?.code, subAdminCourseIdsDepKey]);
@@ -2579,7 +2596,7 @@ export default function App() {
       setUserActivationKeys(updatedKeysInfo);
 
       if (currentUser && currentUser.uid && !currentUser.uid.startsWith('local_')) {
-        await fetchUserActiveKeys(currentUser);
+        await fetchUserActiveKeys(currentUser, true);
       }
 
       showToast('कोर्स डिभाइस लगआउट गरियो! अब यो कोड अरु डिभाइसमा प्रयोग गर्न सकिन्छ। (Course logged out from device successfully! This code is now free.)', 'success');
@@ -3022,7 +3039,7 @@ export default function App() {
       setShowCodeInputModal(false);
       setShowProfileModal(false);
 
-      await fetchUserActiveKeys(virtualStudentUser);
+      await fetchUserActiveKeys(virtualStudentUser, true);
       return true;
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Course login failed. Please try again.';
@@ -3599,6 +3616,7 @@ export default function App() {
 
     try {
       await setDoc(doc(db, 'courses', safeCourse.id), cleaned, { merge: true });
+      invalidateCourseDetailCache(safeCourse.id);
       invalidatePublicCatalogCaches();
     } catch (err) {
       console.error('Error saving updated course to Firestore:', err);
@@ -4949,20 +4967,114 @@ export default function App() {
     }
   }, [isCourseActiveUser, currentView, canSubAdminAccessLive, isMainAdmin]);
 
-  // 1. Real-time listener for Main Admin: tracks Sub-Admin messages
+  // Live sessions: home & Admin Dashboard reuse CDN /api/public-catalog (0 Firestore reads).
+  // Attach bounded realtime listener ONLY when Live view is actually open.
+  useEffect(() => {
+    const isLiveViewOpen = currentView === 'live' || currentView === 'course-live';
+    if (!isLiveViewOpen) {
+      return;
+    }
+
+    if (isFirestoreQuotaCooldownActive()) {
+      void getLiveSessionsCached().then((list) => {
+        if (list.length > 0) setLiveSessions(list);
+      });
+      return;
+    }
+
+    const liveQuery = query(collection(db, 'live_sessions'), orderBy('createdAt', 'desc'), limit(20));
+    const unsubscribe = onSnapshot(liveQuery, (snapshot) => {
+      try {
+        const list: LiveSession[] = [];
+        snapshot.forEach((d) => {
+          const data = d.data() as LiveSession;
+          list.push({
+            ...data,
+            id: d.id
+          });
+        });
+        setLiveSessions(list);
+      } catch (e) {
+        console.warn('Live sessions parse error:', e);
+      }
+    }, (err) => {
+      if (isFirestoreQuotaError(err)) markFirestoreQuotaExceeded();
+      console.warn('Live sessions listener error:', err);
+    });
+
+    return () => unsubscribe();
+  }, [currentView, showAdminDashboard, isAdminActivated, subAdminSession?.status]);
+
+  // Enrolled course detail hydration: fetches ONLY the enrolled student's course doc(s) via 30-min cache
+  // (ensures hidden courses like Ai master class & full video/PDF URLs work with ~1 read instead of reading all courses).
+  const activeCourseIdsKey = useMemo(() => [...activeCourseIds].sort().join('|'), [activeCourseIds]);
+  useEffect(() => {
+    if (!activeCourseIdsKey) return;
+    if (isFirestoreQuotaCooldownActive()) return;
+    const ids = activeCourseIdsKey.split('|').filter((id) => id && id !== 'course-all');
+    if (ids.length === 0) return;
+
+    const needsHydration = ids.filter((id) => {
+      const existing = courses.find((c) => c.id === id);
+      if (!existing) return true; // e.g., hidden course not in public catalog
+      if (currentView !== 'classroom') return false;
+      const hasVideoMeta = Array.isArray(existing.videos) && existing.videos.length > 0;
+      const hasVideoUrls = Array.isArray(existing.videos) && existing.videos.some((v: any) => v && (v.videoUrl || v.youtubeUrl || v.url));
+      const hasPdfMeta = Array.isArray(existing.pdfs) && existing.pdfs.length > 0;
+      const hasPdfUrls = Array.isArray(existing.pdfs) && existing.pdfs.some((p: any) => p && (p.pdfUrl || p.url));
+      return (hasVideoMeta && !hasVideoUrls) || (hasPdfMeta && !hasPdfUrls);
+    });
+    if (needsHydration.length === 0) return;
+
+    let cancelled = false;
+    Promise.all(needsHydration.map((id) => getCourseDetailCached(id))).then((fetched) => {
+      if (cancelled) return;
+      const valid = fetched.filter((c): c is Course => Boolean(c && c.id));
+      if (valid.length === 0) return;
+      setCourses((prev) => {
+        const next = [...prev];
+        for (const raw of valid) {
+          const idx = next.findIndex((c) => c.id === raw.id);
+          const clean = sanitizeCourseRecord(raw, idx >= 0 ? idx : next.length);
+          if (idx >= 0) {
+            next[idx] = clean;
+          } else {
+            next.push(clean);
+          }
+        }
+        next.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+        try {
+          localStorage.setItem('clipzone_dynamic_courses', JSON.stringify(next));
+        } catch {}
+        return next;
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeCourseIdsKey, currentView, courses.length, sanitizeCourseRecord]);
+
+  // 1. One-time TTL-cached unread count for Main Admin (only when Dashboard opens, 10-min cooldown — 0 idle homepage reads)
+  const lastAdminUnreadCheckRef = useRef<number>(0);
   useEffect(() => {
     if (!isMainAdmin) {
       setAdminUnreadCount(0);
       return;
     }
+    if (!showAdminDashboard || isFirestoreQuotaCooldownActive()) return;
+    if (Date.now() - lastAdminUnreadCheckRef.current < 10 * 60 * 1000) return;
+    lastAdminUnreadCheckRef.current = Date.now();
 
-    try {
-      const subConvsQuery = query(
+    let cancelled = false;
+    getDocs(
+      query(
         collection(db, 'support_conversations'),
         where('channelType', '==', 'subadmin_mainadmin'),
-        limit(200)
-      );
-      const unsub = onSnapshot(subConvsQuery, (snapshot) => {
+        limit(25)
+      )
+    )
+      .then((snapshot) => {
+        if (cancelled) return;
         let totalUnread = 0;
         snapshot.forEach((docSnap) => {
           const data = docSnap.data();
@@ -4971,72 +5083,66 @@ export default function App() {
           }
         });
         setAdminUnreadCount(totalUnread);
-      }, (err) => {
-        reportFirestoreNonFatal('Main admin conversation unread listener', err);
+      })
+      .catch((err) => {
+        if (isFirestoreQuotaError(err)) markFirestoreQuotaExceeded();
+        reportFirestoreNonFatal('Main admin unread count check', err);
       });
-      return () => unsub();
-    } catch (e) {
-      reportFirestoreNonFatal('Setup main admin unread listener', e);
-    }
-  }, [isMainAdmin]);
+    return () => {
+      cancelled = true;
+    };
+  }, [isMainAdmin, showAdminDashboard]);
 
-  // 2. Real-time listener for Sub-Admin: tracks unread from Main Admin + unread from own course students
+  // 2. One-time TTL-cached unread count for Sub-Admin (only when Dashboard opens, 10-min cooldown — 0 idle homepage reads)
+  const lastSubUnreadCheckRef = useRef<number>(0);
   useEffect(() => {
     if (!isSubAdmin || !subAdminSession?.code) {
       setSubAdminUnreadCount(0);
       return;
     }
+    if (!showAdminDashboard || isFirestoreQuotaCooldownActive()) return;
+    if (Date.now() - lastSubUnreadCheckRef.current < 10 * 60 * 1000) return;
+    lastSubUnreadCheckRef.current = Date.now();
 
-    let mainUnread = 0;
-    let studentsUnread = 0;
     const subProfileId = getSubAdminPublicProfileId(subAdminSession);
-
-    const mainDocRef = doc(db, 'support_conversations', `subadmin_main__${subAdminSession.code}`);
-    const unsubMain = onSnapshot(mainDocRef, (snap) => {
-      mainUnread = snap.exists() ? (snap.data()?.unreadUserCount || 0) : 0;
-      setSubAdminUnreadCount(mainUnread + studentsUnread);
-    }, (err) => {
-      reportFirestoreNonFatal('Sub-admin main chat listener', err);
-    });
-
-    const studentConvsQuery = query(
-      collection(db, 'support_conversations'),
-      where('subAdminProfileId', '==', subProfileId),
-      limit(500)
-    );
-    const unsubStudents = onSnapshot(studentConvsQuery, (snapshot) => {
-      let sum = 0;
-      snapshot.forEach((docSnap) => {
-        const d = docSnap.data();
-        if (d && d.channelType === 'student_subadmin' && typeof d.unreadAdminCount === 'number' && d.unreadAdminCount > 0) {
-          sum += d.unreadAdminCount;
-        }
+    let cancelled = false;
+    Promise.all([
+      getDoc(doc(db, 'support_conversations', `subadmin_main__${subAdminSession.code}`)),
+      getDocs(
+        query(
+          collection(db, 'support_conversations'),
+          where('subAdminProfileId', '==', subProfileId),
+          limit(25)
+        )
+      ),
+    ])
+      .then(([mainSnap, studentsSnap]) => {
+        if (cancelled) return;
+        const mainUnread = mainSnap.exists() ? (mainSnap.data()?.unreadUserCount || 0) : 0;
+        let studentsUnread = 0;
+        studentsSnap.forEach((docSnap) => {
+          const d = docSnap.data();
+          if (d && d.channelType === 'student_subadmin' && typeof d.unreadAdminCount === 'number' && d.unreadAdminCount > 0) {
+            studentsUnread += d.unreadAdminCount;
+          }
+        });
+        setSubAdminUnreadCount(mainUnread + studentsUnread);
+      })
+      .catch((err) => {
+        if (isFirestoreQuotaError(err)) markFirestoreQuotaExceeded();
+        reportFirestoreNonFatal('Sub-admin unread count check', err);
       });
-      studentsUnread = sum;
-      setSubAdminUnreadCount(mainUnread + studentsUnread);
-    }, (err) => {
-      reportFirestoreNonFatal('Sub-admin student chats listener', err);
-    });
 
     return () => {
-      unsubMain();
-      unsubStudents();
+      cancelled = true;
     };
-  }, [isSubAdmin, subAdminSession?.code]);
+  }, [isSubAdmin, subAdminSession?.code, showAdminDashboard]);
 
-  // 3. Real-time listener for Student: tracks unread replies sent by assigned Course Sub-Admin ONLY
-  useEffect(() => {
-    if (isUserAdminSession || activeCourseIds.length === 0) {
-      setStudentUnreadCount(0);
-      return;
-    }
-
-    const activeSubs = activeSubAdmins.filter(s => s.status === 'active');
-    if (activeSubs.length === 0) {
-      setStudentUnreadCount(0);
-      return;
-    }
-
+  // 3. Real-time listener for Student unread replies — stabilized with primitive dep keys (prevents teardown/re-read churn)
+  const studentUnreadTargetKey = useMemo(() => {
+    if (isUserAdminSession || activeCourseIds.length === 0) return '';
+    const activeSubs = activeSubAdmins.filter((s) => s.status === 'active');
+    if (activeSubs.length === 0) return '';
     const normTitle = (v?: string) => (v || '').replace(/\s+/g, ' ').trim().toLowerCase();
     const expandedCourseIds = new Set<string>();
     activeCourseIds.forEach((cid) => {
@@ -5047,35 +5153,39 @@ export default function App() {
         expandedCourseIds.add('al-master-class-course-by-al-clipzone');
       }
     });
-
-    const targetProfileIds = Array.from(new Set(
+    const ids = Array.from(new Set(
       activeSubs
-        .filter(s => {
+        .filter((s) => {
           if (expandedCourseIds.has('course-all')) return true;
           const subIds = getSubAdminCourseIds(s);
-          if (subIds.some(cid => expandedCourseIds.has(cid))) return true;
+          if (subIds.some((cid) => expandedCourseIds.has(cid))) return true;
           const subTitleNorms = [
             normTitle(s.courseTitle),
             ...(Array.isArray(s.courseTitles) ? s.courseTitles.map(normTitle) : []),
           ].filter(Boolean);
           const matchingCourse = courses.find(
-            c => expandedCourseIds.has(c.id) && normTitle(c.title) !== '' && subTitleNorms.includes(normTitle(c.title))
+            (c) => expandedCourseIds.has(c.id) && normTitle(c.title) !== '' && subTitleNorms.includes(normTitle(c.title))
           );
           if (matchingCourse) return true;
           return userActivationKeys.some(
             (k: any) => k?.courseTitle && subTitleNorms.includes(normTitle(k.courseTitle))
           );
         })
-        .map(s => getSubAdminPublicProfileId(s))
-    ));
+        .map((s) => getSubAdminPublicProfileId(s))
+    )).sort();
+    return ids.join('|');
+  }, [isUserAdminSession, activeCourseIdsKey, activeSubAdmins.length, courses.length, userActivationKeys.length]);
 
-    if (targetProfileIds.length === 0) {
+  const studentUnreadUid = auth.currentUser?.uid || currentUser?.uid || '';
+
+  useEffect(() => {
+    if (isUserAdminSession || !studentUnreadTargetKey || !activeCourseIdsKey) {
       setStudentUnreadCount(0);
       return;
     }
 
     try {
-      const uid = getOrCreateCourseStudentUid(undefined, currentUser?.uid);
+      const uid = getOrCreateCourseStudentUid(undefined, studentUnreadUid || undefined);
       if (!uid) return;
 
       const fbUid = auth.currentUser?.uid || uid;
@@ -5083,7 +5193,7 @@ export default function App() {
         collection(db, 'support_conversations'),
         where('ownerUid', '==', fbUid),
         where('channelType', '==', 'student_subadmin'),
-        limit(25)
+        limit(10)
       );
       const unsub = onSnapshot(studentUnreadQuery, (snapshot) => {
         let totalUnread = 0;
@@ -5105,7 +5215,7 @@ export default function App() {
     } catch (e) {
       console.warn('Error setting up student support conversation listener:', e);
     }
-  }, [currentUser, isUserAdminSession, allActivationKeys, userActivationKeys, authName, activeSubAdmins, activeCourseIds, courses]);
+  }, [isUserAdminSession, studentUnreadTargetKey, activeCourseIdsKey, studentUnreadUid]);
 
   // PWA Installation states
   const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
@@ -8705,7 +8815,10 @@ export default function App() {
         onDeleteAllKeys={handleDeleteAllKeys}
         onLogoutKey={handleLogoutUserKey}
         onExpireKey={handleExpireKey}
-        onRefreshKeys={fetchAdminKeys}
+        onRefreshKeys={() => fetchAdminKeys(true)}
+        hasMoreKeys={hasMoreAdminKeys}
+        onLoadMoreKeys={handleLoadMoreAdminKeys}
+        isLoadingMoreKeys={isLoadingMoreAdminKeys}
         onOpenLogoutConfirm={() => {
           setLogoutSecretCodeInput('');
           setLogoutAllConfirmWord('');

@@ -564,7 +564,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
     }
 
     const messagesRef = collection(db, 'support_conversations', studentConvId, 'messages');
-    const q = query(messagesRef, orderBy('timestamp', 'asc'), limit(100));
+    const q = query(messagesRef, orderBy('timestamp', 'desc'), limit(40));
 
     const unsubscribe = onSnapshot(
       q,
@@ -599,6 +599,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
           }
         });
 
+        loadedMsgs.reverse();
         setStudentMessages(loadedMsgs);
 
         try {
@@ -638,6 +639,24 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
     selectedAdminConvIdRef.current = selectedAdminConvId;
   }, [selectedAdminConvId]);
 
+  const latestAdminConvPropsRef = useRef({
+    subAdmins,
+    courses,
+    allActivationKeys,
+    brandName,
+    officialLogoUrl,
+    subAdminSession,
+  });
+  latestAdminConvPropsRef.current = {
+    subAdmins,
+    courses,
+    allActivationKeys,
+    brandName,
+    officialLogoUrl,
+    subAdminSession,
+  };
+  const rebuildAdminConvsRef = useRef<(() => void) | null>(null);
+
   useEffect(() => {
     if (!isOpen || !isAdmin) return;
     if (!isMainAdminMode && !isSubAdminMode) {
@@ -648,16 +667,25 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
 
     setIsLoadingAdminConvs(true);
     const convsRef = collection(db, 'support_conversations');
-    const subProfileId = subAdminSession ? getSubAdminPublicProfileId(subAdminSession) : '';
+    const activeSession = latestAdminConvPropsRef.current.subAdminSession;
+    const subProfileId = activeSession ? getSubAdminPublicProfileId(activeSession) : '';
     const q = isMainAdminMode
-      ? query(convsRef, limit(500))
-      : query(convsRef, where('subAdminProfileId', '==', subProfileId), limit(500));
+      ? query(convsRef, limit(25))
+      : query(convsRef, where('subAdminProfileId', '==', subProfileId), limit(25));
     const normTitle = (t?: string) => (t || '').replace(/\s+/g, ' ').trim().toLowerCase();
 
     let officialDocRemote: any = null;
     let latestSnapshotDocs: any[] = [];
 
     const rebuildAdminConversations = () => {
+        const {
+          subAdmins,
+          courses,
+          allActivationKeys,
+          brandName,
+          officialLogoUrl,
+          subAdminSession,
+        } = latestAdminConvPropsRef.current;
         const snapshotDocs = latestSnapshotDocs;
         if (isMainAdminMode) {
           const subDocMap = new Map<string, any>();
@@ -989,11 +1017,21 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
           )
         : () => {};
 
+    rebuildAdminConvsRef.current = rebuildAdminConversations;
+
     return () => {
+      rebuildAdminConvsRef.current = null;
       unsubscribeQuery();
       unsubscribeOfficial();
     };
-  }, [isOpen, isAdmin, isMainAdminMode, isSubAdminMode, subAdminSession?.code, subAdminSession?.courseId, subAdminSession?.courseIds, subAdminSession?.courseTitle, subAdminSession?.courseTitles, subAdmins, courses, allActivationKeys, brandName, officialLogoUrl]);
+  }, [isOpen, isAdmin, isMainAdminMode, isSubAdminMode, subAdminSession?.code]);
+
+  // Rebuild admin conversation list locally (0 Firestore reads) when props change
+  useEffect(() => {
+    if (isOpen && isAdmin && rebuildAdminConvsRef.current) {
+      rebuildAdminConvsRef.current();
+    }
+  }, [isOpen, isAdmin, subAdmins, courses, allActivationKeys, brandName, officialLogoUrl, subAdminSession?.courseId, subAdminSession?.courseIds, subAdminSession?.courseTitle, subAdminSession?.courseTitles]);
 
   // ==========================================================================
   // 3. ADMIN / SUB-ADMIN MODE: Listener for messages in selected conversation
@@ -1006,7 +1044,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
 
     const isSubViewingMainAdmin = isSubAdminMode && selectedAdminConvId.startsWith('subadmin_main__');
     const messagesRef = collection(db, 'support_conversations', selectedAdminConvId, 'messages');
-    const q = query(messagesRef, orderBy('timestamp', 'asc'), limit(100));
+    const q = query(messagesRef, orderBy('timestamp', 'desc'), limit(40));
 
     const unsubscribe = onSnapshot(
       q,
@@ -1046,6 +1084,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
           }
         });
 
+        loadedMsgs.reverse();
         setAdminMessages(loadedMsgs);
 
         try {
