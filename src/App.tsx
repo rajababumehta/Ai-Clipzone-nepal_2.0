@@ -228,7 +228,7 @@ function getSecureYouTubeEmbedUrl(url: string, autoplay: boolean = false): strin
   const ytId = getYouTubeIdGlobal(url);
   if (!ytId) return url;
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
-  return `https://www.youtube-nocookie.com/embed/${ytId}?rel=0&modestbranding=1&showinfo=0&controls=1&fs=0&iv_load_policy=3&disablekb=1&enablejsapi=1&playsinline=1${origin ? `&origin=${encodeURIComponent(origin)}` : ''}&autoplay=${autoplay ? 1 : 0}`;
+  return `https://www.youtube-nocookie.com/embed/${ytId}?rel=0&modestbranding=1&showinfo=0&controls=1&fs=0&iv_load_policy=3&disablekb=0&enablejsapi=1&playsinline=1${origin ? `&origin=${encodeURIComponent(origin)}` : ''}&autoplay=${autoplay ? 1 : 0}`;
 }
 
 export function isCourseFree(course?: Partial<Course> | null): boolean {
@@ -8074,9 +8074,9 @@ export default function App() {
                       className="absolute inset-0 z-50 pointer-events-none"
                     />
 
-                    {/* Transparent Click-Prevention Overlays to block YouTube brandings, titles, share links and copy actions */}
+                    {/* Slim Click-Prevention Overlays: keep title/share & corner YouTube link blocked without blocking progress bar/seeking */}
                     <div 
-                      className="absolute top-0 inset-x-0 h-36 md:h-44 bg-transparent z-45 cursor-default pointer-events-auto select-none" 
+                      className="absolute top-0 inset-x-0 h-12 bg-transparent z-45 cursor-default pointer-events-auto select-none" 
                       title="Secure Player Header" 
                       onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); }}
                       onClick={(e) => { e.stopPropagation(); e.preventDefault(); }}
@@ -8086,18 +8086,8 @@ export default function App() {
                       onTouchStart={(e) => { e.stopPropagation(); e.preventDefault(); }}
                     />
                     <div 
-                      className="absolute bottom-0 right-0 w-96 md:w-[460px] h-32 md:h-36 bg-transparent z-45 cursor-default pointer-events-auto select-none" 
+                      className="absolute bottom-0 right-0 w-24 h-9 bg-transparent z-45 cursor-default pointer-events-auto select-none" 
                       title="Secure Player Branding Block" 
-                      onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); }}
-                      onClick={(e) => { e.stopPropagation(); e.preventDefault(); }}
-                      onCopy={(e) => { e.stopPropagation(); e.preventDefault(); }}
-                      onCut={(e) => { e.stopPropagation(); e.preventDefault(); }}
-                      onDragStart={(e) => { e.stopPropagation(); e.preventDefault(); }}
-                      onTouchStart={(e) => { e.stopPropagation(); e.preventDefault(); }}
-                    />
-                    <div 
-                      className="absolute bottom-0 left-0 w-64 h-28 bg-transparent z-45 cursor-default pointer-events-auto select-none" 
-                      title="Secure Player Channel Block" 
                       onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); }}
                       onClick={(e) => { e.stopPropagation(); e.preventDefault(); }}
                       onCopy={(e) => { e.stopPropagation(); e.preventDefault(); }}
@@ -8107,7 +8097,7 @@ export default function App() {
                     />
 
                     {/* Watermark to discourage screen records */}
-                    <div className="absolute bottom-3 left-4 z-40 bg-slate-950/60 backdrop-blur-xs px-2.5 py-1 rounded-lg border border-slate-800 pointer-events-none select-none">
+                    <div className="absolute bottom-14 left-4 z-40 bg-slate-950/60 backdrop-blur-xs px-2.5 py-1 rounded-lg border border-slate-800 pointer-events-none select-none">
                       <p className="text-[10px] text-slate-400 font-mono font-bold flex items-center gap-1.5">
                         <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
                         {currentUser?.email || 'Student Learner'} • Protected View
@@ -9963,9 +9953,9 @@ export default function App() {
                 </div>
               )}
 
-              {/* Transparent Click-Prevention Overlays to block YouTube brandings, titles, share links and copy actions */}
+              {/* Slim Click-Prevention Overlays: keep title/share & corner YouTube link blocked without blocking progress bar/seeking */}
               <div 
-                className="absolute top-0 inset-x-0 h-36 md:h-48 bg-transparent z-45 cursor-default pointer-events-auto select-none" 
+                className="absolute top-0 inset-x-0 h-14 bg-transparent z-45 cursor-default pointer-events-auto select-none" 
                 title="Protected Player Header" 
                 onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); }}
                 onClick={(e) => { e.stopPropagation(); e.preventDefault(); }}
@@ -9975,18 +9965,8 @@ export default function App() {
                 onTouchStart={(e) => { e.stopPropagation(); e.preventDefault(); }}
               />
               <div 
-                className="absolute bottom-0 right-0 w-96 md:w-[500px] h-32 md:h-40 bg-transparent z-45 cursor-default pointer-events-auto select-none" 
+                className="absolute bottom-0 right-0 w-24 h-9 bg-transparent z-45 cursor-default pointer-events-auto select-none" 
                 title="Protected Player Branding Block" 
-                onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); }}
-                onClick={(e) => { e.stopPropagation(); e.preventDefault(); }}
-                onCopy={(e) => { e.stopPropagation(); e.preventDefault(); }}
-                onCut={(e) => { e.stopPropagation(); e.preventDefault(); }}
-                onDragStart={(e) => { e.stopPropagation(); e.preventDefault(); }}
-                onTouchStart={(e) => { e.stopPropagation(); e.preventDefault(); }}
-              />
-              <div 
-                className="absolute bottom-0 left-0 w-72 h-32 bg-transparent z-45 cursor-default pointer-events-auto select-none" 
-                title="Protected Player Channel Block" 
                 onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); }}
                 onClick={(e) => { e.stopPropagation(); e.preventDefault(); }}
                 onCopy={(e) => { e.stopPropagation(); e.preventDefault(); }}
