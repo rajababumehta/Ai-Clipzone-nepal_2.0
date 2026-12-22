@@ -30,12 +30,12 @@ import {
 import { 
   ChatAttachment, 
   formatFileSize, 
-  compressImageFile, 
   readDocumentFile, 
   downloadFileAttachment,
   sanitizeMessageAvatar,
   assertFirestoreMessageSize
 } from '../utils/chatMedia';
+import { sanitizeImageUrlForFirestore } from '../utils/imageUrl';
 import { 
   collection, 
   doc, 
@@ -181,7 +181,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
   });
   const studentEndRef = useRef<HTMLDivElement>(null);
   const studentInputRef = useRef<HTMLInputElement>(null);
-  const studentImageInputRef = useRef<HTMLInputElement>(null);
+
   const studentDocInputRef = useRef<HTMLInputElement>(null);
   const [studentPendingAttachment, setStudentPendingAttachment] = useState<ChatAttachment | null>(null);
   const [showStudentAttachMenu, setShowStudentAttachMenu] = useState(false);
@@ -199,7 +199,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
   const [isLoadingAdminConvs, setIsLoadingAdminConvs] = useState(true);
   const adminEndRef = useRef<HTMLDivElement>(null);
   const adminReplyInputRef = useRef<HTMLInputElement>(null);
-  const adminImageInputRef = useRef<HTMLInputElement>(null);
+
   const adminDocInputRef = useRef<HTMLInputElement>(null);
   const [adminPendingAttachment, setAdminPendingAttachment] = useState<ChatAttachment | null>(null);
   const [showAdminAttachMenu, setShowAdminAttachMenu] = useState(false);
@@ -517,18 +517,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
     }
   }, [studentConvId]);
 
-  // Sync student avatar only to an already-existing Sub-Admin conversation in Firestore (prevents partial skeleton docs)
-  useEffect(() => {
-    const effectivePhoto = studentAvatar || localStorage.getItem('clipzone_student_avatar') || '';
-    if (!isAdmin && studentConvId && effectivePhoto && effectivePhoto.length <= 200000 && studentMessages.length > 0) {
-      try {
-        updateDoc(doc(db, 'support_conversations', studentConvId), {
-          userAvatar: effectivePhoto,
-          updatedAt: Date.now()
-        }).catch(() => {});
-      } catch (e) {}
-    }
-  }, [isOpen, isAdmin, studentConvId, studentAvatar, studentMessages.length]);
+  // Student avatar stays strictly local to the student's device (never synced to Firestore)
 
   // Listen to student conversation doc for remote cleared timestamp
   useEffect(() => {
@@ -847,13 +836,8 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
               subAdminSession.courseTitle ||
               'Course';
 
-            // Resolve newest saved student avatar between Firestore conversation doc and activation key
-            const keyAvatar = matchedKey?.studentAvatar || '';
-            const convAvatar = d.userAvatar || '';
-            const resolvedAvatar =
-              (matchedKey?.studentAvatarUpdatedAt || 0) >= (d.updatedAt || 0)
-                ? keyAvatar || convAvatar
-                : convAvatar || keyAvatar;
+            // Never read/sync student avatars stored in Firestore
+            const resolvedAvatar = sanitizeImageUrlForFirestore(d.userAvatar);
 
             const convObj: SupportConversation = {
               id: docSnap.id,
@@ -919,7 +903,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
                   userName: keyRealName,
                   userEmail: key.claimedByEmail || '',
                   userPhone: '',
-                  userAvatar: key.studentAvatar || '',
+                  userAvatar: '',
                   channelType: 'student_subadmin',
                   subAdminCode: subAdminSession.code,
                   subAdminName: subAdminSession.name,
@@ -940,9 +924,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
                 if (!cleanRealName(existing.userName) || existing.userName === 'Student') {
                   existing.userName = keyRealName;
                 }
-                if (key.studentAvatar && (!existing.userAvatar || (key.studentAvatarUpdatedAt || 0) >= (existing.updatedAt || 0))) {
-                  existing.userAvatar = key.studentAvatar;
-                }
+
               }
             });
           }
@@ -1188,22 +1170,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
     }
   };
 
-  const handleStudentImageSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    try {
-      setIsStudentAttaching(true);
-      const attachment = await compressImageFile(file);
-      setStudentPendingAttachment(attachment);
-      setShowStudentAttachMenu(false);
-      studentInputRef.current?.focus();
-    } catch (err: any) {
-      showToast?.(err.message || 'फोटो प्रोसेस गर्न सकिएन', 'error');
-    } finally {
-      setIsStudentAttaching(false);
-      e.target.value = '';
-    }
-  };
+
 
   const handleStudentDocSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -1222,22 +1189,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
     }
   };
 
-  const handleAdminImageSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    try {
-      setIsAdminAttaching(true);
-      const attachment = await compressImageFile(file);
-      setAdminPendingAttachment(attachment);
-      setShowAdminAttachMenu(false);
-      adminReplyInputRef.current?.focus();
-    } catch (err: any) {
-      showToast?.(err.message || 'फोटो प्रोसेस गर्न सकिएन', 'error');
-    } finally {
-      setIsAdminAttaching(false);
-      e.target.value = '';
-    }
-  };
+
 
   const handleAdminDocSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -1284,12 +1236,11 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
       finalStudentName = userEmail ? (userEmail.split('@')[0].charAt(0).toUpperCase() + userEmail.split('@')[0].slice(1)) : 'Student';
     }
 
-    const effectiveAvatar = studentAvatar || localStorage.getItem('clipzone_student_avatar') || '';
     const msgPayload: Record<string, any> = {
       conversationId: studentConvId,
       sender: 'user',
       senderName: finalStudentName,
-      senderAvatar: sanitizeMessageAvatar(effectiveAvatar),
+      senderAvatar: undefined,
       text,
       timestamp: now,
       isSeen: false,
@@ -1320,7 +1271,6 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
       const summaryText = text || (attachmentToSend?.type === 'image' ? '📷 Photo' : `📄 ${attachmentToSend?.name || 'Document'}`);
 
       const convRef = doc(db, 'support_conversations', studentConvId);
-      const safeConvAvatar = effectiveAvatar && effectiveAvatar.length <= 200000 ? effectiveAvatar : undefined;
       const resolvedCourseTitle = activeStudentTarget.courseTitle || activeCourseName || '';
       const subAdminUid = 'activeUid' in activeStudentTarget.subAdmin ? activeStudentTarget.subAdmin.activeUid : undefined;
       const convPayload: Record<string, any> = {
@@ -1329,7 +1279,6 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
         ownerUid: targetUid,
         userName: finalStudentName,
         userEmail: userEmail || '',
-        ...(safeConvAvatar ? { userAvatar: safeConvAvatar } : {}),
         channelType: 'student_subadmin',
         subAdminProfileId: activeStudentTarget.profileId,
         ...(activeStudentTarget.subAdminCode ? { subAdminCode: activeStudentTarget.subAdminCode } : {}),
@@ -1451,8 +1400,9 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
         convPayload.activeCourse = subAdminSession.courseTitle || '';
         convPayload.userId = subAdminSession.code;
         convPayload.userName = subAdminSession.name;
-        if (subAdminSession.avatarUrl && subAdminSession.avatarUrl.length <= 200000) {
-          convPayload.userAvatar = subAdminSession.avatarUrl;
+        const safeSubAvatar = sanitizeImageUrlForFirestore(subAdminSession.avatarUrl);
+        if (safeSubAvatar) {
+          convPayload.userAvatar = safeSubAvatar;
         }
         convPayload.unreadAdminCount = increment(1);
         convPayload.unreadUserCount = 0;
@@ -2195,13 +2145,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
                         className="p-3 bg-zinc-950 border-t border-zinc-800 flex items-center gap-2 shrink-0 relative"
                       >
                         {/* Hidden file inputs */}
-                        <input
-                          type="file"
-                          ref={adminImageInputRef}
-                          accept="image/*"
-                          className="hidden"
-                          onChange={handleAdminImageSelect}
-                        />
+
                         <input
                           type="file"
                           ref={adminDocInputRef}
@@ -2231,22 +2175,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
                                 onClick={() => setShowAdminAttachMenu(false)}
                               />
                               <div className="absolute left-0 bottom-full mb-2 w-52 bg-zinc-900 border border-zinc-800 rounded-2xl shadow-2xl p-1.5 z-40 text-xs text-zinc-100">
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setShowAdminAttachMenu(false);
-                                    adminImageInputRef.current?.click();
-                                  }}
-                                  className="w-full px-3 py-2.5 text-left hover:bg-[#111b21] rounded-xl flex items-center gap-2.5 transition cursor-pointer"
-                                >
-                                  <div className="w-7 h-7 rounded-lg bg-purple-500/20 text-purple-400 flex items-center justify-center shrink-0">
-                                    <ImageIcon className="w-4 h-4" />
-                                  </div>
-                                  <div>
-                                    <p className="font-semibold text-white">Photos & Images</p>
-                                    <p className="text-[10px] text-[#8696a0]">फोटो / स्क्रिनसट</p>
-                                  </div>
-                                </button>
+
                                 <button
                                   type="button"
                                   onClick={() => {
@@ -2980,13 +2909,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
                 className="p-2.5 bg-zinc-950 border-t border-zinc-800 flex items-center gap-2 shrink-0 relative"
               >
                 {/* Hidden file inputs for student */}
-                <input
-                  type="file"
-                  ref={studentImageInputRef}
-                  accept="image/*"
-                  className="hidden"
-                  onChange={handleStudentImageSelect}
-                />
+
                 <input
                   type="file"
                   ref={studentDocInputRef}
@@ -3054,22 +2977,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
                               onClick={() => setShowStudentAttachMenu(false)}
                             />
                             <div className="absolute left-0 bottom-full mb-3 w-52 bg-zinc-900 border border-zinc-800 rounded-2xl shadow-2xl p-1.5 z-40 text-xs text-zinc-100">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setShowStudentAttachMenu(false);
-                                  studentImageInputRef.current?.click();
-                                }}
-                                className="w-full px-3 py-2.5 text-left hover:bg-[#111b21] rounded-xl flex items-center gap-2.5 transition cursor-pointer"
-                              >
-                                <div className="w-7 h-7 rounded-lg bg-purple-500/20 text-purple-400 flex items-center justify-center shrink-0">
-                                  <ImageIcon className="w-4 h-4" />
-                                </div>
-                                <div>
-                                  <p className="font-semibold text-white">Photos & Images</p>
-                                  <p className="text-[10px] text-[#8696a0]">फोटो / स्क्रिनसट</p>
-                                </div>
-                              </button>
+
                               <button
                                 type="button"
                                 onClick={() => {

@@ -19,12 +19,12 @@ import {
 import {
   ChatAttachment,
   formatFileSize,
-  compressImageFile,
   readDocumentFile,
   downloadFileAttachment,
   sanitizeMessageAvatar,
   assertFirestoreMessageSize
 } from '../utils/chatMedia';
+import { sanitizeImageUrlForFirestore } from '../utils/imageUrl';
 import {
   collection,
   doc,
@@ -130,7 +130,7 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const replyInputRef = useRef<HTMLInputElement>(null);
-  const imageInputRef = useRef<HTMLInputElement>(null);
+
   const docInputRef = useRef<HTMLInputElement>(null);
 
   const [adminPendingAttachment, setAdminPendingAttachment] = useState<ChatAttachment | null>(null);
@@ -339,13 +339,8 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
               subAdminSession.courseTitle ||
               'Course';
 
-            // Pick newest non-empty student avatar between conversation doc and DB activation key
-            const keyAvatar = keyMatch?.studentAvatar || '';
-            const convAvatar = d.userAvatar || '';
-            const resolvedAvatar =
-              (keyMatch?.studentAvatarUpdatedAt || 0) >= (d.updatedAt || 0)
-                ? keyAvatar || convAvatar
-                : convAvatar || keyAvatar;
+            // Never display/sync student avatars stored in Firestore
+            const resolvedAvatar = sanitizeImageUrlForFirestore(d.userAvatar);
 
             const convObj: SupportConversation = {
               id: docSnap.id,
@@ -409,7 +404,7 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
                   userName: realName,
                   userEmail: key.claimedByEmail || '',
                   userPhone: '',
-                  userAvatar: key.studentAvatar || '',
+                  userAvatar: '',
                   channelType: 'student_subadmin',
                   subAdminCode: subAdminSession.code,
                   subAdminName: subAdminSession.name,
@@ -428,9 +423,7 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
                 if (!cleanRealName(existing.userName) || existing.userName === 'Student') {
                   existing.userName = realName;
                 }
-                if (key.studentAvatar && (!existing.userAvatar || (key.studentAvatarUpdatedAt || 0) >= (existing.updatedAt || 0))) {
-                  existing.userAvatar = key.studentAvatar;
-                }
+
               }
             });
           }
@@ -607,22 +600,7 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
     }
   };
 
-  const handleImageSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    try {
-      setIsAttaching(true);
-      const attachment = await compressImageFile(file);
-      setAdminPendingAttachment(attachment);
-      setShowAttachMenu(false);
-      replyInputRef.current?.focus();
-    } catch (err: any) {
-      showToast(err.message || 'फोटो प्रोसेस गर्न सकिएन', 'error');
-    } finally {
-      setIsAttaching(false);
-      e.target.value = '';
-    }
-  };
+
 
   const handleDocSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -713,8 +691,9 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
         convPayload.activeCourse = subAdminSession.courseTitle || '';
         convPayload.userId = subAdminSession.code;
         convPayload.userName = subAdminSession.name;
-        if (subAdminSession.avatarUrl && subAdminSession.avatarUrl.length <= 200000) {
-          convPayload.userAvatar = subAdminSession.avatarUrl;
+        const safeSubAvatar = sanitizeImageUrlForFirestore(subAdminSession.avatarUrl);
+        if (safeSubAvatar) {
+          convPayload.userAvatar = safeSubAvatar;
         }
         convPayload.unreadAdminCount = increment(1);
         convPayload.unreadUserCount = 0;
@@ -1310,13 +1289,7 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
                 }}
                 className="p-3 bg-zinc-950 border-t border-zinc-800/90 flex items-center gap-2 shrink-0 relative"
               >
-                <input
-                  type="file"
-                  ref={imageInputRef}
-                  accept="image/*"
-                  className="hidden"
-                  onChange={handleImageSelect}
-                />
+
                 <input
                   type="file"
                   ref={docInputRef}
@@ -1342,22 +1315,7 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
                     <>
                       <div className="fixed inset-0 z-30" onClick={() => setShowAttachMenu(false)} />
                       <div className="absolute left-0 bottom-full mb-2 w-52 bg-zinc-900 border border-zinc-800 rounded-2xl shadow-2xl p-1.5 z-40 text-xs text-zinc-200">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setShowAttachMenu(false);
-                            imageInputRef.current?.click();
-                          }}
-                          className="w-full px-3 py-2.5 text-left hover:bg-zinc-800 rounded-xl flex items-center gap-2.5 transition cursor-pointer"
-                        >
-                          <div className="w-7 h-7 rounded-lg bg-purple-500/20 text-purple-400 flex items-center justify-center shrink-0">
-                            <ImageIcon className="w-4 h-4" />
-                          </div>
-                          <div>
-                            <p className="font-semibold text-white">Photos & Images</p>
-                            <p className="text-[10px] text-zinc-400">फोटो / स्क्रिनसट</p>
-                          </div>
-                        </button>
+
                         <button
                           type="button"
                           onClick={() => {

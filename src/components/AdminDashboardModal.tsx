@@ -19,7 +19,7 @@ import {
   Copy, 
   RefreshCw, 
   LogOut, 
-  Upload, 
+
   ExternalLink,
   ShieldCheck,
   CheckCircle2,
@@ -44,7 +44,13 @@ import { AdminNotificationsTab } from './AdminNotificationsTab';
 import { AdminAskTab } from './AdminAskTab';
 import { AdminSubAdminsTab } from './AdminSubAdminsTab';
 import { LiveSessionsPanel, SaveLiveSessionInput } from './LiveSessionsPanel';
-import { compressImageFile, compressBrandingImageFile } from '../utils/chatMedia';
+import {
+  IMAGEKIT_URL_PLACEHOLDER,
+  IMAGEKIT_REQUIRED_MSG,
+  isDataImageUrl,
+  sanitizeImageUrlForFirestore,
+  validateExternalImageUrl,
+} from '../utils/imageUrl';
 import { getSubAdminCourseIds } from '../utils/authHelpers';
 import { formatRegistrationCloseDate, isCourseRegistrationClosed } from '../utils/courseRegistration';
 
@@ -179,6 +185,9 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
   const canAccessLiveTab = Boolean(isMainAdmin || subAdminHasLive);
 
   const [activeTab, setActiveTab] = useState<'keys' | 'subadmins' | 'qr' | 'faqs' | 'overall' | 'certificate' | 'courses' | 'live' | 'notifications' | 'ask'>(initialTab);
+  const [showSubAvatarEditor, setShowSubAvatarEditor] = useState(false);
+  const [subAvatarDraft, setSubAvatarDraft] = useState('');
+  const [isSavingSubAvatar, setIsSavingSubAvatar] = useState(false);
 
   // Key Deletion Confirmation state
   const [keyToDelete, setKeyToDelete] = useState<any | null>(null);
@@ -470,11 +479,17 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
 
     if (isSubAdmin) {
       if (!qrImageUrl.trim()) {
-        showToast('कृपया Payment QR फोटो अपलोड गर्नुहोस्!', 'error');
+        showToast('कृपया ImageKit.io Payment QR URL राख्नुहोस्!', 'error');
         return;
       }
     } else if (!qrImageUrl.trim() && (!qrEsewaId.trim() || !qrAccountName.trim())) {
-      showToast('Please upload a QR image or enter eSewa ID and Account Name!', 'error');
+      showToast('Please enter an ImageKit.io QR URL or eSewa ID and Account Name!', 'error');
+      return;
+    }
+
+    const qrValidationError = validateExternalImageUrl(qrImageUrl, 'Payment QR URL');
+    if (qrValidationError) {
+      showToast(qrValidationError, 'error');
       return;
     }
 
@@ -675,6 +690,19 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
   // Handle Save Certificate (Global or Per-Course)
   const handleSaveCertificateSettings = async (e: React.FormEvent) => {
     e.preventDefault();
+    const certChecks: Array<[string, string]> = [
+      [certificateLogoUrl, 'Certificate Logo URL'],
+      [certificateDirectorSignatureUrl, 'Director Signature URL'],
+      [certificateCeoSignatureUrl, 'CEO Signature URL'],
+      [certificateStampUrl, 'Official Stamp URL'],
+    ];
+    for (const [val, label] of certChecks) {
+      const errMsg = validateExternalImageUrl(val, label);
+      if (errMsg) {
+        showToast(errMsg, 'error');
+        return;
+      }
+    }
     setIsSavingSiteSettings(true);
     try {
       if (selectedCertScope === 'global') {
@@ -802,6 +830,20 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
   // Handle Save Overall Site Settings & Branding
   const handleSaveOverallSettings = async (e: React.FormEvent) => {
     e.preventDefault();
+    const siteChecks: Array<[string, string]> = [
+      [instituteLogoUrl, 'Institute Logo URL'],
+      [certificateLogoUrl, 'Certificate Logo URL'],
+      [certificateDirectorSignatureUrl, 'Director Signature URL'],
+      [certificateCeoSignatureUrl, 'CEO Signature URL'],
+      [certificateStampUrl, 'Official Stamp URL'],
+    ];
+    for (const [val, label] of siteChecks) {
+      const errMsg = validateExternalImageUrl(val, label);
+      if (errMsg) {
+        showToast(errMsg, 'error');
+        return;
+      }
+    }
     setIsSavingSiteSettings(true);
     try {
       const updatedSettings: SiteSettingsConfig = {
@@ -854,58 +896,22 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
     }
   };
 
-  // Generic Image File Uploader with automatic compression & transparency preservation
-  const handleImageFileUpload = async (
-    e: React.ChangeEvent<HTMLInputElement>,
-    setter: (url: string) => void,
-    label: string
-  ) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    if (file.size > 15 * 1024 * 1024) {
-      showToast('Image size exceeds 15MB limit. Please choose a smaller file.', 'error');
-      e.target.value = '';
+  const handleSaveSubAdminAvatarUrl = async () => {
+    if (!onUpdateSubAdminAvatar || !subAdminSession) return;
+    const trimmed = subAvatarDraft.trim();
+    const errMsg = validateExternalImageUrl(trimmed, 'Profile Image URL');
+    if (errMsg) {
+      showToast(errMsg, 'error');
       return;
     }
+    setIsSavingSubAvatar(true);
     try {
-      const compressed = await compressBrandingImageFile(file, 700, 110 * 1024);
-      setter(compressed.url);
-      showToast(`${label} uploaded & optimized! Click Save to apply changes.`, 'success');
-    } catch (err) {
-      console.error(`Failed to process ${label}:`, err);
-      showToast(
-        err instanceof Error && err.message
-          ? err.message
-          : `Failed to process ${label}. Please try a smaller PNG/JPG image.`,
-        'error'
-      );
+      await onUpdateSubAdminAvatar(subAdminSession, sanitizeImageUrlForFirestore(trimmed));
+      setShowSubAvatarEditor(false);
+    } catch (err: any) {
+      showToast(err?.message || 'फोटो URL अपडेट गर्न सकिएन', 'error');
     } finally {
-      e.target.value = '';
-    }
-  };
-
-  // Handle Local Image Upload for QR Code (compressed so it always fits safely inside Firestore)
-  const handleQrImageFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    if (file.size > 5 * 1024 * 1024) {
-      showToast('QR image size exceeds 5MB limit.', 'error');
-      e.target.value = '';
-      return;
-    }
-    try {
-      const compressed = await compressImageFile(file, 900, 0.8);
-      if (compressed.url.length > 400000) {
-        const tighter = await compressImageFile(file, 650, 0.65);
-        setQrImageUrl(tighter.url);
-      } else {
-        setQrImageUrl(compressed.url);
-      }
-      showToast('Payment QR image uploaded! Click Save to apply changes.', 'success');
-    } catch {
-      handleImageFileUpload(e, setQrImageUrl, 'Payment QR image');
-    } finally {
-      e.target.value = '';
+      setIsSavingSubAvatar(false);
     }
   };
 
@@ -944,44 +950,88 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                 />
               </div>
             ) : (
-              <label
-                className="relative w-11 h-11 rounded-2xl bg-purple-600/30 border border-purple-500/40 overflow-hidden text-white flex items-center justify-center font-black text-base shadow-md cursor-pointer group/subhead shrink-0"
-                title="आफ्नो लोगो / फोटो अपलोड वा परिवर्तन गर्नुहोस्"
-              >
-                {subAdminSession?.avatarUrl ? (
-                  <img
-                    src={subAdminSession.avatarUrl}
-                    alt={subAdminSession.name}
-                    className="w-full h-full object-cover"
-                  />
-                ) : (
-                  <span>{(subAdminSession?.name || 'S').charAt(0).toUpperCase()}</span>
-                )}
-                {onUpdateSubAdminAvatar && subAdminSession && (
-                  <>
+              <div className="relative shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!onUpdateSubAdminAvatar || !subAdminSession) return;
+                    const currentUrl = subAdminSession.avatarUrl || '';
+                    setSubAvatarDraft(isDataImageUrl(currentUrl) ? '' : currentUrl);
+                    setShowSubAvatarEditor((v) => !v);
+                  }}
+                  className="relative w-11 h-11 rounded-2xl bg-purple-600/30 border border-purple-500/40 overflow-hidden text-white flex items-center justify-center font-black text-base shadow-md cursor-pointer group/subhead"
+                  title="ImageKit.io लोगो / फोटो URL परिवर्तन गर्नुहोस्"
+                >
+                  {subAdminSession?.avatarUrl ? (
+                    <img
+                      src={subAdminSession.avatarUrl}
+                      alt={subAdminSession.name}
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <span>{(subAdminSession?.name || 'S').charAt(0).toUpperCase()}</span>
+                  )}
+                  {onUpdateSubAdminAvatar && subAdminSession && (
                     <div className="absolute inset-0 bg-black/55 opacity-0 group-hover/subhead:opacity-100 transition flex items-center justify-center">
                       <Camera className="w-4 h-4 text-white" />
                     </div>
+                  )}
+                </button>
+                {showSubAvatarEditor && (
+                  <div className="absolute left-0 top-13 z-50 w-72 sm:w-80 bg-zinc-950 border border-zinc-700 rounded-2xl p-3 shadow-2xl space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-bold text-white">Profile ImageKit.io URL</span>
+                      <button
+                        type="button"
+                        onClick={() => setShowSubAvatarEditor(false)}
+                        className="text-zinc-400 hover:text-white cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                     <input
-                      type="file"
-                      accept="image/*"
-                      className="hidden"
-                      onChange={async (e) => {
-                        const file = e.target.files?.[0];
-                        if (!file) return;
-                        try {
-                          const compressed = await compressImageFile(file, 400, 0.85);
-                          await onUpdateSubAdminAvatar(subAdminSession, compressed.url);
-                        } catch (err: any) {
-                          showToast(err?.message || 'फोटो अपडेट गर्न सकिएन', 'error');
-                        } finally {
-                          e.target.value = '';
-                        }
-                      }}
+                      type="url"
+                      value={subAvatarDraft}
+                      onChange={(e) => setSubAvatarDraft(e.target.value)}
+                      placeholder={IMAGEKIT_URL_PLACEHOLDER}
+                      className="w-full bg-zinc-900 border border-zinc-700 focus:border-purple-500 rounded-xl px-3 py-2 text-xs font-mono text-zinc-100 outline-hidden"
                     />
-                  </>
+                    <p className="text-[10px] text-zinc-400">
+                      ImageKit.io मा अपलोड गरेर URL मात्र पेस्ट गर्नुहोस्।
+                    </p>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={isSavingSubAvatar}
+                        onClick={handleSaveSubAdminAvatarUrl}
+                        className="flex-1 bg-purple-600 hover:bg-purple-500 disabled:opacity-50 text-white text-xs font-bold py-1.5 rounded-lg cursor-pointer transition"
+                      >
+                        {isSavingSubAvatar ? 'Saving...' : 'Save URL'}
+                      </button>
+                      {(subAdminSession?.avatarUrl || subAvatarDraft) && (
+                        <button
+                          type="button"
+                          disabled={isSavingSubAvatar}
+                          onClick={async () => {
+                            if (!onUpdateSubAdminAvatar || !subAdminSession) return;
+                            setIsSavingSubAvatar(true);
+                            try {
+                              await onUpdateSubAdminAvatar(subAdminSession, '');
+                              setSubAvatarDraft('');
+                              setShowSubAvatarEditor(false);
+                            } finally {
+                              setIsSavingSubAvatar(false);
+                            }
+                          }}
+                          className="bg-rose-950/70 hover:bg-rose-900 text-rose-300 border border-rose-800 text-xs font-bold px-2.5 py-1.5 rounded-lg cursor-pointer transition"
+                        >
+                          Remove
+                        </button>
+                      )}
+                    </div>
+                  </div>
                 )}
-              </label>
+              </div>
             )}
             <div>
               <div className="flex items-center gap-2 flex-wrap">
@@ -1747,32 +1797,38 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                     <div className="space-y-4">
                       <div>
                         <label className="block text-[10px] font-black uppercase text-purple-700 mb-1.5">
-                          Direct Payment QR Upload (सिधै QR फोटो अपलोड गर्नुहोस्) *
+                          Payment QR ImageKit.io URL *
                         </label>
-                        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 p-4 rounded-2xl border-2 border-dashed border-purple-300 bg-purple-50/40">
-                          <label className="flex-1 bg-purple-700 hover:bg-purple-800 text-white font-bold px-4 py-3 rounded-xl text-xs flex items-center justify-center gap-2 cursor-pointer transition shadow-sm">
-                            <Upload className="w-4 h-4" />
-                            <span>{qrImageUrl ? 'Change QR Image (QR परिवर्तन गर्नुहोस्)' : 'Upload Payment QR Image'}</span>
-                            <input 
-                              type="file" 
-                              accept="image/*" 
-                              onChange={handleQrImageFileUpload}
-                              className="hidden" 
-                            />
-                          </label>
+                        <div className="flex gap-2">
+                          <input
+                            type="url"
+                            value={isDataImageUrl(qrImageUrl) ? '' : qrImageUrl}
+                            onChange={(e) => setQrImageUrl(e.target.value)}
+                            placeholder={IMAGEKIT_URL_PLACEHOLDER}
+                            className="grow bg-slate-50 border border-slate-200 focus:border-purple-500 focus:bg-white rounded-xl px-3.5 py-2.5 text-xs font-mono transition outline-hidden font-medium text-slate-800"
+                          />
                           {qrImageUrl && (
                             <button
                               type="button"
                               onClick={() => {
                                 setQrImageUrl('');
-                                showToast('QR image cleared. Upload a new QR image before saving.', 'info');
+                                showToast('QR URL हटाइयो। नयाँ ImageKit.io URL राख्नुहोस्।', 'info');
                               }}
-                              className="bg-rose-50 hover:bg-rose-100 text-rose-600 font-bold px-4 py-3 rounded-xl text-xs transition cursor-pointer border border-rose-200"
+                              className="bg-rose-50 hover:bg-rose-100 text-rose-600 font-bold px-3 py-2 rounded-xl text-xs transition cursor-pointer border border-rose-200 shrink-0"
                             >
-                              Remove QR
+                              Remove
                             </button>
                           )}
                         </div>
+                        {isDataImageUrl(qrImageUrl) ? (
+                          <p className="text-[10.5px] text-amber-700 font-semibold mt-1.5">
+                            ⚠️ पुरानो अपलोड गरिएको QR इमेज भेटियो। {IMAGEKIT_REQUIRED_MSG}
+                          </p>
+                        ) : (
+                          <p className="text-[10px] text-slate-500 mt-1">
+                            इमेज यहाँ अपलोड गर्न मिल्दैन। ImageKit.io मा QR अपलोड गरेर URL मात्र राख्नुहोस्।
+                          </p>
+                        )}
                       </div>
 
                       <div>
@@ -1853,25 +1909,16 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
 
                       <div>
                         <label className="block text-[10px] font-black uppercase text-slate-500 mb-1.5">
-                          Custom QR Code Image URL (वा तल फाइल अपलोड गर्नुहोस्)
+                          Custom QR Code ImageKit.io URL
                         </label>
                         <div className="flex gap-2">
-                          <input 
-                            type="text"
-                            value={qrImageUrl}
+                          <input
+                            type="url"
+                            value={isDataImageUrl(qrImageUrl) ? '' : qrImageUrl}
                             onChange={(e) => setQrImageUrl(e.target.value)}
-                            placeholder="खाली छाडेमा स्वतः eSewa QR कोड जेनेरेट हुनेछ"
-                            className="grow bg-slate-50 border border-slate-200 focus:border-purple-500 focus:bg-white rounded-xl px-3.5 py-2 text-xs transition outline-hidden font-medium text-slate-800"
+                            placeholder={`${IMAGEKIT_URL_PLACEHOLDER} (खाली छाडेमा स्वतः eSewa QR बन्छ)`}
+                            className="grow bg-slate-50 border border-slate-200 focus:border-purple-500 focus:bg-white rounded-xl px-3.5 py-2 text-xs font-mono transition outline-hidden font-medium text-slate-800"
                           />
-                          <label className="bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold px-3 py-2 rounded-xl text-xs flex items-center gap-1 cursor-pointer transition shrink-0 border border-slate-200">
-                            <Upload className="w-3.5 h-3.5" /> Upload QR
-                            <input 
-                              type="file" 
-                              accept="image/*" 
-                              onChange={handleQrImageFileUpload}
-                              className="hidden" 
-                            />
-                          </label>
                           {qrImageUrl && (
                             <button
                               type="button"
@@ -1879,12 +1926,21 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                                 setQrImageUrl('');
                                 showToast('Custom QR removed. Using dynamic eSewa QR.', 'info');
                               }}
-                              className="bg-rose-50 hover:bg-rose-100 text-rose-600 font-bold px-2.5 py-2 rounded-xl text-xs transition cursor-pointer border border-rose-200"
+                              className="bg-rose-50 hover:bg-rose-100 text-rose-600 font-bold px-2.5 py-2 rounded-xl text-xs transition cursor-pointer border border-rose-200 shrink-0"
                             >
                               Clear
                             </button>
                           )}
                         </div>
+                        {isDataImageUrl(qrImageUrl) ? (
+                          <p className="text-[10.5px] text-amber-700 font-semibold mt-1">
+                            ⚠️ पुरानो अपलोड गरिएको QR इमेज भेटियो। {IMAGEKIT_REQUIRED_MSG}
+                          </p>
+                        ) : (
+                          <p className="text-[10px] text-slate-400 mt-1">
+                            ImageKit.io मा QR अपलोड गरेर URL मात्र राख्नुहोस्।
+                          </p>
+                        )}
                       </div>
                     </>
                   )}
@@ -2225,27 +2281,31 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
 
                   <div>
                     <label className="block text-[10px] font-black uppercase text-slate-500 mb-1.5">
-                      Institute Official Logo (Direct Image URL or Upload)
+                      Institute Official Logo (ImageKit.io URL)
                     </label>
                     <div className="flex gap-2">
-                      <input 
-                        type="text"
-                        value={instituteLogoUrl}
+                      <input
+                        type="url"
+                        value={isDataImageUrl(instituteLogoUrl) ? '' : instituteLogoUrl}
                         onChange={(e) => setInstituteLogoUrl(e.target.value)}
-                        placeholder="https://example.com/institute-logo.png"
+                        placeholder={IMAGEKIT_URL_PLACEHOLDER}
                         className="grow bg-white border border-slate-200 focus:border-purple-500 rounded-xl px-3.5 py-2.5 text-xs transition outline-hidden font-mono text-slate-800"
                       />
-                      <label className="shrink-0 bg-purple-100 hover:bg-purple-200 text-purple-800 font-bold px-3 py-2 rounded-xl text-xs flex items-center gap-1 cursor-pointer transition">
-                        <Upload className="w-3.5 h-3.5" />
-                        <span className="hidden sm:inline">Upload</span>
-                        <input 
-                          type="file" 
-                          accept="image/*" 
-                          className="hidden" 
-                          onChange={(e) => handleImageFileUpload(e, setInstituteLogoUrl, 'Institute Logo')}
-                        />
-                      </label>
+                      {instituteLogoUrl && (
+                        <button
+                          type="button"
+                          onClick={() => setInstituteLogoUrl('')}
+                          className="shrink-0 bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 font-bold px-3 py-2 rounded-xl text-xs cursor-pointer transition"
+                        >
+                          Clear
+                        </button>
+                      )}
                     </div>
+                    {isDataImageUrl(instituteLogoUrl) && (
+                      <p className="text-[10.5px] text-amber-700 font-semibold mt-1">
+                        ⚠️ पुरानो अपलोड गरिएको लोगो भेटियो। {IMAGEKIT_REQUIRED_MSG}
+                      </p>
+                    )}
 
                     {/* Logo Preview */}
                     {instituteLogoUrl && (
@@ -2784,9 +2844,9 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                 <div className="md:col-span-2">
                   <div className="flex items-center justify-between mb-1.5">
                     <label className="block text-[10px] font-black uppercase text-slate-500">
-                      Certificate Logo URL
+                      Certificate Logo (ImageKit.io URL)
                     </label>
-                    {instituteLogoUrl && (
+                    {instituteLogoUrl && !isDataImageUrl(instituteLogoUrl) && (
                       <button
                         type="button"
                         onClick={() => setCertificateLogoUrl(instituteLogoUrl)}
@@ -2797,24 +2857,28 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                     )}
                   </div>
                   <div className="flex gap-2">
-                    <input 
-                      type="text"
-                      value={certificateLogoUrl}
+                    <input
+                      type="url"
+                      value={isDataImageUrl(certificateLogoUrl) ? '' : certificateLogoUrl}
                       onChange={(e) => setCertificateLogoUrl(e.target.value)}
-                      placeholder="https://example.com/certificate-logo.png"
+                      placeholder={IMAGEKIT_URL_PLACEHOLDER}
                       className="grow bg-slate-50 border border-slate-200 focus:border-purple-500 focus:bg-white rounded-xl px-3.5 py-2.5 text-xs transition outline-hidden font-mono text-slate-800"
                     />
-                    <label className="shrink-0 bg-purple-100 hover:bg-purple-200 text-purple-800 font-bold px-3 py-2 rounded-xl text-xs flex items-center gap-1 cursor-pointer transition">
-                      <Upload className="w-3.5 h-3.5" />
-                      <span className="hidden sm:inline">Upload</span>
-                      <input 
-                        type="file" 
-                        accept="image/*" 
-                        className="hidden" 
-                        onChange={(e) => handleImageFileUpload(e, setCertificateLogoUrl, 'Certificate Logo')}
-                      />
-                    </label>
+                    {certificateLogoUrl && (
+                      <button
+                        type="button"
+                        onClick={() => setCertificateLogoUrl('')}
+                        className="shrink-0 bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 font-bold px-3 py-2 rounded-xl text-xs cursor-pointer transition"
+                      >
+                        Clear
+                      </button>
+                    )}
                   </div>
+                  {isDataImageUrl(certificateLogoUrl) && (
+                    <p className="text-[10.5px] text-amber-700 font-semibold mt-1">
+                      ⚠️ पुरानो अपलोड गरिएको इमेज भेटियो। {IMAGEKIT_REQUIRED_MSG}
+                    </p>
+                  )}
                 </div>
 
                 <div className="md:col-span-2">
@@ -2869,26 +2933,31 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
 
                   <div>
                     <label className="block text-[10px] font-black uppercase text-slate-500 mb-1">
-                      Director Digital Signature (URL or Upload Image)
+                      Director Digital Signature (ImageKit.io URL)
                     </label>
                     <div className="flex gap-2">
-                      <input 
-                        type="text"
-                        value={certificateDirectorSignatureUrl}
+                      <input
+                        type="url"
+                        value={isDataImageUrl(certificateDirectorSignatureUrl) ? '' : certificateDirectorSignatureUrl}
                         onChange={(e) => setCertificateDirectorSignatureUrl(e.target.value)}
-                        placeholder="https://example.com/director-signature.png"
+                        placeholder={IMAGEKIT_URL_PLACEHOLDER}
                         className="grow bg-white border border-slate-200 focus:border-purple-500 rounded-xl px-3 py-2 text-xs transition outline-hidden font-mono text-slate-800"
                       />
-                      <label className="shrink-0 bg-purple-100 hover:bg-purple-200 text-purple-800 font-bold px-2.5 py-1.5 rounded-xl text-xs flex items-center gap-1 cursor-pointer transition">
-                        <Upload className="w-3.5 h-3.5" />
-                        <input 
-                          type="file" 
-                          accept="image/*" 
-                          className="hidden" 
-                          onChange={(e) => handleImageFileUpload(e, setCertificateDirectorSignatureUrl, 'Director Signature')}
-                        />
-                      </label>
+                      {certificateDirectorSignatureUrl && (
+                        <button
+                          type="button"
+                          onClick={() => setCertificateDirectorSignatureUrl('')}
+                          className="shrink-0 bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 font-bold px-2.5 py-1.5 rounded-xl text-xs cursor-pointer transition"
+                        >
+                          Clear
+                        </button>
+                      )}
                     </div>
+                    {isDataImageUrl(certificateDirectorSignatureUrl) && (
+                      <p className="text-[10.5px] text-amber-700 font-semibold mt-1">
+                        ⚠️ पुरानो अपलोड गरिएको हस्ताक्षर भेटियो। {IMAGEKIT_REQUIRED_MSG}
+                      </p>
+                    )}
 
                     {/* Signature Preview */}
                     {certificateDirectorSignatureUrl ? (
@@ -2950,26 +3019,31 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
 
                   <div>
                     <label className="block text-[10px] font-black uppercase text-slate-500 mb-1">
-                      CEO Digital Signature (URL or Upload Image)
+                      CEO Digital Signature (ImageKit.io URL)
                     </label>
                     <div className="flex gap-2">
-                      <input 
-                        type="text"
-                        value={certificateCeoSignatureUrl}
+                      <input
+                        type="url"
+                        value={isDataImageUrl(certificateCeoSignatureUrl) ? '' : certificateCeoSignatureUrl}
                         onChange={(e) => setCertificateCeoSignatureUrl(e.target.value)}
-                        placeholder="https://example.com/ceo-signature.png"
+                        placeholder={IMAGEKIT_URL_PLACEHOLDER}
                         className="grow bg-white border border-slate-200 focus:border-purple-500 rounded-xl px-3 py-2 text-xs transition outline-hidden font-mono text-slate-800"
                       />
-                      <label className="shrink-0 bg-purple-100 hover:bg-purple-200 text-purple-800 font-bold px-2.5 py-1.5 rounded-xl text-xs flex items-center gap-1 cursor-pointer transition">
-                        <Upload className="w-3.5 h-3.5" />
-                        <input 
-                          type="file" 
-                          accept="image/*" 
-                          className="hidden" 
-                          onChange={(e) => handleImageFileUpload(e, setCertificateCeoSignatureUrl, 'CEO Signature')}
-                        />
-                      </label>
+                      {certificateCeoSignatureUrl && (
+                        <button
+                          type="button"
+                          onClick={() => setCertificateCeoSignatureUrl('')}
+                          className="shrink-0 bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 font-bold px-2.5 py-1.5 rounded-xl text-xs cursor-pointer transition"
+                        >
+                          Clear
+                        </button>
+                      )}
                     </div>
+                    {isDataImageUrl(certificateCeoSignatureUrl) && (
+                      <p className="text-[10.5px] text-amber-700 font-semibold mt-1">
+                        ⚠️ पुरानो अपलोड गरिएको हस्ताक्षर भेटियो। {IMAGEKIT_REQUIRED_MSG}
+                      </p>
+                    )}
 
                     {/* Signature Preview */}
                     {certificateCeoSignatureUrl ? (
@@ -3006,27 +3080,31 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div>
                     <label className="block text-[10px] font-black uppercase text-slate-500 mb-1.5">
-                      Certificate Stamp Image URL (Optional)
+                      Certificate Stamp ImageKit.io URL (Optional)
                     </label>
                     <div className="flex gap-2">
-                      <input 
-                        type="text"
-                        value={certificateStampUrl}
+                      <input
+                        type="url"
+                        value={isDataImageUrl(certificateStampUrl) ? '' : certificateStampUrl}
                         onChange={(e) => setCertificateStampUrl(e.target.value)}
-                        placeholder="https://example.com/official-stamp.png"
+                        placeholder={IMAGEKIT_URL_PLACEHOLDER}
                         className="grow bg-white border border-slate-200 focus:border-purple-500 rounded-xl px-3.5 py-2.5 text-xs transition outline-hidden font-mono text-slate-800"
                       />
-                      <label className="shrink-0 bg-purple-100 hover:bg-purple-200 text-purple-800 font-bold px-3 py-2 rounded-xl text-xs flex items-center gap-1 cursor-pointer transition">
-                        <Upload className="w-3.5 h-3.5" />
-                        <span className="hidden sm:inline">Upload</span>
-                        <input 
-                          type="file" 
-                          accept="image/*" 
-                          className="hidden" 
-                          onChange={(e) => handleImageFileUpload(e, setCertificateStampUrl, 'Official Stamp')}
-                        />
-                      </label>
+                      {certificateStampUrl && (
+                        <button
+                          type="button"
+                          onClick={() => setCertificateStampUrl('')}
+                          className="shrink-0 bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 font-bold px-3 py-2 rounded-xl text-xs cursor-pointer transition"
+                        >
+                          Clear
+                        </button>
+                      )}
                     </div>
+                    {isDataImageUrl(certificateStampUrl) && (
+                      <p className="text-[10.5px] text-amber-700 font-semibold mt-1">
+                        ⚠️ पुरानो अपलोड गरिएको छाप भेटियो। {IMAGEKIT_REQUIRED_MSG}
+                      </p>
+                    )}
                   </div>
 
                   <div>

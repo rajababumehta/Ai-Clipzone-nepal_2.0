@@ -7,14 +7,11 @@ import {
   CreditCard,
   Mail,
   Phone,
-  Trash2,
-  UploadCloud,
   User,
 } from 'lucide-react';
 import { collection, doc, setDoc } from 'firebase/firestore';
 import { auth, db } from '../firebase';
 import { Course, PaymentQrConfig } from '../types';
-import { compressImageFile, formatFileSize } from '../utils/chatMedia';
 import { getOrCreateCourseStudentUid } from '../utils/authHelpers';
 import {
   formatRegistrationCloseDate,
@@ -60,7 +57,6 @@ export const CourseEnrollPage: React.FC<CourseEnrollPageProps> = ({
   showToast,
 }) => {
   const qrCanvasRef = useRef<HTMLCanvasElement>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const isFreeCourse = Boolean(
     course.isFree ||
@@ -74,13 +70,10 @@ export const CourseEnrollPage: React.FC<CourseEnrollPageProps> = ({
   const [email, setEmail] = useState(initialEmail);
   const [phone, setPhone] = useState('');
   const [transactionId, setTransactionId] = useState('');
-  const [screenshotFile, setScreenshotFile] = useState<File | null>(null);
-  const [screenshotPreview, setScreenshotPreview] = useState<string>('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<{
     fullName?: string;
     phone?: string;
-    screenshot?: string;
   }>({});
 
   const cleanPhoneNumber = (raw?: string) => {
@@ -126,9 +119,7 @@ export const CourseEnrollPage: React.FC<CourseEnrollPageProps> = ({
       ...(email.trim() ? [`Email: ${email.trim()}`] : []),
       `Phone: ${phone.trim() || 'Not provided'}`,
       ...(transactionId.trim() ? [`QR Transaction ID: ${transactionId.trim()}`] : []),
-      ...(screenshotFile
-        ? [`Payment Screenshot: Selected (${screenshotFile.name}) — sending screenshot in this chat.`]
-        : []),
+      ...(!isFreeCourse ? [`Payment Screenshot: Sending directly in this WhatsApp chat.`] : []),
     ];
     if (course.message?.trim()) {
       lines.push('', course.message.trim());
@@ -149,48 +140,10 @@ export const CourseEnrollPage: React.FC<CourseEnrollPageProps> = ({
     document.body.removeChild(anchor);
   };
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    const validTypes = ['image/png', 'image/jpeg', 'image/jpg', 'image/webp'];
-    if (!validTypes.includes(file.type)) {
-      showToast('Please select a PNG, JPG, or JPEG image.', 'error');
-      e.target.value = '';
-      return;
-    }
-
-    if (file.size > 5 * 1024 * 1024) {
-      showToast('Screenshot must be 5MB or smaller.', 'error');
-      e.target.value = '';
-      return;
-    }
-
-    setScreenshotFile(file);
-    setFieldErrors((prev) => ({ ...prev, screenshot: undefined }));
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setScreenshotPreview(reader.result);
-      }
-    };
-    reader.readAsDataURL(file);
-  };
-
-  const handleClearScreenshot = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    setScreenshotFile(null);
-    setScreenshotPreview('');
-    if (fileInputRef.current) {
-      fileInputRef.current.value = '';
-    }
-  };
-
   const validateRequiredFields = () => {
     const nextErrors: {
       fullName?: string;
       phone?: string;
-      screenshot?: string;
     } = {};
 
     if (!fullName.trim()) {
@@ -204,16 +157,11 @@ export const CourseEnrollPage: React.FC<CourseEnrollPageProps> = ({
       nextErrors.phone = 'Please enter a valid Phone Number.';
     }
 
-    if (!isFreeCourse && !screenshotFile) {
-      nextErrors.screenshot = 'QR Payment Screenshot is required.';
-    }
-
     setFieldErrors(nextErrors);
 
     const missingLabels: string[] = [];
     if (nextErrors.fullName) missingLabels.push('Full Name');
     if (nextErrors.phone) missingLabels.push('Phone Number');
-    if (!isFreeCourse && nextErrors.screenshot) missingLabels.push('QR Payment Screenshot');
 
     if (missingLabels.length > 0) {
       showToast(
@@ -226,22 +174,10 @@ export const CourseEnrollPage: React.FC<CourseEnrollPageProps> = ({
     return true;
   };
 
-  const saveEnrollmentRequestInBackground = async (capturedScreenshotFile: File | null) => {
+  const saveEnrollmentRequestInBackground = async () => {
     try {
       const uid = getOrCreateCourseStudentUid(undefined, auth.currentUser?.uid);
       const now = Date.now();
-
-      let compressedUrl = '';
-      if (capturedScreenshotFile) {
-        try {
-          const compressed = await compressImageFile(capturedScreenshotFile, 900, 0.65);
-          if (compressed.url.length <= 280000) {
-            compressedUrl = compressed.url;
-          }
-        } catch {
-          // Non-fatal if image compression fails
-        }
-      }
 
       const reqRef = doc(collection(db, 'course_requests'));
       await setDoc(reqRef, {
@@ -254,7 +190,6 @@ export const CourseEnrollPage: React.FC<CourseEnrollPageProps> = ({
         fullName: fullName.trim(),
         phone: phone.trim(),
         ...(transactionId.trim() ? { transactionId: transactionId.trim() } : {}),
-        ...(compressedUrl ? { screenshotUrl: compressedUrl } : {}),
         status: 'pending',
         requestedAt: now,
         createdAt: now,
@@ -306,7 +241,7 @@ export const CourseEnrollPage: React.FC<CourseEnrollPageProps> = ({
     const url = buildWhatsappUrl();
     launchWhatsappUrl(url);
 
-    void saveEnrollmentRequestInBackground(screenshotFile).finally(() => {
+    void saveEnrollmentRequestInBackground().finally(() => {
       setIsSubmitting(false);
     });
 
@@ -519,84 +454,11 @@ export const CourseEnrollPage: React.FC<CourseEnrollPageProps> = ({
                 </div>
               </label>
 
-              {/* QR Payment Screenshot */}
-              <div className="pt-2 space-y-2">
-                <p className="text-xs font-semibold text-zinc-200">
-                  QR Payment Screenshot <span className="text-rose-500">*</span>
-                </p>
-
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept="image/png,image/jpeg,image/jpg,image/webp"
-                  onChange={handleFileChange}
-                  className="hidden"
-                />
-
-                <div
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => fileInputRef.current?.click()}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      fileInputRef.current?.click();
-                    }
-                  }}
-                  className={`w-full border border-dashed rounded-xl p-4 sm:p-5 transition cursor-pointer flex items-center justify-center gap-3.5 text-left min-h-[72px] ${
-                    fieldErrors.screenshot
-                      ? 'border-rose-500 bg-rose-950/25 hover:bg-rose-950/35'
-                      : 'border-rose-500/45 bg-rose-950/10 hover:bg-rose-950/20'
-                  }`}
-                >
-                  {screenshotPreview && screenshotFile ? (
-                    <div className="w-full flex items-center justify-between gap-3">
-                      <div className="flex items-center gap-3 min-w-0">
-                        <img
-                          src={screenshotPreview}
-                          alt="Payment screenshot preview"
-                          className="w-12 h-12 rounded-lg object-cover border border-zinc-700 shrink-0"
-                        />
-                        <div className="min-w-0">
-                          <p className="text-xs font-semibold text-white truncate">
-                            {screenshotFile.name}
-                          </p>
-                          <p className="text-[11px] text-zinc-400 tabular-nums">
-                            {formatFileSize(screenshotFile.size)} · Ready
-                          </p>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={handleClearScreenshot}
-                        className="min-h-[40px] min-w-[40px] px-2.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-rose-400 flex items-center justify-center gap-1 text-xs font-medium shrink-0 cursor-pointer"
-                        title="Remove screenshot"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        <span>Remove</span>
-                      </button>
-                    </div>
-                  ) : (
-                    <div className="flex items-center justify-center gap-3.5">
-                      <div className="w-9 h-9 rounded-full bg-rose-500/15 text-rose-500 flex items-center justify-center shrink-0">
-                        <UploadCloud className="w-5 h-5" />
-                      </div>
-                      <div>
-                        <p className="text-xs sm:text-sm font-semibold text-zinc-100">
-                          Upload Payment Screenshot
-                        </p>
-                        <p className="text-[11px] text-zinc-500">
-                          PNG, JPG or JPEG (Max 5MB)
-                        </p>
-                      </div>
-                    </div>
-                  )}
+              {/* Payment Screenshot Note (never stored in Firebase) */}
+              <div className="pt-1">
+                <div className="w-full rounded-xl border border-emerald-500/30 bg-emerald-950/15 px-4 py-3 text-xs text-emerald-200 leading-relaxed">
+                  भुक्तानीको स्क्रिनसट यहाँ अपलोड गर्नुपर्दैन — तल <strong>WhatsApp</strong> वा <strong>Submit</strong> थिचेपछि सिधै WhatsApp च्याटमा स्क्रिनसट पठाउनुहोस्।
                 </div>
-                {fieldErrors.screenshot && (
-                  <p className="px-1 text-[11px] text-rose-400 font-medium">
-                    {fieldErrors.screenshot}
-                  </p>
-                )}
               </div>
             </>
           )}

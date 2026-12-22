@@ -107,7 +107,14 @@ import { CourseEnrollPage } from './components/CourseEnrollPage';
 import { CleanYouTubePlayer } from './components/CleanYouTubePlayer';
 import { showNativeNotification, isNotificationSupported } from './utils/notifications';
 import { getDirectPdfViewerUrl, getDirectPdfDownloadUrl } from './pdfUtils';
-import { compressImageFile, estimateJsonByteSize } from './utils/chatMedia';
+import { estimateJsonByteSize } from './utils/chatMedia';
+import {
+  IMAGEKIT_URL_PLACEHOLDER,
+  IMAGEKIT_REQUIRED_MSG,
+  isDataImageUrl,
+  sanitizeImageUrlForFirestore,
+  validateExternalImageUrl,
+} from './utils/imageUrl';
 import {
   getPublicCatalogCached,
   getPublicSubAdminsCached,
@@ -550,128 +557,15 @@ export default function App() {
     reader.readAsDataURL(file);
   };
 
-  const syncStudentAvatarToFirestore = async (avatarUrl: string) => {
-    const cleanAvatar = avatarUrl || '';
-    const realName =
-      cleanRealName(currentUser?.displayName) ||
-      cleanRealName(authName) ||
-      cleanRealName(localStorage.getItem('clipzone_student_name')) ||
-      userActivationKeys.find((k: any) => cleanRealName(k.studentName))?.studentName ||
-      'Student';
-
-    let activeCodes: string[] = [];
-    try {
-      activeCodes = JSON.parse(localStorage.getItem('clipzone_active_codes') || '[]');
-    } catch {}
-    userActivationKeys.forEach((k: any) => {
-      const code = k?.code || k?.id;
-      if (code && !activeCodes.includes(code)) {
-        activeCodes.push(code);
-      }
-    });
-
-    // 1. Persist permanently on every active key in Firestore (only update existing key docs)
-    activeCodes.forEach((code) => {
-      if (!code) return;
-      updateDoc(doc(db, 'activation_keys', code), {
-        studentAvatar: cleanAvatar,
-        studentAvatarUpdatedAt: Date.now()
-      }).catch(() => {});
-    });
-
-    setUserActivationKeys((prev) => {
-      const updated = prev.map((k: any) => ({ ...k, studentAvatar: cleanAvatar }));
-      try {
-        localStorage.setItem('clipzone_activated_keys_info', JSON.stringify(updated));
-      } catch {}
-      return updated;
-    });
-
-    // 2. Sync to existing assigned Course Sub-Admin support_conversations in Firestore
-    // Skip oversized Data URLs (>200KB) and never create skeleton docs for unstarted chats
-    if (cleanAvatar.length > 200000) return;
-
-    const keyClaimedUids = userActivationKeys
-      .map((k: any) => k?.claimedByUid)
-      .filter((uid: any) => typeof uid === 'string' && uid.length > 0);
-    const primaryUid =
-      localStorage.getItem('clipzone_student_uid') ||
-      keyClaimedUids[0] ||
-      currentUser?.uid ||
-      getOrCreateDeviceId();
-
-    const candidateUids = Array.from(
-      new Set([primaryUid, ...keyClaimedUids, currentUser?.uid, getOrCreateDeviceId()].filter(Boolean))
-    ) as string[];
-
-    const normText = (v?: string) => (v || '').replace(/\s+/g, ' ').trim().toLowerCase();
-    const expandAliases = (cid: string): string[] => {
-      if (cid === 'al-master-class-course-by-al-clipzone') return [cid, 'Ai master class course by Ai clipzone'];
-      if (cid === 'Ai master class course by Ai clipzone') return [cid, 'al-master-class-course-by-al-clipzone'];
-      return [cid];
-    };
-
-    const enrolledCourseIds = Array.from(
-      new Set([
-        ...activeCourseIds,
-        ...userActivationKeys.map((k: any) => k?.courseId).filter(Boolean)
-      ].flatMap(expandAliases))
-    );
-
-    let poolSubs: (SubAdminAccount | SubAdminPublicProfile)[] = Array.from(
-      new Map(
-        [...activeSubAdmins, ...subAdminList]
-          .filter((s) => s.status === 'active')
-          .map((s) => [getSubAdminPublicProfileId(s), s])
-      ).values()
-    );
-
-    if (poolSubs.length === 0) {
-      try {
-        poolSubs = await getPublicSubAdminsCached();
-      } catch {}
-    }
-
-    const targetSubs = poolSubs.filter((s) => {
-      const subIds = getSubAdminCourseIds(s);
-      if (enrolledCourseIds.includes('course-all') || subIds.some((cid) => enrolledCourseIds.includes(cid))) {
-        return true;
-      }
-      const subTitleNorms = [
-        normText(s.courseTitle),
-        ...(Array.isArray(s.courseTitles) ? s.courseTitles.map(normText) : []),
-      ].filter(Boolean);
-      return userActivationKeys.some(
-        (k: any) =>
-          k?.courseTitle &&
-          subTitleNorms.includes(normText(k.courseTitle))
-      );
-    });
-
-    targetSubs.forEach((sub) => {
-      const profileId = getSubAdminPublicProfileId(sub);
-      candidateUids.forEach((uid) => {
-        const convId = `substudent__${profileId}__${uid}`;
-        updateDoc(doc(db, 'support_conversations', convId), {
-          userName: realName,
-          userAvatar: cleanAvatar,
-          updatedAt: Date.now()
-        }).catch(() => {});
-      });
-    });
-  };
-
   const handleConfirmAdjustedAvatar = (croppedDataUrl: string) => {
     setUserAvatar(croppedDataUrl);
     try {
       localStorage.setItem('clipzone_student_avatar', croppedDataUrl);
     } catch (err) {}
 
-    syncStudentAvatarToFirestore(croppedDataUrl);
-
     setShowImageAdjustModal(false);
     setTempImageForAdjust(null);
-    showToast('📸 प्रोफाइल फोटो सफलतापूर्वक डाटाबेसमा सुरक्षित भयो!', 'success');
+    showToast('📸 प्रोफाइल फोटो तपाईंको डिभाइसमा मात्र सुरक्षित भयो (Firebase मा सेभ हुँदैन)।', 'success');
   };
 
   const handleSaveStudentName = () => {
@@ -867,8 +761,7 @@ export default function App() {
   const [formIsFree, setFormIsFree] = useState(false);
   const [formMessage, setFormMessage] = useState('');
   const [formImage, setFormImage] = useState('');
-  const [isUploadingCourseThumbnail, setIsUploadingCourseThumbnail] = useState(false);
-  const courseThumbnailInputRef = useRef<HTMLInputElement>(null);
+
   const [formIsPopular, setFormIsPopular] = useState(false);
   const [formPopularText, setFormPopularText] = useState('🔥 MOST POPULAR - BEST SELLER');
   const [formIncludeLive, setFormIncludeLive] = useState(false);
@@ -2333,33 +2226,7 @@ export default function App() {
       setSecondaryCourseIds(secArr);
       localStorage.setItem('clipzone_secondary_course_ids', JSON.stringify(secArr));
 
-      // Restore student avatar from database if present on any primary claimed key
-      const dbAvatarKey = verifiedKeys.find((k) => {
-        const keyOwnerUid = k.originalOwnerUid || k.claimedByUid;
-        const isSec = Boolean(keyOwnerUid && currentUid && keyOwnerUid !== currentUid && k.status === 'used');
-        return !isSec && typeof k.studentAvatar === 'string' && k.studentAvatar.length > 0;
-      });
-      if (dbAvatarKey?.studentAvatar) {
-        setUserAvatar(dbAvatarKey.studentAvatar);
-        try {
-          localStorage.setItem('clipzone_student_avatar', dbAvatarKey.studentAvatar);
-        } catch {}
-      } else {
-        const localSavedAvatar = localStorage.getItem('clipzone_student_avatar') || '';
-        if (localSavedAvatar) {
-          verifiedKeys.forEach((k) => {
-            const keyOwnerUid = k.originalOwnerUid || k.claimedByUid;
-            const isSec = Boolean(keyOwnerUid && currentUid && keyOwnerUid !== currentUid && k.status === 'used');
-            if (!isSec && !k.studentAvatar && (k.code || k.id)) {
-              setDoc(
-                doc(db, 'activation_keys', k.code || k.id),
-                { studentAvatar: localSavedAvatar, studentAvatarUpdatedAt: Date.now() },
-                { merge: true }
-              ).catch(() => {});
-            }
-          });
-        }
-      }
+
 
       const finalActiveIds = Array.from(verifiedCourseIds);
       setUserActivationKeys(verifiedKeys);
@@ -2965,16 +2832,7 @@ export default function App() {
       const unlockedCourseId = keyData?.courseId || (courses && courses[0]?.id) || 'course-1';
       const unlockedCourseTitle = keyData?.courseTitle || (courses && courses[0]?.title) || 'Premiere Pro Course';
 
-      const savedKeyAvatar =
-        typeof keyData?.studentAvatar === 'string' && keyData.studentAvatar ? keyData.studentAvatar : '';
-      const currentLocalAvatar = userAvatar || localStorage.getItem('clipzone_student_avatar') || '';
-      const resolvedStudentAvatar = savedKeyAvatar || currentLocalAvatar || '';
-      if (resolvedStudentAvatar) {
-        setUserAvatar(resolvedStudentAvatar);
-        try {
-          localStorage.setItem('clipzone_student_avatar', resolvedStudentAvatar);
-        } catch {}
-      }
+
 
       const virtualStudentUser = {
         uid: studentUid,
@@ -3004,10 +2862,7 @@ export default function App() {
       if (!keyData.expiresAt) {
         updatePayload.expiresAt = now + durationMs;
       }
-      if (resolvedStudentAvatar && !keyData.studentAvatar) {
-        updatePayload.studentAvatar = resolvedStudentAvatar;
-        updatePayload.studentAvatarUpdatedAt = now;
-      }
+
 
       await runWithTimeout(
         updateDoc(keyDocRef, updatePayload),
@@ -3068,17 +2923,12 @@ export default function App() {
           const profileId = getSubAdminPublicProfileId(matchedSub);
           const subConvId = `substudent__${profileId}__${studentUid}`;
           const convDocRef = doc(db, 'support_conversations', subConvId);
-          const safeAvatar =
-            resolvedStudentAvatar && resolvedStudentAvatar.length <= 200000
-              ? resolvedStudentAvatar
-              : '';
           const subAdminCode = 'code' in matchedSub ? matchedSub.code : undefined;
           const existingConvSnap = await getDoc(convDocRef).catch(() => null);
           if (existingConvSnap?.exists()) {
             updateDoc(convDocRef, {
               ownerUid: studentUid,
               userName: assignedStudentName,
-              ...(safeAvatar ? { userAvatar: safeAvatar } : {}),
               subAdminProfileId: profileId,
               ...(matchedSub.activeUid ? { subAdminUid: matchedSub.activeUid } : {}),
               subAdminName: matchedSub.name,
@@ -3092,7 +2942,6 @@ export default function App() {
               userId: studentUid,
               ownerUid: studentUid,
               userName: assignedStudentName,
-              ...(safeAvatar ? { userAvatar: safeAvatar } : {}),
               channelType: 'student_subadmin',
               subAdminProfileId: profileId,
               ...(subAdminCode ? { subAdminCode } : {}),
@@ -3331,7 +3180,13 @@ export default function App() {
       }
     } catch {}
 
-    const cleanAvatarUrl = (avatarUrl || '').trim();
+    const rawAvatarUrl = (avatarUrl || '').trim();
+    const avatarErr = validateExternalImageUrl(rawAvatarUrl, 'Sub-Admin Avatar URL');
+    if (avatarErr) {
+      showToast(avatarErr, 'error');
+      return null;
+    }
+    const cleanAvatarUrl = sanitizeImageUrlForFirestore(rawAvatarUrl);
     const profileId = getSubAdminPublicProfileId(finalCode);
     const newSubAdmin: SubAdminAccount = {
       id: finalCode,
@@ -3351,7 +3206,7 @@ export default function App() {
       await setDoc(doc(db, 'sub_admin_profiles', profileId), toSubAdminPublicProfile(newSubAdmin));
       if (cleanAvatarUrl) {
         const subNow = Date.now();
-        const safeSubAvatar = cleanAvatarUrl.length <= 200000 ? cleanAvatarUrl : '';
+        const safeSubAvatar = sanitizeImageUrlForFirestore(cleanAvatarUrl);
         setDoc(
           doc(db, 'support_conversations', `subadmin_main__${finalCode}`),
           {
@@ -3396,8 +3251,14 @@ export default function App() {
       showToast('अनुमति छैन।', 'error');
       return;
     }
-    const cleanAvatar = (avatarUrl || '').trim();
-    const safeConvAvatar = cleanAvatar.length <= 200000 ? cleanAvatar : '';
+    const rawAvatar = (avatarUrl || '').trim();
+    const avatarErr = validateExternalImageUrl(rawAvatar, 'Sub-Admin Avatar URL');
+    if (avatarErr) {
+      showToast(avatarErr, 'error');
+      return;
+    }
+    const cleanAvatar = sanitizeImageUrlForFirestore(rawAvatar);
+    const safeConvAvatar = cleanAvatar;
     const now = Date.now();
     const profileId = getSubAdminPublicProfileId(subAdmin);
     try {
@@ -3567,10 +3428,19 @@ export default function App() {
       showToast('केवल Main Admin ले मात्र Global Payment सेटिङ परिवर्तन गर्न सक्छ।', 'error');
       return;
     }
-    setPaymentConfig(newConfig);
-    localStorage.setItem('clipzone_payment_config', JSON.stringify(newConfig));
+    const qrErr = validateExternalImageUrl(newConfig.qrImageUrl, 'Payment QR URL');
+    if (qrErr) {
+      showToast(qrErr, 'error');
+      throw new Error(qrErr);
+    }
+    const safeConfig: PaymentQrConfig = {
+      ...newConfig,
+      qrImageUrl: sanitizeImageUrlForFirestore(newConfig.qrImageUrl),
+    };
+    setPaymentConfig(safeConfig);
+    localStorage.setItem('clipzone_payment_config', JSON.stringify(safeConfig));
     try {
-      await setDoc(doc(db, 'system', 'payment_qr'), newConfig);
+      await setDoc(doc(db, 'system', 'payment_qr'), safeConfig);
       invalidatePublicCatalogCaches();
     } catch (err) {
       console.error('Error saving payment config to Firestore:', err);
@@ -3605,9 +3475,30 @@ export default function App() {
       showToast(msg, 'error');
       throw new Error(msg);
     }
-    const cleanedSettings = cleanUndefined(newSettings);
+    const siteImageChecks: Array<[string | undefined, string]> = [
+      [newSettings.instituteLogoUrl, 'Institute Logo URL'],
+      [newSettings.certificateLogoUrl, 'Certificate Logo URL'],
+      [newSettings.certificateDirectorSignatureUrl, 'Director Signature URL'],
+      [newSettings.certificateCeoSignatureUrl, 'CEO Signature URL'],
+      [newSettings.certificateStampUrl, 'Certificate Stamp URL'],
+    ];
+    for (const [val, label] of siteImageChecks) {
+      const errMsg = validateExternalImageUrl(val, label);
+      if (errMsg) {
+        showToast(errMsg, 'error');
+        throw new Error(errMsg);
+      }
+    }
+    const cleanedSettings = cleanUndefined({
+      ...newSettings,
+      instituteLogoUrl: sanitizeImageUrlForFirestore(newSettings.instituteLogoUrl),
+      certificateLogoUrl: sanitizeImageUrlForFirestore(newSettings.certificateLogoUrl),
+      certificateDirectorSignatureUrl: sanitizeImageUrlForFirestore(newSettings.certificateDirectorSignatureUrl),
+      certificateCeoSignatureUrl: sanitizeImageUrlForFirestore(newSettings.certificateCeoSignatureUrl),
+      certificateStampUrl: sanitizeImageUrlForFirestore(newSettings.certificateStampUrl),
+    });
     if (estimateJsonByteSize(cleanedSettings) > 950 * 1024) {
-      throw new Error('⚠️ Total site/certificate images exceed Firebase 1MB document limit. Please re-upload or remove oversized images.');
+      throw new Error('⚠️ Total site settings exceed Firebase 1MB document limit.');
     }
     setSiteSettings(cleanedSettings);
     try {
@@ -3631,6 +3522,21 @@ export default function App() {
       showToast(msg, 'error');
       throw new Error(msg);
     }
+    const courseImageChecks: Array<[string | undefined, string]> = [
+      [updatedCourse.image, 'Course Thumbnail URL'],
+      [updatedCourse.paymentConfig?.qrImageUrl, 'Payment QR URL'],
+      [updatedCourse.certificateLogoUrl, 'Certificate Logo URL'],
+      [updatedCourse.certificateDirectorSignatureUrl, 'Director Signature URL'],
+      [updatedCourse.certificateCeoSignatureUrl, 'CEO Signature URL'],
+      [updatedCourse.certificateStampUrl, 'Certificate Stamp URL'],
+    ];
+    for (const [val, label] of courseImageChecks) {
+      const errMsg = validateExternalImageUrl(val, label);
+      if (errMsg) {
+        showToast(errMsg, 'error');
+        throw new Error(errMsg);
+      }
+    }
     const existingCourse = courses.find(c => c.id === updatedCourse.id);
     const safeCourse: Course = isMainAdmin
       ? updatedCourse
@@ -3639,9 +3545,33 @@ export default function App() {
           includeLive: existingCourse?.includeLive,
           includeCertificate: existingCourse?.includeCertificate,
         };
-    const cleaned = cleanUndefined(safeCourse);
+    const sanitizedCourse: Course = {
+      ...safeCourse,
+      image: sanitizeImageUrlForFirestore(safeCourse.image),
+      ...(safeCourse.paymentConfig
+        ? {
+            paymentConfig: {
+              ...safeCourse.paymentConfig,
+              qrImageUrl: sanitizeImageUrlForFirestore(safeCourse.paymentConfig.qrImageUrl),
+            },
+          }
+        : {}),
+      ...(safeCourse.certificateLogoUrl !== undefined
+        ? { certificateLogoUrl: sanitizeImageUrlForFirestore(safeCourse.certificateLogoUrl) }
+        : {}),
+      ...(safeCourse.certificateDirectorSignatureUrl !== undefined
+        ? { certificateDirectorSignatureUrl: sanitizeImageUrlForFirestore(safeCourse.certificateDirectorSignatureUrl) }
+        : {}),
+      ...(safeCourse.certificateCeoSignatureUrl !== undefined
+        ? { certificateCeoSignatureUrl: sanitizeImageUrlForFirestore(safeCourse.certificateCeoSignatureUrl) }
+        : {}),
+      ...(safeCourse.certificateStampUrl !== undefined
+        ? { certificateStampUrl: sanitizeImageUrlForFirestore(safeCourse.certificateStampUrl) }
+        : {}),
+    };
+    const cleaned = cleanUndefined(sanitizedCourse);
     if (estimateJsonByteSize(cleaned) > 950 * 1024) {
-      throw new Error('⚠️ Course data & uploaded images exceed Firebase 1MB limit. Please re-upload smaller images.');
+      throw new Error('⚠️ Course data exceeds Firebase 1MB limit.');
     }
     setCourses(prev => {
       const index = prev.findIndex(c => c.id === safeCourse.id);
@@ -5301,7 +5231,6 @@ export default function App() {
     setFormAmount(freeCourse ? 0 : course.amount);
     setFormMessage(course.message || `I want to buy ${course.title}`);
     setFormImage(course.image);
-    setIsUploadingCourseThumbnail(false);
     setFormIsPopular(!!course.isPopular);
     setFormPopularText(course.popularText || '🔥 MOST POPULAR - BEST SELLER');
     setFormIncludeLive(Boolean(course.includeLive));
@@ -5327,7 +5256,6 @@ export default function App() {
     setFormAmount(299);
     setFormMessage('');
     setFormImage('');
-    setIsUploadingCourseThumbnail(false);
     setFormIsPopular(false);
     setFormPopularText('🔥 MOST POPULAR - BEST SELLER');
     setFormIncludeLive(false);
@@ -5339,40 +5267,7 @@ export default function App() {
     setShowCourseFormModal(true);
   };
 
-  // Direct Course Thumbnail Upload Handler (compresses to fit safely inside Firestore)
-  const handleCourseThumbnailFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
 
-    const validTypes = ['image/png', 'image/jpeg', 'image/jpg', 'image/webp'];
-    if (!validTypes.includes(file.type)) {
-      showToast('Please choose a PNG, JPG, or WEBP image.', 'error');
-      e.target.value = '';
-      return;
-    }
-
-    if (file.size > 5 * 1024 * 1024) {
-      showToast('Course thumbnail must be 5MB or smaller.', 'error');
-      e.target.value = '';
-      return;
-    }
-
-    setIsUploadingCourseThumbnail(true);
-    try {
-      let compressed = await compressImageFile(file, 960, 0.78);
-      if (compressed.url.length > 260000) {
-        compressed = await compressImageFile(file, 720, 0.62);
-      }
-      setFormImage(compressed.url);
-      showToast('Course thumbnail uploaded successfully!', 'success');
-    } catch (err) {
-      console.error('Thumbnail upload error:', err);
-      showToast('Failed to process image. Please try a smaller photo.', 'error');
-    } finally {
-      setIsUploadingCourseThumbnail(false);
-      e.target.value = '';
-    }
-  };
 
   // Submit Course Form (Create/Edit)
   const handleCourseFormSubmit = async (e: FormEvent) => {
@@ -5401,8 +5296,14 @@ export default function App() {
         ? (Number(formAmount) > 0 ? Number(formAmount) : 299)
         : (typeof editingCourse?.amount === 'number' ? editingCourse.amount : 299);
 
-    if (!formTitle.trim() || (!resolvedIsFree && !resolvedPrice) || !formImage.trim()) {
-      showToast('Please fill in all required fields (Course Title, Price, and Course Thumbnail Image)', 'error');
+    const cleanFormImage = formImage.trim();
+    if (!formTitle.trim() || (!resolvedIsFree && !resolvedPrice) || !cleanFormImage) {
+      showToast('Please fill in all required fields (Course Title, Price, and ImageKit.io Thumbnail URL)', 'error');
+      return;
+    }
+    const thumbErr = validateExternalImageUrl(cleanFormImage, 'Course Thumbnail URL');
+    if (thumbErr) {
+      showToast(thumbErr, 'error');
       return;
     }
 
@@ -5433,7 +5334,7 @@ export default function App() {
       isFree: resolvedIsFree,
       message: formMessage || `I want to buy ${formTitle}`,
       learn: learnArray.length > 0 ? learnArray : ['Interactive AI Learning', 'Certificate of Completion Included', 'Lifetime Updates Access'],
-      image: formImage,
+      image: sanitizeImageUrlForFirestore(cleanFormImage),
       isPopular: formIsPopular,
       popularText: formIsPopular ? formPopularText : undefined,
       // Strictly Main-Admin-only editable flags: Sub-Admins preserve existing values unchanged
@@ -6652,7 +6553,6 @@ export default function App() {
                               try {
                                 localStorage.removeItem('clipzone_student_avatar');
                               } catch (e) {}
-                              syncStudentAvatarToFirestore('');
                               showToast('फोटो हटाइयो', 'info');
                             }}
                             className="text-[11px] text-zinc-500 hover:text-rose-400 transition cursor-pointer font-medium"
@@ -9339,78 +9239,60 @@ export default function App() {
                   />
                 </div>
 
-                {/* Course Thumbnail Direct Image Upload */}
-                <div>
-                  <label className="block text-[10px] font-black uppercase text-blue-400 mb-1.5">
-                    Course Thumbnail Image *
+                {/* Course Thumbnail ImageKit.io URL */}
+                <div className="space-y-2.5">
+                  <label className="block text-[10px] font-black uppercase text-blue-400">
+                    Course Thumbnail ImageKit.io URL *
                   </label>
 
-                  <input
-                    ref={courseThumbnailInputRef}
-                    type="file"
-                    accept="image/png,image/jpeg,image/jpg,image/webp"
-                    onChange={handleCourseThumbnailFileChange}
-                    className="hidden"
-                  />
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="url"
+                      value={isDataImageUrl(formImage) ? '' : formImage}
+                      onChange={(e) => setFormImage(e.target.value)}
+                      placeholder={IMAGEKIT_URL_PLACEHOLDER}
+                      className="flex-1 bg-zinc-900 border border-zinc-800 focus:border-blue-500 rounded-xl px-4 py-2.5 text-xs font-mono text-zinc-100 transition outline-hidden placeholder-zinc-600"
+                    />
+                    {formImage && (
+                      <button
+                        type="button"
+                        onClick={() => setFormImage('')}
+                        className="bg-rose-950/60 hover:bg-rose-900/80 text-rose-300 text-xs font-bold py-2.5 px-3 rounded-xl transition flex items-center justify-center gap-1.5 cursor-pointer border border-rose-800/70 shrink-0"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Remove</span>
+                      </button>
+                    )}
+                  </div>
 
-                  {formImage ? (
+                  {isDataImageUrl(formImage) ? (
+                    <div className="bg-amber-950/50 border border-amber-500/40 rounded-xl p-3 text-[11px] text-amber-200 flex flex-col gap-2">
+                      <p className="font-semibold">
+                        ⚠️ पुरानो अपलोड गरिएको इमेज भेटियो। {IMAGEKIT_REQUIRED_MSG}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setFormImage('')}
+                        className="self-start bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/50 text-amber-100 text-[11px] font-bold px-3 py-1.5 rounded-lg cursor-pointer transition"
+                      >
+                        पुरानो इमेज हटाउनुहोस्
+                      </button>
+                    </div>
+                  ) : (
+                    <p className="text-[11px] text-zinc-400">
+                      इमेज यहाँ अपलोड गर्न मिल्दैन। ImageKit.io मा अपलोड गरेर सिधा URL पेस्ट गर्नुहोस्।
+                    </p>
+                  )}
+
+                  {formImage && !isDataImageUrl(formImage) && (
                     <div className="bg-zinc-900 border border-zinc-800 rounded-xl overflow-hidden">
-                      <div className="relative w-full aspect-video bg-black border-b border-zinc-800">
+                      <div className="relative w-full aspect-video bg-black">
                         <img
                           src={formImage}
                           alt="Course thumbnail preview"
                           referrerPolicy="no-referrer"
                           className="block w-full h-full object-cover object-center"
                         />
-                      </div>
-                      <div className="p-3 flex items-center gap-2">
-                        <button
-                          type="button"
-                          disabled={isUploadingCourseThumbnail}
-                          onClick={() => courseThumbnailInputRef.current?.click()}
-                          className="flex-1 bg-zinc-800 hover:bg-zinc-700 text-zinc-100 text-xs font-bold py-2 px-3 rounded-lg transition flex items-center justify-center gap-1.5 cursor-pointer border border-zinc-700"
-                        >
-                          <Upload className="w-3.5 h-3.5 text-blue-400" />
-                          <span>{isUploadingCourseThumbnail ? 'Uploading...' : 'Change Image'}</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setFormImage('');
-                            if (courseThumbnailInputRef.current) {
-                              courseThumbnailInputRef.current.value = '';
-                            }
-                          }}
-                          className="bg-rose-950/60 hover:bg-rose-900/80 text-rose-300 text-xs font-bold py-2 px-3 rounded-lg transition flex items-center justify-center gap-1.5 cursor-pointer border border-rose-800/70"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                          <span>Remove</span>
-                        </button>
-                      </div>
-                    </div>
-                  ) : (
-                    <div
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => !isUploadingCourseThumbnail && courseThumbnailInputRef.current?.click()}
-                      onKeyDown={(e) => {
-                        if ((e.key === 'Enter' || e.key === ' ') && !isUploadingCourseThumbnail) {
-                          e.preventDefault();
-                          courseThumbnailInputRef.current?.click();
-                        }
-                      }}
-                      className="w-full border border-dashed border-blue-500/50 bg-zinc-900/90 hover:bg-zinc-900 hover:border-blue-400 rounded-xl p-5 transition cursor-pointer flex flex-col items-center justify-center text-center gap-2"
-                    >
-                      <div className="w-10 h-10 rounded-full bg-blue-500/15 border border-blue-500/30 text-blue-400 flex items-center justify-center">
-                        <ImageIcon className="w-5 h-5" />
-                      </div>
-                      <div>
-                        <p className="text-xs font-bold text-white">
-                          {isUploadingCourseThumbnail ? 'Uploading & Optimizing...' : 'Upload Course Thumbnail'}
-                        </p>
-                        <p className="text-[11px] text-zinc-400 mt-0.5">
-                          Direct upload from device • PNG, JPG or WEBP (Max 5MB)
-                        </p>
                       </div>
                     </div>
                   )}

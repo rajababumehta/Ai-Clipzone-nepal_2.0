@@ -12,15 +12,20 @@ import {
   Key,
   Clock,
   RefreshCw,
-  Upload,
   Camera,
   X,
   Check,
   Edit3,
 } from 'lucide-react';
 import { Course, SubAdminAccount } from '../types';
-import { compressImageFile } from '../utils/chatMedia';
 import { getSubAdminCourseIds, getSubAdminCourseTitles } from '../utils/subAdminCourses';
+import {
+  IMAGEKIT_URL_PLACEHOLDER,
+  IMAGEKIT_REQUIRED_MSG,
+  isDataImageUrl,
+  sanitizeImageUrlForFirestore,
+  validateExternalImageUrl,
+} from '../utils/imageUrl';
 
 interface AdminSubAdminsTabProps {
   courses: Course[];
@@ -64,7 +69,9 @@ export const AdminSubAdminsTab: React.FC<AdminSubAdminsTabProps> = ({
   const [avatarInput, setAvatarInput] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [isCreating, setIsCreating] = useState(false);
-  const [uploadingForCode, setUploadingForCode] = useState<string | null>(null);
+  const [editingAvatarForCode, setEditingAvatarForCode] = useState<string | null>(null);
+  const [draftAvatarUrl, setDraftAvatarUrl] = useState<string>('');
+  const [savingAvatarForCode, setSavingAvatarForCode] = useState<string | null>(null);
   const [editingCoursesForCode, setEditingCoursesForCode] = useState<string | null>(null);
   const [draftCourseIds, setDraftCourseIds] = useState<string[]>([]);
   const [savingCoursesForCode, setSavingCoursesForCode] = useState<string | null>(null);
@@ -86,35 +93,23 @@ export const AdminSubAdminsTab: React.FC<AdminSubAdminsTabProps> = ({
     );
   };
 
-  const handleNewAvatarUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    try {
-      const compressed = await compressImageFile(file, 400, 0.85);
-      setAvatarInput(compressed.url);
-      showToast('Logo / photo loaded!', 'success');
-    } catch (err: any) {
-      showToast(err?.message || 'Failed to load photo', 'error');
-    } finally {
-      e.target.value = '';
+  const handleSaveExistingAvatarUrl = async (subAdmin: SubAdminAccount) => {
+    if (!onUpdateAvatar) return;
+    const trimmed = draftAvatarUrl.trim();
+    const errMsg = validateExternalImageUrl(trimmed, 'Profile Image URL');
+    if (errMsg) {
+      showToast(errMsg, 'error');
+      return;
     }
-  };
-
-  const handleExistingAvatarUpload = async (
-    subAdmin: SubAdminAccount,
-    e: React.ChangeEvent<HTMLInputElement>
-  ) => {
-    const file = e.target.files?.[0];
-    if (!file || !onUpdateAvatar) return;
     try {
-      setUploadingForCode(subAdmin.code);
-      const compressed = await compressImageFile(file, 400, 0.85);
-      await onUpdateAvatar(subAdmin, compressed.url);
+      setSavingAvatarForCode(subAdmin.code);
+      await onUpdateAvatar(subAdmin, sanitizeImageUrlForFirestore(trimmed));
+      setEditingAvatarForCode(null);
+      setDraftAvatarUrl('');
     } catch (err: any) {
-      showToast(err?.message || 'Failed to update photo', 'error');
+      showToast(err?.message || 'Failed to update photo URL', 'error');
     } finally {
-      setUploadingForCode(null);
-      e.target.value = '';
+      setSavingAvatarForCode(null);
     }
   };
 
@@ -130,13 +125,19 @@ export const AdminSubAdminsTab: React.FC<AdminSubAdminsTabProps> = ({
       return;
     }
 
+    const avatarErr = validateExternalImageUrl(avatarInput, 'Sub-Admin Avatar URL');
+    if (avatarErr) {
+      showToast(avatarErr, 'error');
+      return;
+    }
+
     setIsCreating(true);
     try {
       const created = await onCreateSubAdmin(
         cleanName,
         validCourseIds,
         customCodeInput.trim(),
-        avatarInput.trim()
+        sanitizeImageUrlForFirestore(avatarInput)
       );
       if (created) {
         if (autoCopy) {
@@ -286,11 +287,11 @@ export const AdminSubAdminsTab: React.FC<AdminSubAdminsTabProps> = ({
 
           <div>
             <label className="block text-[10px] font-black uppercase text-slate-500 mb-1.5">
-              Sub-Admin Logo / Profile Photo (Shown in Admin Ask)
+              Sub-Admin Logo / Profile Photo (ImageKit.io URL)
             </label>
             <div className="flex items-center gap-2.5">
               <div className="w-11 h-11 rounded-full bg-slate-200 border border-slate-300 overflow-hidden flex items-center justify-center shrink-0">
-                {avatarInput ? (
+                {avatarInput && !isDataImageUrl(avatarInput) ? (
                   <img
                     src={avatarInput}
                     alt="Preview"
@@ -310,34 +311,29 @@ export const AdminSubAdminsTab: React.FC<AdminSubAdminsTabProps> = ({
               </div>
               <div className="grow flex items-center gap-1.5">
                 <input
-                  type="text"
-                  value={avatarInput}
+                  type="url"
+                  value={isDataImageUrl(avatarInput) ? '' : avatarInput}
                   onChange={(e) => setAvatarInput(e.target.value)}
-                  placeholder="Paste logo URL or click Upload..."
-                  className="w-full bg-white border border-slate-200 focus:border-purple-500 rounded-xl px-3 py-2 text-xs transition outline-hidden font-medium text-slate-700"
+                  placeholder={IMAGEKIT_URL_PLACEHOLDER}
+                  className="w-full bg-white border border-slate-200 focus:border-purple-500 rounded-xl px-3 py-2 text-xs font-mono transition outline-hidden font-medium text-slate-700"
                 />
-                <label className="bg-purple-50 hover:bg-purple-100 text-purple-700 border border-purple-200 px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-1 cursor-pointer shrink-0 transition">
-                  <Upload className="w-3.5 h-3.5" />
-                  <span>Upload</span>
-                  <input
-                    type="file"
-                    accept="image/*"
-                    onChange={handleNewAvatarUpload}
-                    className="hidden"
-                  />
-                </label>
                 {avatarInput && (
                   <button
                     type="button"
                     onClick={() => setAvatarInput('')}
                     className="p-2 text-rose-500 hover:bg-rose-50 rounded-xl cursor-pointer transition"
-                    title="Clear logo"
+                    title="Clear logo URL"
                   >
                     <X className="w-4 h-4" />
                   </button>
                 )}
               </div>
             </div>
+            <p className="text-[10px] text-slate-500 mt-1">
+              {isDataImageUrl(avatarInput)
+                ? IMAGEKIT_REQUIRED_MSG
+                : 'ImageKit.io मा अपलोड गरेर URL मात्र राख्नुहोस्।'}
+            </p>
           </div>
 
           <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-[11px] text-amber-900 space-y-1 font-medium">
@@ -427,45 +423,106 @@ export const AdminSubAdminsTab: React.FC<AdminSubAdminsTabProps> = ({
                   >
                     <div className="flex items-start justify-between gap-3 flex-wrap">
                       <div className="flex items-start gap-3 min-w-0">
-                        {/* Clickable Logo / Photo for Sub-Admin */}
-                        <label
-                          className="relative w-12 h-12 rounded-full bg-slate-100 border-2 border-purple-200 hover:border-purple-500 overflow-hidden flex items-center justify-center shrink-0 cursor-pointer group/ava transition shadow-xs"
-                          title="Upload or change photo / logo"
-                        >
-                          {sa.avatarUrl ? (
-                            <img
-                              src={sa.avatarUrl}
-                              alt={sa.name}
-                              referrerPolicy="no-referrer"
-                              onError={(e) => {
-                                const img = e.currentTarget as HTMLImageElement;
-                                if (!img.dataset.fbApplied) {
-                                  img.dataset.fbApplied = '1';
-                                  img.src = '/institute-logo-512.webp';
-                                }
-                              }}
-                              className="w-full h-full object-cover"
-                            />
-                          ) : (
-                            <span className="text-sm font-black text-purple-700">
-                              {(sa.name || 'S').charAt(0).toUpperCase()}
-                            </span>
-                          )}
-                          <div className="absolute inset-0 bg-black/55 opacity-0 group-hover/ava:opacity-100 transition flex items-center justify-center">
-                            {uploadingForCode === sa.code ? (
-                              <RefreshCw className="w-3.5 h-3.5 text-white animate-spin" />
+                        {/* Clickable Logo / Photo for Sub-Admin (ImageKit.io URL editor) */}
+                        <div className="relative shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!onUpdateAvatar) return;
+                              if (editingAvatarForCode === sa.code) {
+                                setEditingAvatarForCode(null);
+                              } else {
+                                setEditingAvatarForCode(sa.code);
+                                setDraftAvatarUrl(isDataImageUrl(sa.avatarUrl) ? '' : sa.avatarUrl || '');
+                              }
+                            }}
+                            className="relative w-12 h-12 rounded-full bg-slate-100 border-2 border-purple-200 hover:border-purple-500 overflow-hidden flex items-center justify-center shrink-0 cursor-pointer group/ava transition shadow-xs"
+                            title="ImageKit.io फोटो URL परिवर्तन गर्नुहोस्"
+                          >
+                            {sa.avatarUrl ? (
+                              <img
+                                src={sa.avatarUrl}
+                                alt={sa.name}
+                                referrerPolicy="no-referrer"
+                                onError={(e) => {
+                                  const img = e.currentTarget as HTMLImageElement;
+                                  if (!img.dataset.fbApplied) {
+                                    img.dataset.fbApplied = '1';
+                                    img.src = '/institute-logo-512.webp';
+                                  }
+                                }}
+                                className="w-full h-full object-cover"
+                              />
                             ) : (
-                              <Camera className="w-3.5 h-3.5 text-white" />
+                              <span className="text-sm font-black text-purple-700">
+                                {(sa.name || 'S').charAt(0).toUpperCase()}
+                              </span>
                             )}
-                          </div>
-                          <input
-                            type="file"
-                            accept="image/*"
-                            disabled={uploadingForCode === sa.code}
-                            onChange={(e) => handleExistingAvatarUpload(sa, e)}
-                            className="hidden"
-                          />
-                        </label>
+                            {onUpdateAvatar && (
+                              <div className="absolute inset-0 bg-black/55 opacity-0 group-hover/ava:opacity-100 transition flex items-center justify-center">
+                                {savingAvatarForCode === sa.code ? (
+                                  <RefreshCw className="w-3.5 h-3.5 text-white animate-spin" />
+                                ) : (
+                                  <Camera className="w-3.5 h-3.5 text-white" />
+                                )}
+                              </div>
+                            )}
+                          </button>
+
+                          {editingAvatarForCode === sa.code && (
+                            <div className="absolute left-0 top-14 z-40 w-64 sm:w-72 bg-white border border-slate-200 rounded-xl p-2.5 shadow-xl space-y-2">
+                              <div className="flex items-center justify-between">
+                                <span className="text-[10px] font-black uppercase text-slate-600">
+                                  ImageKit.io Avatar URL
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingAvatarForCode(null)}
+                                  className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                              <input
+                                type="url"
+                                value={draftAvatarUrl}
+                                onChange={(e) => setDraftAvatarUrl(e.target.value)}
+                                placeholder={IMAGEKIT_URL_PLACEHOLDER}
+                                className="w-full bg-slate-50 border border-slate-200 focus:border-purple-500 rounded-lg px-2.5 py-1.5 text-[11px] font-mono outline-hidden text-slate-800"
+                              />
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={savingAvatarForCode === sa.code}
+                                  onClick={() => handleSaveExistingAvatarUrl(sa)}
+                                  className="flex-1 bg-purple-600 hover:bg-purple-700 disabled:opacity-50 text-white text-[11px] font-bold py-1.5 rounded-lg cursor-pointer transition"
+                                >
+                                  {savingAvatarForCode === sa.code ? 'Saving...' : 'Save URL'}
+                                </button>
+                                {sa.avatarUrl && (
+                                  <button
+                                    type="button"
+                                    disabled={savingAvatarForCode === sa.code}
+                                    onClick={async () => {
+                                      if (!onUpdateAvatar) return;
+                                      setSavingAvatarForCode(sa.code);
+                                      try {
+                                        await onUpdateAvatar(sa, '');
+                                        setDraftAvatarUrl('');
+                                        setEditingAvatarForCode(null);
+                                      } finally {
+                                        setSavingAvatarForCode(null);
+                                      }
+                                    }}
+                                    className="bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 text-[11px] font-bold px-2 py-1.5 rounded-lg cursor-pointer transition"
+                                  >
+                                    Clear
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          )}
+                        </div>
 
                         <div className="space-y-1 min-w-0">
                           <div className="flex items-center gap-2 flex-wrap">
