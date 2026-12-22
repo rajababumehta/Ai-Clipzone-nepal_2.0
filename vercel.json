@@ -147,7 +147,7 @@
       "destination": "/api/health.js"
     },
     {
-      "source": "/((?!api(?:/|$)|\\.well-known(?:/|$)|robots\\.txt$|sitemap\\.xml$|llms\\.txt$|llms-full\\.txt$|manifest\\.json$|sw\\.js$|firebase-messaging-sw\\.js$|widget-template\\.json$|google[a-zA-Z0-9]+\\.html$|.*\\.(?:png|jpg|jpeg|webp|gif|svg|ico|css|js|woff2?|ttf|json|xml|txt)$).*)",
+      "source": "/((?!api(?:/|$)|\\.well-known(?:/|$)|robots\\.txt$|sitemap\\.xml$|llms\\.txt$|llms-full\\.txt$|manifest\\.json$|sw\\.js$|firebase-messaging-sw\\.js$|widget-template\\.json$|(?:google[a-zA-Z0-9]+|privacy-policy|terms|refund-policy|account-deletion)\\.html$|.*\\.(?:png|jpg|jpeg|webp|gif|svg|ico|css|js|woff2?|ttf|json|xml|txt)$).*)",
       "destination": "/api/page.js?__route=/$1"
     }
   ],

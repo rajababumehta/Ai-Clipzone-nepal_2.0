@@ -105,6 +105,7 @@ import { NotificationCenterModal } from './components/NotificationCenterModal';
 import { LiveSessionsPanel, SaveLiveSessionInput } from './components/LiveSessionsPanel';
 import { CourseEnrollPage } from './components/CourseEnrollPage';
 import { CleanYouTubePlayer } from './components/CleanYouTubePlayer';
+import { LegalPagesView, LegalPageType } from './components/LegalPagesView';
 import { showNativeNotification, isNotificationSupported } from './utils/notifications';
 import { getDirectPdfViewerUrl, getDirectPdfDownloadUrl } from './pdfUtils';
 import { estimateJsonByteSize } from './utils/chatMedia';
@@ -4304,7 +4305,43 @@ export default function App() {
   }, [showToast]);
   const [pageVideoIndexes, setPageVideoIndexes] = useState<Record<string, number>>({});
   const [showAllCoursesAnyway, setShowAllCoursesAnyway] = useState(false);
-  const [currentView, setCurrentView] = useState<'home' | 'classroom' | 'course-live' | 'live' | 'ask' | 'account' | 'enroll'>('home');
+  const [currentView, setCurrentView] = useState<'home' | 'classroom' | 'course-live' | 'live' | 'ask' | 'account' | 'enroll' | LegalPageType>(() => {
+    try {
+      const p = (window.location.pathname || '').replace(/\/+$/, '').toLowerCase();
+      if (p.endsWith('/privacy-policy')) return 'privacy-policy';
+      if (p.endsWith('/terms') || p.endsWith('/terms-of-use')) return 'terms';
+      if (p.endsWith('/refund-policy')) return 'refund-policy';
+      if (p.endsWith('/delete-account') || p.endsWith('/account-deletion')) return 'delete-account';
+    } catch {}
+    return 'home';
+  });
+  const openLegalPage = useCallback((page: LegalPageType) => {
+    setCurrentView(page);
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }, []);
+  const handleClearLocalStudentData = useCallback(() => {
+    try {
+      [
+        'clipzone_student_name',
+        'clipzone_student_uid',
+        'clipzone_student_avatar',
+        'clipzone_active_codes',
+        'clipzone_local_activated_courses',
+        'clipzone_activated_keys_info',
+        'clipzone_secondary_course_ids',
+        'clipzone_session_login_time',
+        'clipzone_video_progress',
+      ].forEach((k) => localStorage.removeItem(k));
+    } catch {}
+    setAuthName('');
+    setUserAvatar('');
+    setActiveCourseIds([]);
+    setUserActivationKeys([]);
+    setSecondaryCourseIds([]);
+    setCurrentUser(null);
+    signOut(auth).catch(() => {});
+    showToast('सबै लोकल डिभाइस डाटा सफा गरियो।', 'success');
+  }, [showToast]);
   const [isAskChatOpen, setIsAskChatOpen] = useState(false);
   const [selectedClassroomCourseId, setSelectedClassroomCourseId] = useState<string | null>(null);
   const [selectedLiveCourseId, setSelectedLiveCourseId] = useState<string | null>(null);
@@ -6279,6 +6316,19 @@ export default function App() {
             onFreeEnrollComplete={handleFreeEnrollComplete}
             showToast={showToast}
           />
+        ) : (currentView === 'privacy-policy' || currentView === 'terms' || currentView === 'refund-policy' || currentView === 'delete-account') ? (
+          <LegalPagesView
+            page={currentView}
+            siteSettings={siteSettings}
+            userEmail={currentUser?.email && !currentUser.isAnonymous ? currentUser.email : null}
+            userName={cleanRealName(currentUser?.displayName) || cleanRealName(authName) || null}
+            onBack={() => {
+              setCurrentView('home');
+              window.scrollTo({ top: 0, behavior: 'auto' });
+            }}
+            onSwitchPage={openLegalPage}
+            onClearLocalData={handleClearLocalStudentData}
+          />
         ) : currentView === 'live' && (canSubAdminAccessLive || isMainAdmin) ? (
           <section id="live-manager-view" className="max-w-4xl mx-auto py-4 sm:py-6 space-y-6">
             <LiveSessionsPanel
@@ -6901,6 +6951,43 @@ export default function App() {
                   </div>
                   <ArrowRight className="w-4 h-4 text-zinc-500 group-hover:text-emerald-400 transition" />
                 </a>
+
+                {/* 5. GOOGLE PLAY POLICIES & ACCOUNT DELETION (0 Firestore reads) */}
+                <div className="bg-zinc-950 border border-zinc-800/80 rounded-2xl p-4 space-y-2.5">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-zinc-400">
+                    Legal Policies &amp; Data Safety
+                  </p>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => openLegalPage('privacy-policy')}
+                      className="px-3 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-200 text-xs font-semibold text-left transition cursor-pointer"
+                    >
+                      Privacy Policy
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openLegalPage('terms')}
+                      className="px-3 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-200 text-xs font-semibold text-left transition cursor-pointer"
+                    >
+                      Terms &amp; Conditions
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openLegalPage('refund-policy')}
+                      className="px-3 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-200 text-xs font-semibold text-left transition cursor-pointer"
+                    >
+                      Refund Policy
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openLegalPage('delete-account')}
+                      className="px-3 py-2 rounded-xl bg-rose-950/30 hover:bg-rose-950/50 border border-rose-500/30 text-rose-300 text-xs font-bold text-left transition cursor-pointer"
+                    >
+                      Delete Account / Data
+                    </button>
+                  </div>
+                </div>
               </div>
             )}
           </section>
@@ -7986,11 +8073,44 @@ export default function App() {
             {/* Home Semantic Footer */}
             {currentView === 'home' && (
               <footer className="mt-12 pt-8 pb-4 border-t border-zinc-900 text-center sm:text-left">
-                <div className="grid grid-cols-1 gap-6 text-xs text-zinc-400">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-6 text-xs text-zinc-400">
                   <div className="space-y-1.5">
                     <p className="text-xs font-bold uppercase tracking-wider text-zinc-300">Official Support</p>
                     <p>Email: {siteSettings.supportEmail || 'support.hamrolms@gmail.com'}</p>
-                    <p>Website: https://hamrolms.vercel.app/</p>
+                    <p>Phone / WhatsApp: +977-{(siteSettings.supportPhone || '9763323268').replace(/^\+?977-?/, '')}</p>
+                  </div>
+                  <div className="space-y-1.5 sm:text-right">
+                    <p className="text-xs font-bold uppercase tracking-wider text-zinc-300">Policies &amp; Safety</p>
+                    <div className="flex flex-wrap items-center justify-center sm:justify-end gap-x-4 gap-y-1.5">
+                      <button
+                        type="button"
+                        onClick={() => openLegalPage('privacy-policy')}
+                        className="hover:text-white underline-offset-4 hover:underline transition cursor-pointer"
+                      >
+                        Privacy Policy
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openLegalPage('terms')}
+                        className="hover:text-white underline-offset-4 hover:underline transition cursor-pointer"
+                      >
+                        Terms &amp; Conditions
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openLegalPage('refund-policy')}
+                        className="hover:text-white underline-offset-4 hover:underline transition cursor-pointer"
+                      >
+                        Refund Policy
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openLegalPage('delete-account')}
+                        className="text-rose-400/90 hover:text-rose-300 underline-offset-4 hover:underline transition cursor-pointer"
+                      >
+                        Account Deletion
+                      </button>
+                    </div>
                   </div>
                 </div>
                 <div className="mt-6 pt-4 border-t border-zinc-900/80 text-[11px] text-zinc-500 flex flex-col sm:flex-row items-center justify-between gap-2">
