@@ -239,7 +239,7 @@ function getSecureYouTubeEmbedUrl(url: string, autoplay: boolean = false): strin
   const ytId = getYouTubeIdGlobal(url);
   if (!ytId) return url;
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
-  return `https://www.youtube-nocookie.com/embed/${ytId}?rel=0&modestbranding=1&showinfo=0&controls=1&fs=0&iv_load_policy=3&disablekb=0&enablejsapi=1&playsinline=1${origin ? `&origin=${encodeURIComponent(origin)}` : ''}&autoplay=${autoplay ? 1 : 0}`;
+  return `https://www.youtube-nocookie.com/embed/${ytId}?rel=0&controls=1&fs=1&enablejsapi=1&playsinline=1${origin ? `&origin=${encodeURIComponent(origin)}` : ''}&autoplay=${autoplay ? 1 : 0}`;
 }
 
 export function isCourseFree(course?: Partial<Course> | null): boolean {
@@ -5956,10 +5956,22 @@ export default function App() {
     return `https://wa.me/${number}?text=${encodeURIComponent(text)}`;
   };
 
-  // Open dedicated Course Enroll page from Course Modal
+  // Open dedicated Course Enroll page (or Activation Code modal for paid courses in Play Store/app mode)
   const handleOpenFonePayQR = () => {
     if (selectedCourse) {
+      if (isRunningInAppMode && !isCourseFree(selectedCourse)) {
+        setSelectedCourse(null);
+        setShowQrModal(false);
+        setActivationCodeInput('');
+        setShowCodeInputModal(true);
+        return;
+      }
       handleEnrollCourse(selectedCourse);
+      return;
+    }
+    if (isRunningInAppMode) {
+      setActivationCodeInput('');
+      setShowCodeInputModal(true);
       return;
     }
     setShowQrModal(true);
@@ -6369,6 +6381,13 @@ export default function App() {
               window.scrollTo({ top: 0, behavior: 'auto' });
             }}
             onFreeEnrollComplete={handleFreeEnrollComplete}
+            isAppMode={isRunningInAppMode}
+            onOpenActivationCode={() => {
+              setEnrollCourse(null);
+              setCurrentView('home');
+              setActivationCodeInput('');
+              setShowCodeInputModal(true);
+            }}
             showToast={showToast}
           />
         ) : (currentView === 'privacy-policy' || currentView === 'terms' || currentView === 'refund-policy' || currentView === 'cookies-policy' || currentView === 'about-us' || currentView === 'delete-account') ? (
@@ -8061,6 +8080,17 @@ export default function App() {
                             <Clock className="w-4 h-4" />
                             Renew Course Access (म्याद नवीकरण)
                           </button>
+                        ) : (isRunningInAppMode && !isCourseFree(course)) ? (
+                          <button
+                            onClick={() => {
+                              setActivationCodeInput('');
+                              setShowCodeInputModal(true);
+                            }}
+                            className="flex-1 font-black text-xs md:text-sm py-3.5 px-4 rounded-2xl transition duration-150 flex items-center justify-center gap-2 cursor-pointer shadow-lg active:scale-[0.99] font-sans bg-blue-600 hover:bg-blue-500 text-white shadow-blue-500/20"
+                          >
+                            <ShieldCheck className="w-4 h-4" />
+                            Activate with Code
+                          </button>
                         ) : (
                           <button
                             onClick={() => handleEnrollCourse(course)}
@@ -8325,7 +8355,7 @@ export default function App() {
 
                   {/* Player container */}
                   <div className="relative aspect-video w-full bg-slate-900 rounded-2xl overflow-hidden mt-6 border border-slate-800/80 group">
-                    {/* Clean YouTube Player: hides YouTube logo, channel info, title & end-screen while enabling smooth seeking */}
+                    {/* Official YouTube Player: full native YouTube branding, title, and controls (YouTube ToS & Google Play compliant) */}
                     {(() => {
                       const activePlaylist = selectedCourse.videos && selectedCourse.videos.length > 0 
                         ? selectedCourse.videos 
@@ -8677,11 +8707,13 @@ export default function App() {
                   <span>
                     {isCourseFree(selectedCourse)
                       ? 'यो कोर्ष निःशुल्क (FREE) छ — नाम र फोन नम्बर भरेर सिधै Enroll गर्न सक्नुहुन्छ।'
-                      : 'Payment गरेपछि payment screenshot send our WhatsApp and get your course access'}
+                      : isRunningInAppMode
+                        ? 'Already enrolled? Enter your activation code to unlock lessons and study materials in the app.'
+                        : 'Payment गरेपछि payment screenshot send our WhatsApp and get your course access'}
                   </span>
                 </div>
 
-                {/* Purchase options CTA */}
+                {/* Purchase / activation CTA */}
                 <div className="mt-8 flex flex-col gap-3">
                   <button 
                     onClick={handleOpenFonePayQR}
@@ -8694,7 +8726,9 @@ export default function App() {
                     <span>
                       {isCourseFree(selectedCourse)
                         ? 'Enroll & Activate Free Course'
-                        : 'QR स्क्यान गरी तत्काल भुक्तानी (eSewa / Bank)'}
+                        : isRunningInAppMode
+                          ? 'Enter Activation Code'
+                          : 'QR स्क्यान गरी तत्काल भुक्तानी (eSewa / Bank)'}
                     </span>
                   </button>
                 </div>
@@ -8708,7 +8742,7 @@ export default function App() {
 
       {/* FONEPAY QR CODE DETAILS MODAL (supports per-course payment override) */}
       <AnimatePresence>
-        {showQrModal && selectedCourse && (() => {
+        {showQrModal && selectedCourse && !isRunningInAppMode && (() => {
           const effectivePayment = getEffectivePaymentConfig(selectedCourse);
           return (
           <div className="fixed inset-0 z-[2000] flex items-center justify-center p-4">
@@ -10329,8 +10363,8 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* Direct APK Download Option if configured */}
-                {siteSettings.apkDownloadUrl && siteSettings.apkDownloadUrl.trim() && (
+                {/* Direct APK Download Option (Web Browser Only — strictly hidden in installed/Play Store app mode) */}
+                {!isRunningInAppMode && siteSettings.apkDownloadUrl && /^https?:\/\//i.test(siteSettings.apkDownloadUrl.trim()) && (
                   <div className="mt-4 pt-3 border-t border-zinc-700/60">
                     <a
                       href={siteSettings.apkDownloadUrl.trim()}

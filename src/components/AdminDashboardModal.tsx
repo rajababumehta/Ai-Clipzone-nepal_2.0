@@ -2422,17 +2422,17 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
 
                 <div>
                   <label className="block text-[10px] font-black uppercase text-slate-500 mb-1.5">
-                    Android APK File Download Direct Link (वैकल्पिक सिधै APK URL)
+                    Web Browser Only: Direct APK Download Link (Play Store को लागि खाली राख्नुहोस्)
                   </label>
                   <input 
                     type="text"
                     value={apkDownloadUrl}
                     onChange={(e) => setApkDownloadUrl(e.target.value)}
-                    placeholder="उदा: https://your-server.com/hamrolms.apk (खाली भएमा PWA Instant Installer स्वतः प्रयोग हुन्छ)"
+                    placeholder="खाली राख्नुहोस् (Play Store / PWA Instant Installer को लागि)"
                     className="w-full bg-slate-50 border border-slate-200 focus:border-purple-500 focus:bg-white rounded-xl px-3.5 py-2.5 text-xs transition outline-hidden font-bold text-slate-800"
                   />
-                  <p className="text-[10px] text-slate-400 mt-1">
-                    यदि तपाईंसँग सिधै `.apk` फाइलको Direct Download Link छ भने यहाँ राख्न सक्नुहुन्छ।
+                  <p className="text-[10px] text-amber-700 font-semibold mt-1">
+                    Play Store पोलिसी अनुसार यो लिङ्क एप मोडमा स्वतः लुक्छ। Google Play मा पठाउँदा यो खाली राख्नु राम्रो हुन्छ।
                   </p>
                 </div>
               </div>

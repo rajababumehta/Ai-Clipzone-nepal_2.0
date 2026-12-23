@@ -5,8 +5,10 @@ import {
   ArrowRight,
   CalendarX,
   CreditCard,
+  KeyRound,
   Mail,
   Phone,
+  ShieldCheck,
   User,
 } from 'lucide-react';
 import { collection, doc, setDoc } from 'firebase/firestore';
@@ -28,6 +30,8 @@ interface CourseEnrollPageProps {
     course: Course,
     details: { fullName: string; phone: string }
   ) => Promise<void> | void;
+  isAppMode?: boolean;
+  onOpenActivationCode?: () => void;
   showToast: (message: string, type?: 'success' | 'error' | 'info') => void;
 }
 
@@ -54,6 +58,8 @@ export const CourseEnrollPage: React.FC<CourseEnrollPageProps> = ({
   initialEmail = '',
   onBack,
   onFreeEnrollComplete,
+  isAppMode = false,
+  onOpenActivationCode,
   showToast,
 }) => {
   const qrCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -85,7 +91,7 @@ export const CourseEnrollPage: React.FC<CourseEnrollPageProps> = ({
   const whatsappNumber = cleanPhoneNumber(paymentConfig.whatsappNumber);
 
   useEffect(() => {
-    if (!isRegistrationClosed && !isFreeCourse && !paymentConfig.qrImageUrl && qrCanvasRef.current) {
+    if (!isAppMode && !isRegistrationClosed && !isFreeCourse && !paymentConfig.qrImageUrl && qrCanvasRef.current) {
       const qrPayload = JSON.stringify({
         eSewa_id: paymentConfig.esewaId || '9816689232',
         name: paymentConfig.accountName || 'Rajababu Mehta',
@@ -108,7 +114,7 @@ export const CourseEnrollPage: React.FC<CourseEnrollPageProps> = ({
         }
       );
     }
-  }, [isRegistrationClosed, isFreeCourse, paymentConfig]);
+  }, [isAppMode, isRegistrationClosed, isFreeCourse, paymentConfig]);
 
   const buildWhatsappMessage = () => {
     const lines = [
@@ -277,12 +283,60 @@ export const CourseEnrollPage: React.FC<CourseEnrollPageProps> = ({
               {course.title}
             </span>
             <span className={`text-sm font-bold tabular-nums whitespace-nowrap shrink-0 ${isRegistrationClosed ? 'text-rose-400' : 'text-emerald-400'}`}>
-              {isRegistrationClosed ? 'Closed' : isFreeCourse ? 'FREE' : course.price}
+              {isRegistrationClosed ? 'Closed' : isFreeCourse ? 'FREE' : isAppMode ? 'Code Required' : course.price}
             </span>
           </div>
         </div>
 
-        {isRegistrationClosed ? (
+        {isAppMode && !isFreeCourse ? (
+          <div className="flex-1 flex flex-col items-center justify-center py-8">
+            <div className="w-full rounded-3xl bg-zinc-950/95 border border-zinc-800 px-6 py-9 text-center space-y-5 shadow-2xl">
+              <div className="w-16 h-16 mx-auto rounded-2xl bg-blue-500/15 border border-blue-500/35 text-blue-400 flex items-center justify-center">
+                <KeyRound className="w-8 h-8" />
+              </div>
+
+              <div className="space-y-2">
+                <h2 className="text-2xl font-black text-white tracking-tight">
+                  Activate Your Course
+                </h2>
+                <p className="text-sm text-zinc-300 leading-relaxed">
+                  Already enrolled in this course? Enter your activation code to unlock lessons, PDFs, and study resources inside the app.
+                </p>
+                <p className="text-xs text-zinc-400">
+                  पहिल्यै भर्ना हुनुभएको छ भने तलको बटन थिचेर आफ्नो Activation Code राखी कोर्स खोल्नुहोस्।
+                </p>
+              </div>
+
+              <div className="rounded-xl bg-zinc-900/90 border border-zinc-800 px-4 py-3 text-left flex items-start gap-2.5 text-xs text-zinc-400">
+                <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                <span>
+                  This app does not process in-app purchases for paid courses. Only authorized access codes for existing enrollments are accepted here.
+                </span>
+              </div>
+
+              <div className="flex flex-col gap-3 pt-2">
+                {onOpenActivationCode && (
+                  <button
+                    type="button"
+                    onClick={onOpenActivationCode}
+                    className="w-full min-h-[48px] rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-sm flex items-center justify-center gap-2 transition cursor-pointer shadow-lg shadow-blue-600/20 active:scale-[0.98]"
+                  >
+                    <KeyRound className="w-4 h-4 shrink-0" />
+                    <span>Enter Activation Code</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={onBack}
+                  className="w-full min-h-[48px] rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-100 font-bold text-sm flex items-center justify-center gap-2 transition cursor-pointer active:scale-[0.98]"
+                >
+                  <ArrowLeft className="w-4 h-4 shrink-0" />
+                  <span>Back to Courses</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : isRegistrationClosed ? (
           <div className="flex-1 flex flex-col items-center justify-center py-10">
             <div className="w-full rounded-3xl bg-zinc-950/90 border border-rose-500/35 px-6 py-10 text-center space-y-5 shadow-[0_0_80px_-20px_rgba(225,29,72,0.45)]">
               <div className="w-16 h-16 mx-auto rounded-2xl bg-rose-500/15 border border-rose-500/35 text-rose-400 flex items-center justify-center">
