@@ -71,8 +71,9 @@ import {
 } from 'lucide-react';
 
 import { COURSES, TESTIMONIALS, FAQS, DEFAULT_PAYMENT_CONFIG, DEFAULT_SITE_SETTINGS, cleanLegacyLogoUrl, normalizeLegacyBrandText, normalizeLegacyContactDeep } from './data';
+import { AI_MASTERCLASS_COURSE_ID, AI_MASTERCLASS_LEGACY_IDS, RESTORABLE_AI_MASTERCLASS_COURSE } from './data/restorableCourses';
 import { Course, ChatMessage, CourseVideo, CoursePdf, PaymentQrConfig, SiteSettingsConfig, FAQItem, PushNotificationItem, SubAdminAccount, SubAdminPublicProfile, LiveSession, ActivationKey } from './types';
-import { collection, getDocs, doc, setDoc, deleteDoc, updateDoc, query, where, getDoc, getDocFromCache, onSnapshot, arrayUnion, writeBatch, limit, orderBy, serverTimestamp } from 'firebase/firestore';
+import { collection, getDocs, doc, setDoc, deleteDoc, updateDoc, query, where, getDoc, getDocFromCache, onSnapshot, arrayUnion, arrayRemove, writeBatch, limit, orderBy, serverTimestamp } from 'firebase/firestore';
 import { onAuthStateChanged, signOut, User as FirebaseUser } from 'firebase/auth';
 import {
   db,
@@ -5683,6 +5684,72 @@ export default function App() {
     }
   };
 
+  // Restore / Undo Delete for AI Master Class Course by HamroLms (MAIN ADMIN ONLY)
+  const handleRestoreAiMasterClassCourse = async () => {
+    if (!isMainAdmin) {
+      showToast('केवल Main Admin ले मात्र कोर्ष Restore गर्न सक्छ।', 'error');
+      return;
+    }
+    const restoredCourse: Course = cleanUndefined({
+      ...RESTORABLE_AI_MASTERCLASS_COURSE,
+      order: 0,
+      updatedAt: Date.now(),
+    });
+    try {
+      // 1. Remove course ID & legacy alias from Firestore deletedCourseIds blacklist
+      await setDoc(
+        doc(db, 'system', 'config'),
+        {
+          courses_seeded: true,
+          deletedCourseIds: arrayRemove(...AI_MASTERCLASS_LEGACY_IDS),
+          updatedAt: Date.now(),
+        },
+        { merge: true }
+      );
+
+      // 2. Write the restored course document back into Firestore
+      await setDoc(doc(db, 'courses', AI_MASTERCLASS_COURSE_ID), restoredCourse, { merge: true });
+
+      // 3. Remove from local deleted blacklist
+      const legacySet = new Set(AI_MASTERCLASS_LEGACY_IDS);
+      const localDeleted: string[] = (() => {
+        try {
+          return JSON.parse(localStorage.getItem('clipzone_deleted_course_ids') || '[]');
+        } catch {
+          return [];
+        }
+      })();
+      const updatedDeleted = localDeleted.filter((id) => !legacySet.has(id));
+      try {
+        localStorage.setItem('clipzone_deleted_course_ids', JSON.stringify(updatedDeleted));
+        localStorage.removeItem('clipzone_sys_config_fetched_at');
+      } catch {}
+      setDeletedCourseIds(updatedDeleted);
+
+      // 4. Restore immediately in local React state & durable backups
+      setCourses((prev) => {
+        const withoutOld = prev.filter((c) => !legacySet.has(c.id));
+        const next = [restoredCourse, ...withoutOld].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+        try {
+          localStorage.setItem('clipzone_dynamic_courses', JSON.stringify(next));
+          localStorage.setItem('hamrolms_courses_backup_v1', JSON.stringify(next));
+          localStorage.setItem('clipzone_courses_initialized', 'true');
+        } catch {}
+        return next;
+      });
+
+      invalidateCourseDetailCache(AI_MASTERCLASS_COURSE_ID);
+      invalidatePublicCatalogCaches();
+      invalidateAdminStatsCache();
+      showToast('AI Master Class Course by HamroLms सफलतापूर्वक Restore भयो! (Restored with videos & PDFs)', 'success');
+    } catch (err) {
+      console.error('Failed to restore AI Master Class course:', err);
+      const errorMessage = err instanceof Error ? err.message : String(err);
+      showToast(`Restore गर्न सकिएन: ${errorMessage}`, 'error');
+      handleFirestoreError(err, OperationType.WRITE, `courses/${AI_MASTERCLASS_COURSE_ID}`);
+    }
+  };
+
   // Trigger Confirmation & Permission Prompt before deleting any course (MAIN ADMIN ONLY)
   const handlePromptDeleteCourse = (courseId: string) => {
     if (!isMainAdmin) {
@@ -9121,6 +9188,15 @@ export default function App() {
         onBatchDeleteCourses={handleBatchDeleteCourses}
         onSaveCourse={handleSaveCourseDirect}
         onMoveCourse={handleMoveCourse}
+        canRestoreAiMasterClass={
+          isMainAdmin &&
+          !courses.some(
+            (c) =>
+              AI_MASTERCLASS_LEGACY_IDS.includes(c.id) ||
+              (c.title || '').toLowerCase().includes('ai master class')
+          )
+        }
+        onRestoreAiMasterClass={handleRestoreAiMasterClassCourse}
         notifications={notifications}
         onSendNotification={handleSendNotification}
         onDeleteNotification={handleDeleteNotification}

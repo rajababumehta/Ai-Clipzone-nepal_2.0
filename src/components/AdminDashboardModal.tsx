@@ -94,6 +94,8 @@ interface AdminDashboardModalProps {
   onBatchDeleteCourses?: (courseIds: string[]) => Promise<void>;
   onSaveCourse?: (course: Course) => Promise<void>;
   onMoveCourse?: (courseId: string, direction: 'up' | 'down') => Promise<void>;
+  canRestoreAiMasterClass?: boolean;
+  onRestoreAiMasterClass?: () => Promise<void>;
   // Push Notifications
   notifications?: PushNotificationItem[];
   onSendNotification?: (notif: Omit<PushNotificationItem, 'id' | 'createdAt'>) => Promise<void>;
@@ -146,6 +148,8 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
   onBatchDeleteCourses,
   onSaveCourse,
   onMoveCourse,
+  canRestoreAiMasterClass = false,
+  onRestoreAiMasterClass,
   notifications,
   onSendNotification,
   onDeleteNotification,
@@ -221,6 +225,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
   const [batchDeleteConfirmText, setBatchDeleteConfirmText] = useState('');
   const [isBatchDeletingCourses, setIsBatchDeletingCourses] = useState(false);
   const [movingCourseId, setMovingCourseId] = useState<string | null>(null);
+  const [isRestoringAiMasterClass, setIsRestoringAiMasterClass] = useState(false);
 
   // Synchronize selectedCourseIds with current courses
   useEffect(() => {
@@ -3223,6 +3228,41 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                   </div>
                 )}
               </div>
+
+              {/* One-Click Restore Banner for deleted AI Master Class Course (Main Admin Only) */}
+              {isMainAdmin && canRestoreAiMasterClass && onRestoreAiMasterClass && (
+                <div className="bg-amber-50 border border-amber-300 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="space-y-0.5">
+                    <h5 className="text-sm font-black text-amber-950 flex items-center gap-2">
+                      <RotateCcw className="w-4 h-4 text-amber-700 shrink-0" />
+                      Undo Deleted Course: AI Master Class Course by HamroLms
+                    </h5>
+                    <p className="text-xs text-amber-800 font-medium">
+                      यो कोर्ष डिलिट लिस्टमा छ। तल क्लिक गर्दा Rs. 449, थम्बनेल, दुवै YouTube भिडियो र दुवै PDF नोट्स सहित Firestore मा तुरुन्त Restore हुन्छ।
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isRestoringAiMasterClass}
+                    onClick={async () => {
+                      setIsRestoringAiMasterClass(true);
+                      try {
+                        await onRestoreAiMasterClass();
+                      } finally {
+                        setIsRestoringAiMasterClass(false);
+                      }
+                    }}
+                    className="bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white font-black py-2.5 px-4 rounded-xl text-xs shadow-sm transition cursor-pointer flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
+                  >
+                    {isRestoringAiMasterClass ? (
+                      <RefreshCw className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <RotateCcw className="w-4 h-4" />
+                    )}
+                    <span>{isRestoringAiMasterClass ? 'Restoring...' : 'Restore Course'}</span>
+                  </button>
+                </div>
+              )}
 
               {/* Batch Selection Action Bar (Main Admin Only) */}
               {isMainAdmin && isBatchModeCourses && (
