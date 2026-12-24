@@ -4379,10 +4379,27 @@ export default function App() {
     setCurrentView('enroll');
   }, [courses]);
 
+  const enteredNativeFullscreenRef = useRef<boolean>(false);
+  const pushedVideoHistoryRef = useRef<boolean>(false);
+  const suppressRoutePopStateRef = useRef<boolean>(false);
+
   // Keep browser Back button synced cleanly between /courses/:slug and / (0 Firestore reads)
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const onPopState = () => {
+      if (suppressRoutePopStateRef.current) {
+        suppressRoutePopStateRef.current = false;
+        return;
+      }
+      if (pushedVideoHistoryRef.current) {
+        pushedVideoHistoryRef.current = false;
+        enteredNativeFullscreenRef.current = false;
+        if (document.fullscreenElement && document.exitFullscreen) {
+          document.exitFullscreen().catch(() => {});
+        }
+        setFullscreenVideo(null);
+        return;
+      }
       const parsed = parsePathnameToRoute(window.location.pathname);
       if (parsed.view === 'course-detail' && parsed.slug) {
         const matched = findCourseBySlug(courses, parsed.slug);
@@ -4458,91 +4475,71 @@ export default function App() {
   } | null>(null);
 
 
-  const [isNativeFullscreen, setIsNativeFullscreen] = useState<boolean>(false);
-  const [videoRotation, setVideoRotation] = useState<number>(0); // 0, 90, 180, 270 degrees
-  const [showOverlayControls, setShowOverlayControls] = useState<boolean>(true);
-  const controlsTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const resetOverlayControlsTimer = (duration = 2500) => {
-    setShowOverlayControls(true);
-    if (controlsTimeoutRef.current) {
-      clearTimeout(controlsTimeoutRef.current);
+  const openVideoInFullscreen = (payload: {
+    courseTitle: string;
+    title: string;
+    videoUrl: string;
+    idx: number;
+    playlist: { title: string; duration: string; videoUrl: string }[];
+    courseId: string;
+  }) => {
+    enteredNativeFullscreenRef.current = false;
+    if (typeof document !== 'undefined' && document.documentElement?.requestFullscreen) {
+      document.documentElement
+        .requestFullscreen()
+        .then(() => {
+          enteredNativeFullscreenRef.current = true;
+        })
+        .catch(() => {});
     }
-    controlsTimeoutRef.current = setTimeout(() => {
-      setShowOverlayControls(false);
-    }, duration);
+    if (typeof window !== 'undefined' && !pushedVideoHistoryRef.current) {
+      window.history.pushState({ hamrolmsFullscreenVideo: true }, '');
+      pushedVideoHistoryRef.current = true;
+    }
+    setFullscreenVideo(payload);
   };
 
   useEffect(() => {
     const handleFsChange = () => {
-      setIsNativeFullscreen(!!document.fullscreenElement);
+      if (!document.fullscreenElement && enteredNativeFullscreenRef.current) {
+        enteredNativeFullscreenRef.current = false;
+        setFullscreenVideo(null);
+        if (pushedVideoHistoryRef.current) {
+          pushedVideoHistoryRef.current = false;
+          if (window.history.state?.hamrolmsFullscreenVideo) {
+            suppressRoutePopStateRef.current = true;
+            window.history.back();
+          }
+        }
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && fullscreenVideo) {
+        handleCloseVideo();
+      }
     };
     document.addEventListener('fullscreenchange', handleFsChange);
-    return () => document.removeEventListener('fullscreenchange', handleFsChange);
-  }, []);
-
-  useEffect(() => {
-    if (!fullscreenVideo) {
-      setVideoRotation(0);
-    }
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('fullscreenchange', handleFsChange);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
   }, [fullscreenVideo]);
 
   const handleCloseVideo = (e?: { stopPropagation: () => void }) => {
     if (e) e.stopPropagation();
+    enteredNativeFullscreenRef.current = false;
     if (document.fullscreenElement && document.exitFullscreen) {
       document.exitFullscreen().catch(() => {});
     }
-    setVideoRotation(0);
     setFullscreenVideo(null);
-  };
-
-  const handleRotateVideo = () => {
-    const angles = [0, 90, 180, 270];
-    const currentIndex = angles.indexOf(videoRotation);
-    const nextDeg = angles[currentIndex === -1 ? 1 : (currentIndex + 1) % angles.length];
-    setVideoRotation(nextDeg);
-    showToast(`भिडियो Rotation: ${nextDeg}°`, 'info');
-    resetOverlayControlsTimer(1800);
-  };
-
-  const getRotationStyle = () => {
-    if (videoRotation === 90) {
-      return {
-        width: '100vh',
-        height: '100vw',
-        position: 'fixed' as const,
-        top: '50%',
-        left: '50%',
-        transform: 'translate(-50%, -50%) rotate(90deg)',
-        zIndex: 10000,
-        backgroundColor: '#000'
-      };
+    if (pushedVideoHistoryRef.current) {
+      pushedVideoHistoryRef.current = false;
+      if (window.history.state?.hamrolmsFullscreenVideo) {
+        suppressRoutePopStateRef.current = true;
+        window.history.back();
+      }
     }
-    if (videoRotation === 180) {
-      return {
-        width: '100vw',
-        height: '100vh',
-        position: 'fixed' as const,
-        top: '0',
-        left: '0',
-        transform: 'rotate(180deg)',
-        zIndex: 10000,
-        backgroundColor: '#000'
-      };
-    }
-    if (videoRotation === 270) {
-      return {
-        width: '100vh',
-        height: '100vw',
-        position: 'fixed' as const,
-        top: '50%',
-        left: '50%',
-        transform: 'translate(-50%, -50%) rotate(270deg)',
-        zIndex: 10000,
-        backgroundColor: '#000'
-      };
-    }
-    return {};
   };
 
   // Strict Global Security: Block Copy, Cut, Drag, Context Menu, and Copy Shortcuts
@@ -7469,11 +7466,8 @@ export default function App() {
                                     key={idx}
                                     whileHover={{ scale: 1.005, x: 2 }}
                                     onClick={() => {
-                                      if (document.documentElement && document.documentElement.requestFullscreen) {
-                                        document.documentElement.requestFullscreen().catch(() => {});
-                                      }
                                       const securePlayUrl = getSecureYouTubeEmbedUrl(video.videoUrl, true);
-                                      setFullscreenVideo({
+                                      openVideoInFullscreen({
                                         courseTitle: currentClassroomCourse.title,
                                         title: video.title,
                                         videoUrl: securePlayUrl,
@@ -7481,7 +7475,6 @@ export default function App() {
                                         playlist: activePlaylist,
                                         courseId: currentClassroomCourse.id,
                                       });
-                                      showToast(`Opening Lecture ${idx + 1} in Fullscreen! 🎥`, 'success');
                                     }}
                                     className="group bg-zinc-950/80 hover:bg-zinc-900 border border-zinc-800/80 hover:border-blue-500/40 rounded-2xl p-3 cursor-pointer transition-all duration-150 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-left shadow-md"
                                   >
@@ -8520,16 +8513,13 @@ export default function App() {
                     <div className="flex flex-wrap items-center gap-2 mt-3">
                       <button
                         onClick={() => {
-                          if (document.documentElement && document.documentElement.requestFullscreen) {
-                            document.documentElement.requestFullscreen().catch(() => {});
-                          }
                           const list = selectedCourse.videos && selectedCourse.videos.length > 0 
                             ? selectedCourse.videos 
                             : [{ title: 'Introductory Lecture & Overview', duration: '12:15', videoUrl: '' }];
                           const currentLecture = list[currentVideoIndex] || list[0];
                           const securePlayUrl = getSecureYouTubeEmbedUrl(currentLecture.videoUrl, true);
 
-                          setFullscreenVideo({
+                          openVideoInFullscreen({
                             courseTitle: selectedCourse.title,
                             title: currentLecture.title,
                             videoUrl: securePlayUrl,
@@ -8537,7 +8527,6 @@ export default function App() {
                             playlist: list,
                             courseId: selectedCourse.id,
                           });
-                          showToast(`भिडियोलाई इमर्सिभ फुलस्क्रिनमा खोलिँदैछ! 🎥`, 'success');
                         }}
                         className="bg-purple-600 hover:bg-purple-700 text-white text-[10px] font-black uppercase tracking-wider px-3.5 py-2.5 rounded-xl transition flex items-center gap-1.5 shadow-md cursor-pointer"
                       >
@@ -10254,92 +10243,31 @@ export default function App() {
         )}
       </AnimatePresence>
 
-      {/* Fullscreen Immersive Video Player Overlay with Only Rotate & Close Controls */}
+      {/* Direct Fullscreen Video Player Overlay (No Rotate or Extra Controls) */}
       {fullscreenVideo && (
-        <div 
-          className="fixed inset-0 bg-black z-[9999] flex text-white font-sans overflow-hidden select-none"
-          style={{ width: '100vw', height: '100vh' }}
+        <div
+          className="fixed inset-0 w-screen h-dvh bg-black z-[9999] flex flex-col text-white font-sans overflow-hidden select-none"
           onContextMenu={(e) => e.preventDefault()}
           onCopy={(e) => e.preventDefault()}
         >
-          {/* Main Video Container */}
-          <div className="flex-1 relative flex flex-col justify-center bg-black h-full w-full">
-            
-            {/* Top Controls: Rotate Button & 'X' Close Button Only */}
-            {videoRotation === 0 && (
-              <div className="absolute top-4 right-4 flex items-center gap-2 z-50">
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    handleRotateVideo();
-                  }}
-                  className="bg-purple-900/90 hover:bg-purple-600 text-white font-bold text-xs px-3.5 py-2.5 rounded-full border border-purple-500/50 transition cursor-pointer flex items-center gap-1.5 font-sans shadow-lg active:scale-95 whitespace-nowrap"
-                  title="Rotate Video Screen"
-                >
-                  <RotateCw className="w-4 h-4 shrink-0" />
-                  <span>Rotate</span>
-                </button>
+          <button
+            type="button"
+            onClick={handleCloseVideo}
+            className="absolute top-3 right-3 z-[10001] bg-black/60 hover:bg-black/90 text-white/90 hover:text-white p-2 rounded-full border border-white/15 transition cursor-pointer flex items-center justify-center active:scale-95"
+            title="Close Video"
+            aria-label="Close Video"
+          >
+            <X className="w-5 h-5 stroke-[2.5]" />
+          </button>
 
-                <button
-                  onClick={handleCloseVideo}
-                  className="bg-rose-600 hover:bg-rose-700 text-white p-2.5 rounded-full border border-rose-500/50 transition cursor-pointer flex items-center justify-center shadow-2xl active:scale-95"
-                  title="Close Video"
-                  aria-label="Close Video"
-                >
-                  <X className="w-5 h-5 stroke-[2.5]" />
-                </button>
-              </div>
-            )}
-
-            {/* Embed Video Iframe Container with Manual Rotation Support */}
-            <div 
-              className={`bg-black flex items-center justify-center transition-all duration-300 ${
-                videoRotation !== 0
-                  ? 'fixed inset-0 z-[10000]' 
-                  : 'relative w-full h-full flex-1 overflow-hidden'
-              }`}
-              style={getRotationStyle()}
-            >
-              {/* Context guard to prevent direct saving */}
-              <div 
-                onContextMenu={(e) => e.preventDefault()}
-                className="absolute inset-0 z-50 pointer-events-none"
-              />
-
-              {/* Floating Rotate & Close X Button Overlay directly on rotated video view */}
-              {videoRotation !== 0 && (
-                <div className="absolute top-4 right-4 z-[10001] flex items-center gap-2">
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleRotateVideo();
-                    }}
-                    className="bg-purple-900/90 hover:bg-purple-600 text-white p-3 rounded-full border border-purple-400/50 shadow-2xl transition cursor-pointer flex items-center justify-center active:scale-95"
-                    title="Rotate Video Screen"
-                    aria-label="Rotate Video Screen"
-                  >
-                    <RotateCw className="w-6 h-6" />
-                  </button>
-                  <button
-                    onClick={handleCloseVideo}
-                    className="bg-rose-600 hover:bg-rose-700 text-white p-3 rounded-full border border-rose-400/50 shadow-2xl transition cursor-pointer flex items-center justify-center active:scale-95"
-                    title="Close Video"
-                    aria-label="Close Video"
-                  >
-                    <X className="w-6 h-6 stroke-[3]" />
-                  </button>
-                </div>
-              )}
-
-              <CleanYouTubePlayer
-                videoUrl={fullscreenVideo.videoUrl}
-                title={fullscreenVideo.title}
-                autoplay={true}
-                variant="fullscreen"
-                videoKey={`${fullscreenVideo.courseId}-${fullscreenVideo.idx}`}
-                rotationKey={videoRotation}
-              />
-            </div>
+          <div className="relative w-full h-full flex-1 bg-black overflow-hidden">
+            <CleanYouTubePlayer
+              videoUrl={fullscreenVideo.videoUrl}
+              title={fullscreenVideo.title}
+              autoplay={true}
+              variant="fullscreen"
+              videoKey={`${fullscreenVideo.courseId}-${fullscreenVideo.idx}`}
+            />
           </div>
         </div>
       )}

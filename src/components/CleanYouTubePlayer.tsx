@@ -8,7 +8,6 @@ interface CleanYouTubePlayerProps {
   videoKey?: string;
   watermarkText?: string;
   iframeId?: string;
-  rotationKey?: number;
 }
 
 function extractYouTubeId(url: string): string {
