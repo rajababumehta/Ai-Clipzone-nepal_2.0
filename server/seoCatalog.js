@@ -657,8 +657,8 @@ function mergePublicInstructors(courses, subAdmins) {
   return Array.from(bySlug.values());
 }
 
-const CATALOG_CACHE_TTL_MS = 3_600_000;
-const QUOTA_COOLDOWN_MS = 900_000;
+const CATALOG_CACHE_TTL_MS = 7_200_000;
+const QUOTA_COOLDOWN_MS = 1_800_000;
 let cachedCatalogSnapshot = null;
 let cachedCatalogAt = 0;
 let inflightCatalogPromise = null;
@@ -1349,7 +1349,7 @@ export async function fetchPublicCatalogSnapshot(opts = {}) {
           body: JSON.stringify({
             structuredQuery: {
               from: [{ collectionId: 'courses' }],
-              limit: 100,
+              limit: 50,
             },
           }),
         }, 10000),
@@ -1380,7 +1380,7 @@ export async function fetchPublicCatalogSnapshot(opts = {}) {
                   value: { stringValue: 'active' },
                 },
               },
-              limit: 100,
+              limit: 30,
             },
           }),
         }, 8500),
@@ -1393,7 +1393,7 @@ export async function fetchPublicCatalogSnapshot(opts = {}) {
           body: JSON.stringify({
             structuredQuery: {
               from: [{ collectionId: 'live_sessions' }],
-              limit: 50,
+              limit: 20,
             },
           }),
         }, 8500),

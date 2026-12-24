@@ -34,12 +34,12 @@ import type {
 } from '../types';
 
 export const CACHE_TTLS = {
-  PUBLIC_CATALOG_MS: 30 * 60 * 1000,
-  SUB_ADMINS_MS: 45 * 60 * 1000,
-  NOTIFICATIONS_MS: 60 * 60 * 1000,
-  LIVE_SESSIONS_MS: 15 * 60 * 1000,
-  ADMIN_STATS_MS: 30 * 60 * 1000,
-  COURSE_DETAIL_MS: 60 * 60 * 1000,
+  PUBLIC_CATALOG_MS: 60 * 60 * 1000,
+  SUB_ADMINS_MS: 2 * 60 * 60 * 1000,
+  NOTIFICATIONS_MS: 6 * 60 * 60 * 1000,
+  LIVE_SESSIONS_MS: 30 * 60 * 1000,
+  ADMIN_STATS_MS: 60 * 60 * 1000,
+  COURSE_DETAIL_MS: 6 * 60 * 60 * 1000,
 } as const;
 
 interface CacheEntry<T> {
@@ -196,6 +196,21 @@ export function invalidateCourseDetailCache(courseId?: string): void {
       toRemove.forEach((k) => localStorage.removeItem(k));
     }
   } catch {}
+}
+
+export function readCachedCourseDetailFromStorage(courseId: string): Course | null {
+  const cleanId = String(courseId || '').trim();
+  if (!cleanId) return null;
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const raw = localStorage.getItem(`${COURSE_DETAIL_STORAGE_PREFIX}${cleanId}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && parsed.course && typeof parsed.course === 'object') {
+      return parsed.course as Course;
+    }
+  } catch {}
+  return null;
 }
 
 export async function getCourseDetailCached(

@@ -209,7 +209,8 @@ export const LegalPagesView: React.FC<LegalPagesViewProps> = ({
                 <ul className="list-disc pl-5 space-y-1 text-zinc-300">
                   <li><strong>Google Firebase:</strong> Used securely over HTTPS for course records, key verification, chats, and optional push notifications.</li>
                   <li><strong>YouTube Embedded Player:</strong> Video lessons played via YouTube follow <a href="https://www.youtube.com/t/terms" target="_blank" rel="noopener noreferrer" className="text-blue-400 underline">YouTube Terms of Service</a> and <a href="https://policies.google.com/privacy" target="_blank" rel="noopener noreferrer" className="text-blue-400 underline">Google Privacy Policy</a>.</li>
-                  <li><strong>External Images (Blogger):</strong> Course and instructor images load from external HTTPS Blogger URLs.</li>
+                  <li><strong>Google Drive (PDF Notes &amp; Document Previews):</strong> Downloadable/viewable course PDF notes and selected media previews are embedded directly from public view-only Google Drive links over HTTPS. We do not access or request permission to read your personal Google Drive files. Content loaded from Google Drive is subject to the <a href="https://policies.google.com/privacy" target="_blank" rel="noopener noreferrer" className="text-blue-400 underline">Google Privacy Policy</a>.</li>
+                  <li><strong>Blogger Image Hosting (External Image Sources):</strong> Course thumbnails, institute logos, instructor photos, payment QR images, and certificate graphics load over HTTPS from external Blogger / Google image URLs (<code className="text-blue-300 font-mono text-xs">blogger.googleusercontent.com</code>), which may process standard technical request data (such as IP address and browser user agent) under the <a href="https://policies.google.com/privacy" target="_blank" rel="noopener noreferrer" className="text-blue-400 underline">Google Privacy Policy</a>.</li>
                   <li><strong>Optional Permissions:</strong> Notifications and camera/file picker are only used when you explicitly tap to enable reminders, scan a QR code, or pick a local avatar/attachment.</li>
                 </ul>
               </section>
@@ -307,18 +308,45 @@ export const LegalPagesView: React.FC<LegalPagesViewProps> = ({
               </section>
 
               <section className="space-y-1.5">
-                <h2 className="text-base font-extrabold text-white">4. Third-Party Media &amp; Copyright Claims</h2>
-                <p>
-                  Embedded YouTube playback follows{' '}
-                  <a href="https://www.youtube.com/t/terms" target="_blank" rel="noopener noreferrer" className="text-blue-400 underline">
-                    YouTube Terms of Service
-                  </a>
-                  . For copyright or content concerns, email{' '}
-                  <a href={`mailto:${supportEmail}`} className="text-blue-400 underline font-semibold">
-                    {supportEmail}
-                  </a>
-                  .
-                </p>
+                <h2 className="text-base font-extrabold text-white">4. Third-Party Sources &amp; Copyright Policy</h2>
+                <ul className="list-disc pl-5 space-y-1.5 text-zinc-300">
+                  <li>
+                    <strong>YouTube Embedded Media:</strong> Embedded YouTube playback follows{' '}
+                    <a href="https://www.youtube.com/t/terms" target="_blank" rel="noopener noreferrer" className="text-blue-400 underline">
+                      YouTube Terms of Service
+                    </a>
+                    . All YouTube trademarks and logos belong to Google LLC.
+                  </li>
+                  <li>
+                    <strong>Google Drive PDF Notes &amp; Study Materials:</strong> Course PDF notes and document previews linked from Google Drive are provided strictly for personal educational viewing by enrolled learners under{' '}
+                    <a href="https://policies.google.com/terms" target="_blank" rel="noopener noreferrer" className="text-blue-400 underline">
+                      Google Terms of Service
+                    </a>{' '}
+                    and{' '}
+                    <a href="https://www.google.com/drive/terms-of-service/" target="_blank" rel="noopener noreferrer" className="text-blue-400 underline">
+                      Google Drive Terms
+                    </a>
+                    . Re-uploading, reselling, or publicly sharing course PDFs is strictly prohibited.
+                  </li>
+                  <li>
+                    <strong>Blogger Image Sources &amp; Branding:</strong> Course thumbnails, instructor photos, logos, and visual assets hosted via Blogger URLs remain the intellectual property of {instituteName} or their respective creators/instructors and are served in accordance with{' '}
+                    <a href="https://www.blogger.com/content-policy" target="_blank" rel="noopener noreferrer" className="text-blue-400 underline">
+                      Blogger Content Policy
+                    </a>{' '}
+                    and{' '}
+                    <a href="https://policies.google.com/terms" target="_blank" rel="noopener noreferrer" className="text-blue-400 underline">
+                      Google Terms of Service
+                    </a>
+                    .
+                  </li>
+                  <li>
+                    <strong>Copyright &amp; Takedown Requests:</strong> All original course content, notes, graphics, and platform branding are © 2026 {instituteName}. If you are a copyright owner and believe any PDF, image, or video infringes your rights, email{' '}
+                    <a href={`mailto:${supportEmail}`} className="text-blue-400 underline font-semibold">
+                      {supportEmail}
+                    </a>{' '}
+                    with the item title/URL, proof of ownership, and your contact details for prompt review and removal.
+                  </li>
+                </ul>
               </section>
 
               <section className="space-y-1.5">
@@ -435,10 +463,17 @@ export const LegalPagesView: React.FC<LegalPagesViewProps> = ({
               </section>
 
               <section className="space-y-1.5">
-                <h2 className="text-base font-extrabold text-white">4. Third-Party Embedded Media Cookies</h2>
+                <h2 className="text-base font-extrabold text-white">4. Third-Party Embedded Media, PDFs &amp; Image Cookies</h2>
                 <p>
-                  Some course videos play via embedded YouTube players. YouTube / Google may set their
-                  own cookies or local storage according to the{' '}
+                  Some course resources load directly from Google services:
+                </p>
+                <ul className="list-disc pl-5 space-y-1 text-zinc-300">
+                  <li><strong>YouTube Embedded Players:</strong> Course videos played via YouTube may set cookies or local storage managed by YouTube / Google.</li>
+                  <li><strong>Google Drive PDF Viewer:</strong> Embedded view-only PDF notes load from <code className="text-purple-300 font-mono text-xs">drive.google.com</code>, which may use functional or security cookies and browser cache to render documents smoothly.</li>
+                  <li><strong>Blogger Image Hosting:</strong> Course thumbnails, instructor images, and logos served from Blogger (<code className="text-purple-300 font-mono text-xs">blogger.googleusercontent.com</code>) may use standard browser HTTP caching and Google CDN security headers.</li>
+                </ul>
+                <p>
+                  These third-party services operate according to the{' '}
                   <a
                     href="https://policies.google.com/technologies/cookies"
                     target="_blank"

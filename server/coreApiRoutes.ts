@@ -549,11 +549,11 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
       if (forceFresh) {
         res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
       } else if (catalog.liveFetched && !catalog.quotaCooldownActive) {
-        res.setHeader('Cache-Control', 'public, max-age=180, s-maxage=900, stale-while-revalidate=3600');
-        res.setHeader('CDN-Cache-Control', 'public, s-maxage=900, stale-while-revalidate=3600');
+        res.setHeader('Cache-Control', 'public, max-age=600, s-maxage=3600, stale-while-revalidate=86400');
+        res.setHeader('CDN-Cache-Control', 'public, s-maxage=3600, stale-while-revalidate=86400');
       } else {
-        res.setHeader('Cache-Control', 'public, max-age=120, s-maxage=600, stale-while-revalidate=3600');
-        res.setHeader('CDN-Cache-Control', 'public, s-maxage=600, stale-while-revalidate=3600');
+        res.setHeader('Cache-Control', 'public, max-age=300, s-maxage=1800, stale-while-revalidate=86400');
+        res.setHeader('CDN-Cache-Control', 'public, s-maxage=1800, stale-while-revalidate=86400');
       }
       res.json({
         courses: catalog.courses || [],

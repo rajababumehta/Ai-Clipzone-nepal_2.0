@@ -125,6 +125,7 @@ import {
   getNotificationsCached,
   getLiveSessionsCached,
   getCourseDetailCached,
+  readCachedCourseDetailFromStorage,
   invalidateCourseDetailCache,
   invalidatePublicCatalogCaches,
   invalidateNotificationsCache,
@@ -1237,11 +1238,8 @@ export default function App() {
       setRawNotifications(localNotifs);
     }
 
-    // Only fetch from Firestore when Notification Center opens or an enrolled student needs updates (0 idle Admin/Sub-Admin reads on startup)
-    const shouldFetchNow =
-      showNotifCenterModal ||
-      (!isAdminActivated && subAdminSession?.status !== 'active' && activeCourseIds.length > 0);
-    if (!shouldFetchNow) {
+    // Fetch notifications strictly when the user explicitly opens Notification Center (0 idle startup/browsing reads)
+    if (!showNotifCenterModal) {
       return;
     }
 
@@ -1256,7 +1254,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [showNotifCenterModal, isAdminActivated, subAdminSession?.status, activeCourseIds.length]);
+  }, [showNotifCenterModal]);
 
   // Live sessions realtime listener is mounted below (where currentView is defined) to avoid idle homepage reads.
 
@@ -1907,7 +1905,7 @@ export default function App() {
         storedAt = Number(localStorage.getItem('clipzone_keys_verified_at') || 0);
       } catch {}
       const lastCheck = Math.max(lastDeviceCheckAtRef.current, lastUserKeysFetchAtRef.current, storedAt);
-      if (now - lastCheck < 20 * 60 * 1000) return;
+      if (now - lastCheck < 2 * 60 * 60 * 1000) return;
       lastDeviceCheckAtRef.current = now;
       void checkActiveDeviceSessions();
     };
@@ -1924,7 +1922,7 @@ export default function App() {
       try {
         storedAt = Number(localStorage.getItem('clipzone_keys_verified_at') || 0);
       } catch {}
-      if (currentUser && Date.now() - Math.max(lastUserKeysFetchAtRef.current, storedAt) > 20 * 60 * 1000) {
+      if (currentUser && Date.now() - Math.max(lastUserKeysFetchAtRef.current, storedAt) > 2 * 60 * 60 * 1000) {
         void fetchUserActiveKeys(currentUser);
       }
     };
@@ -1965,11 +1963,11 @@ export default function App() {
       try {
         storedAt = Number(localStorage.getItem('clipzone_keys_verified_at') || 0);
       } catch {}
-      if (Date.now() - Math.max(lastDeviceCheckAtRef.current, lastUserKeysFetchAtRef.current, storedAt) < 20 * 60 * 1000) {
+      if (Date.now() - Math.max(lastDeviceCheckAtRef.current, lastUserKeysFetchAtRef.current, storedAt) < 2 * 60 * 60 * 1000) {
         return;
       }
       void checkActiveDeviceSessions();
-    }, 20 * 60 * 1000);
+    }, 60 * 60 * 1000);
 
     return () => clearInterval(interval);
   }, [activeCodesDepKey]);
@@ -2119,7 +2117,7 @@ export default function App() {
       storedVerifiedAt = Number(localStorage.getItem('clipzone_keys_verified_at') || 0);
     } catch {}
     const lastVerifiedAt = Math.max(lastUserKeysFetchAtRef.current, storedVerifiedAt);
-    if (!force && Date.now() - lastVerifiedAt < 30 * 60 * 1000 && (localKeysInfo.length > 0 || activeCodes.length === 0)) {
+    if (!force && Date.now() - lastVerifiedAt < 2 * 60 * 60 * 1000 && (localKeysInfo.length > 0 || activeCodes.length === 0)) {
       if (localActivatedCourses.length > 0) setActiveCourseIds(localActivatedCourses);
       if (localKeysInfo.length > 0) setUserActivationKeys(localKeysInfo);
       lastUserKeysFetchAtRef.current = lastVerifiedAt;
@@ -4748,7 +4746,14 @@ export default function App() {
   const [contactMsg, setContactMsg] = useState('');
 
   // Ask & Live Support unread badge counts
-  const [studentUnreadCount, setStudentUnreadCount] = useState(0);
+  const [studentUnreadCount, setStudentUnreadCount] = useState(() => {
+    try {
+      const saved = Number(localStorage.getItem('clipzone_student_unread_count') || 0);
+      return Number.isFinite(saved) && saved > 0 ? saved : 0;
+    } catch {
+      return 0;
+    }
+  });
   const [adminUnreadCount, setAdminUnreadCount] = useState(0);
   const [subAdminUnreadCount, setSubAdminUnreadCount] = useState(0);
 
@@ -5127,11 +5132,21 @@ export default function App() {
     }
   }, [isCourseActiveUser, currentView, canSubAdminAccessLive, isMainAdmin]);
 
-  // Live sessions: home & Admin Dashboard reuse CDN /api/public-catalog (0 Firestore reads).
-  // Attach bounded realtime listener ONLY when Live view is actually open.
+  // Live sessions: students use CDN-cached /api/public-catalog (0 client Firestore reads!).
+  // Only Admins/Sub-Admins attach a bounded realtime listener when Live view is open.
   useEffect(() => {
     const isLiveViewOpen = currentView === 'live' || currentView === 'course-live';
     if (!isLiveViewOpen) {
+      return;
+    }
+
+    const isAdminOrSub = Boolean(isAdminActivated || subAdminSession?.status === 'active');
+    if (!isAdminOrSub) {
+      if (liveSessions.length === 0) {
+        void getLiveSessionsCached().then((list) => {
+          if (list.length > 0) setLiveSessions(list);
+        });
+      }
       return;
     }
 
@@ -5142,7 +5157,7 @@ export default function App() {
       return;
     }
 
-    const liveQuery = query(collection(db, 'live_sessions'), orderBy('createdAt', 'desc'), limit(15));
+    const liveQuery = query(collection(db, 'live_sessions'), orderBy('createdAt', 'desc'), limit(10));
     const unsubscribe = onSnapshot(liveQuery, (snapshot) => {
       try {
         const list: LiveSession[] = [];
@@ -5165,29 +5180,63 @@ export default function App() {
     return () => unsubscribe();
   }, [currentView, isAdminActivated, subAdminSession?.status]);
 
-  // Enrolled course detail hydration: fetches ONLY the enrolled student's course doc(s) via 30-min cache
-  // (ensures hidden courses like Ai master class & full video/PDF URLs work with ~1 read instead of reading all courses).
+  // Enrolled course detail hydration: wait for CDN catalog first, reuse localStorage cache (0 reads),
+  // and fetch from Firestore ONLY when the student actually opens Classroom (or a missing hidden course there).
   const activeCourseIdsKey = useMemo(() => [...activeCourseIds].sort().join('|'), [activeCourseIds]);
   useEffect(() => {
     if (!activeCourseIdsKey) return;
-    if (isFirestoreQuotaCooldownActive()) return;
+    if (!hasLoadedCoursesRef.current) return;
     const ids = activeCourseIdsKey.split('|').filter((id) => id && id !== 'course-all');
     if (ids.length === 0) return;
 
-    const needsHydration = ids.filter((id) => {
+    const localHydrated: Course[] = [];
+    const needsRemoteFetch: string[] = [];
+
+    for (const id of ids) {
       const existing = courses.find((c) => c.id === id);
-      if (!existing) return true; // e.g., hidden course not in public catalog
-      if (currentView !== 'classroom') return false;
-      const hasVideoMeta = Array.isArray(existing.videos) && existing.videos.length > 0;
-      const hasVideoUrls = Array.isArray(existing.videos) && existing.videos.some((v: any) => v && (v.videoUrl || v.youtubeUrl || v.url));
-      const hasPdfMeta = Array.isArray(existing.pdfs) && existing.pdfs.length > 0;
-      const hasPdfUrls = Array.isArray(existing.pdfs) && existing.pdfs.some((p: any) => p && (p.pdfUrl || p.url));
-      return (hasVideoMeta && !hasVideoUrls) || (hasPdfMeta && !hasPdfUrls);
-    });
-    if (needsHydration.length === 0) return;
+      const hasVideoMeta = existing && Array.isArray(existing.videos) && existing.videos.length > 0;
+      const hasVideoUrls = existing && Array.isArray(existing.videos) && existing.videos.some((v: any) => v && (v.videoUrl || v.youtubeUrl || v.url));
+      const hasPdfMeta = existing && Array.isArray(existing.pdfs) && existing.pdfs.length > 0;
+      const hasPdfUrls = existing && Array.isArray(existing.pdfs) && existing.pdfs.some((p: any) => p && (p.pdfUrl || p.url));
+      const needsMediaUrls = Boolean((hasVideoMeta && !hasVideoUrls) || (hasPdfMeta && !hasPdfUrls));
+
+      if (!existing || (currentView === 'classroom' && needsMediaUrls)) {
+        const cachedCourse = readCachedCourseDetailFromStorage(id);
+        if (cachedCourse) {
+          const cachedHasVideoUrls = Array.isArray(cachedCourse.videos) && cachedCourse.videos.some((v: any) => v && (v.videoUrl || v.youtubeUrl || v.url));
+          const cachedHasPdfUrls = Array.isArray(cachedCourse.pdfs) && cachedCourse.pdfs.some((p: any) => p && (p.pdfUrl || p.url));
+          if (!existing || cachedHasVideoUrls || cachedHasPdfUrls) {
+            localHydrated.push(cachedCourse);
+            continue;
+          }
+        }
+        if (currentView === 'classroom' && !isFirestoreQuotaCooldownActive()) {
+          needsRemoteFetch.push(id);
+        }
+      }
+    }
+
+    if (localHydrated.length > 0) {
+      setCourses((prev) => {
+        const next = [...prev];
+        for (const raw of localHydrated) {
+          const idx = next.findIndex((c) => c.id === raw.id);
+          const clean = sanitizeCourseRecord(raw, idx >= 0 ? idx : next.length);
+          if (idx >= 0) next[idx] = clean;
+          else next.push(clean);
+        }
+        next.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+        try {
+          localStorage.setItem('clipzone_dynamic_courses', JSON.stringify(next));
+        } catch {}
+        return next;
+      });
+    }
+
+    if (needsRemoteFetch.length === 0) return;
 
     let cancelled = false;
-    Promise.all(needsHydration.map((id) => getCourseDetailCached(id))).then((fetched) => {
+    Promise.all(needsRemoteFetch.map((id) => getCourseDetailCached(id))).then((fetched) => {
       if (cancelled) return;
       const valid = fetched.filter((c): c is Course => Boolean(c && c.id));
       if (valid.length === 0) return;
@@ -5344,14 +5393,15 @@ export default function App() {
       setStudentUnreadCount(0);
       return;
     }
-    if (currentView === 'ask' || isFirestoreQuotaCooldownActive()) return;
+    if (currentView !== 'classroom' && currentView !== 'account') return;
+    if (isFirestoreQuotaCooldownActive()) return;
     if (typeof navigator !== 'undefined' && !navigator.onLine) return;
 
     let storedAt = 0;
     try {
       storedAt = Number(localStorage.getItem('clipzone_student_unread_checked_at') || 0);
     } catch {}
-    if (Date.now() - Math.max(lastStudentUnreadCheckRef.current, storedAt) < 10 * 60 * 1000) {
+    if (Date.now() - Math.max(lastStudentUnreadCheckRef.current, storedAt) < 2 * 60 * 60 * 1000) {
       return;
     }
 
@@ -5383,6 +5433,9 @@ export default function App() {
           }
         });
         setStudentUnreadCount(totalUnread);
+        try {
+          localStorage.setItem('clipzone_student_unread_count', String(totalUnread));
+        } catch {}
       })
       .catch((err) => {
         if (isFirestoreQuotaError(err)) markFirestoreQuotaExceeded();
