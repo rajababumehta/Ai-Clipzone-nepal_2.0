@@ -141,7 +141,13 @@ if (
   typeof window !== 'undefined' &&
   (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
 ) {
-  void testConnection();
+  try {
+    const connKey = 'hamrolms_conn_checked_v1';
+    if (!sessionStorage.getItem(connKey)) {
+      sessionStorage.setItem(connKey, '1');
+      void testConnection();
+    }
+  } catch {}
 }
 
 const QUOTA_COOLDOWN_KEY = 'hamrolms_quota_cooldown_until';
@@ -183,7 +189,7 @@ export function isFirestoreQuotaError(error: unknown): boolean {
   );
 }
 
-export function markFirestoreQuotaExceeded(cooldownMs = 5 * 60 * 1000): void {
+export function markFirestoreQuotaExceeded(cooldownMs = 10 * 60 * 1000): void {
   const nextUntil = Date.now() + cooldownMs;
   if (nextUntil > quotaExceededUntil) {
     quotaExceededUntil = nextUntil;
@@ -204,7 +210,7 @@ export function markFirestoreQuotaExceeded(cooldownMs = 5 * 60 * 1000): void {
   }
 }
 
-const PUBLIC_CATALOG_CLIENT_TTL_MS = 10 * 60 * 1000;
+const PUBLIC_CATALOG_CLIENT_TTL_MS = 30 * 60 * 1000;
 const PUBLIC_CATALOG_STORAGE_KEY = 'hamrolms_public_catalog_cache_v2';
 const LEGACY_PUBLIC_CATALOG_STORAGE_KEY = 'hamrolms_public_catalog_cache_v1';
 let cachedPublicCatalogData: Record<string, any> | null = null;

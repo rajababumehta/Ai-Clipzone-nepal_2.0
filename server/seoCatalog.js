@@ -657,8 +657,8 @@ function mergePublicInstructors(courses, subAdmins) {
   return Array.from(bySlug.values());
 }
 
-const CATALOG_CACHE_TTL_MS = 900_000;
-const QUOTA_COOLDOWN_MS = 300_000;
+const CATALOG_CACHE_TTL_MS = 3_600_000;
+const QUOTA_COOLDOWN_MS = 900_000;
 let cachedCatalogSnapshot = null;
 let cachedCatalogAt = 0;
 let inflightCatalogPromise = null;

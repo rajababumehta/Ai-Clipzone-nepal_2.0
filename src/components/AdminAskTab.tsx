@@ -39,7 +39,14 @@ import {
   limit,
   writeBatch
 } from 'firebase/firestore';
-import { auth, db, reportFirestoreNonFatal } from '../firebase';
+import {
+  auth,
+  db,
+  isFirestoreQuotaCooldownActive,
+  isFirestoreQuotaError,
+  markFirestoreQuotaExceeded,
+  reportFirestoreNonFatal
+} from '../firebase';
 import { VerifiedBadge } from './VerifiedBadge';
 import { cleanLegacyLogoUrl } from '../data';
 import { Course, SubAdminAccount, SupportConversation, SupportMessage } from '../types';
@@ -159,8 +166,8 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
 
   // 1. Real-time role-isolated listener (primitive deps only — zero re-reads on key/course updates)
   useEffect(() => {
-    if (!isMainAdmin && !isSubAdmin) {
-      setConversations([]);
+    if ((!isMainAdmin && !isSubAdmin) || isFirestoreQuotaCooldownActive()) {
+      if (!isMainAdmin && !isSubAdmin) setConversations([]);
       setIsLoadingConvs(false);
       return;
     }
@@ -170,8 +177,8 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
     const activeSession = latestConvPropsRef.current.subAdminSession;
     const subProfileId = activeSession ? getSubAdminPublicProfileId(activeSession) : '';
     const q = isMainAdmin
-      ? query(convsRef, limit(25))
-      : query(convsRef, where('subAdminProfileId', '==', subProfileId), limit(25));
+      ? query(convsRef, limit(20))
+      : query(convsRef, where('subAdminProfileId', '==', subProfileId), limit(20));
 
     let officialDocRemote: any = null;
     let latestSnapshotDocs: any[] = [];
@@ -500,6 +507,7 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
         rebuildConversations();
       },
       (err) => {
+        if (isFirestoreQuotaError(err)) markFirestoreQuotaExceeded();
         reportFirestoreNonFatal('AdminAskTab support_conversations', err);
         setIsLoadingConvs(false);
       }
@@ -535,8 +543,8 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
 
   // 2. Real-time listener for messages in selected conversation
   useEffect(() => {
-    if (!selectedConvId) {
-      setMessages([]);
+    if (!selectedConvId || isFirestoreQuotaCooldownActive()) {
+      if (!selectedConvId) setMessages([]);
       return;
     }
 
@@ -544,7 +552,7 @@ export const AdminAskTab: React.FC<AdminAskTabProps> = ({
 
     setIsLoadingMsgs(true);
     const messagesRef = collection(db, 'support_conversations', selectedConvId, 'messages');
-    const q = query(messagesRef, orderBy('timestamp', 'desc'), limit(40));
+    const q = query(messagesRef, orderBy('timestamp', 'desc'), limit(30));
 
     const unsubscribe = onSnapshot(
       q,

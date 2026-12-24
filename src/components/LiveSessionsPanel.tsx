@@ -17,7 +17,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { doc, getDoc } from 'firebase/firestore';
-import { auth, db, reportFirestoreNonFatal, OperationType } from '../firebase';
+import { auth, db, isFirestoreQuotaCooldownActive, reportFirestoreNonFatal, OperationType } from '../firebase';
 import { Course, LiveClassJoinResponse, LiveSession, SubAdminAccount } from '../types';
 import { getSubAdminCourseIds } from '../utils/subAdminCourses';
 import { LiveClassroomModal } from './LiveClassroomModal';
@@ -112,6 +112,7 @@ export const LiveSessionsPanel: React.FC<LiveSessionsPanelProps> = ({
   const [activeLiveRoom, setActiveLiveRoom] = useState<LiveClassJoinResponse | null>(null);
   const [iframeLoading, setIframeLoading] = useState(false);
   const inFlightRef = useRef<Record<string, boolean>>({});
+  const decryptedUrlCacheRef = useRef<Record<string, { url: string; at: number }>>({});
 
   useEffect(() => {
     if (!activeClassroom) return;
@@ -357,6 +358,10 @@ export const LiveSessionsPanel: React.FC<LiveSessionsPanelProps> = ({
 
   const fetchDecryptedSessionUrl = useCallback(
     async (session: LiveSession): Promise<string | null> => {
+      const cached = decryptedUrlCacheRef.current[session.id];
+      if (cached && Date.now() - cached.at < 15 * 60 * 1000) {
+        return cached.url;
+      }
       try {
         const idToken = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : '';
         const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -373,7 +378,10 @@ export const LiveSessionsPanel: React.FC<LiveSessionsPanelProps> = ({
 
         let encryptedZoomLink = '';
         const canClientReadSecret = Boolean(
-          auth.currentUser && !auth.currentUser.isAnonymous && adminRole !== 'sub_admin'
+          auth.currentUser &&
+            !auth.currentUser.isAnonymous &&
+            adminRole !== 'sub_admin' &&
+            !isFirestoreQuotaCooldownActive()
         );
         if (canClientReadSecret) {
           const secretSnap = await getDoc(doc(db, 'live_session_secrets', session.id)).catch(() => null);
@@ -395,7 +403,9 @@ export const LiveSessionsPanel: React.FC<LiveSessionsPanelProps> = ({
         if (decResp && decResp.ok) {
           const decJson = await decResp.json().catch(() => null);
           if (decJson?.zoomLink) {
-            return String(decJson.zoomLink);
+            const url = String(decJson.zoomLink);
+            decryptedUrlCacheRef.current[session.id] = { url, at: Date.now() };
+            return url;
           }
         }
       } catch {}

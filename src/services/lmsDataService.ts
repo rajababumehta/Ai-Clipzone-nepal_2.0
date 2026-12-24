@@ -34,12 +34,12 @@ import type {
 } from '../types';
 
 export const CACHE_TTLS = {
-  PUBLIC_CATALOG_MS: 10 * 60 * 1000,
-  SUB_ADMINS_MS: 15 * 60 * 1000,
-  NOTIFICATIONS_MS: 30 * 60 * 1000,
-  LIVE_SESSIONS_MS: 5 * 60 * 1000,
-  ADMIN_STATS_MS: 15 * 60 * 1000,
-  COURSE_DETAIL_MS: 30 * 60 * 1000,
+  PUBLIC_CATALOG_MS: 30 * 60 * 1000,
+  SUB_ADMINS_MS: 45 * 60 * 1000,
+  NOTIFICATIONS_MS: 60 * 60 * 1000,
+  LIVE_SESSIONS_MS: 15 * 60 * 1000,
+  ADMIN_STATS_MS: 30 * 60 * 1000,
+  COURSE_DETAIL_MS: 60 * 60 * 1000,
 } as const;
 
 interface CacheEntry<T> {
@@ -122,8 +122,31 @@ function writeNotificationsToStorage(items: PushNotificationItem[]): void {
   } catch {}
 }
 
+function readFreshNotificationsFromStorage(): PushNotificationItem[] | null {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const raw = localStorage.getItem(NOTIFICATIONS_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (
+      parsed &&
+      Array.isArray(parsed.items) &&
+      typeof parsed.cachedAt === 'number' &&
+      Date.now() - parsed.cachedAt < CACHE_TTLS.NOTIFICATIONS_MS
+    ) {
+      return parsed.items as PushNotificationItem[];
+    }
+  } catch {}
+  return null;
+}
+
 export function invalidateNotificationsCache(): void {
   invalidateCachePrefix('notifications:latest');
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(NOTIFICATIONS_STORAGE_KEY);
+    }
+  } catch {}
 }
 
 export function invalidateLiveSessionsCache(): void {
@@ -261,6 +284,14 @@ export async function getNotificationsCached(params?: {
 
   if (isFirestoreQuotaCooldownActive()) {
     return getCachedValue<PushNotificationItem[]>(cacheKey) ?? readCachedNotificationsFromStorage();
+  }
+
+  if (!forceRefresh) {
+    const freshLocal = readFreshNotificationsFromStorage();
+    if (freshLocal !== null) {
+      setCachedValue(cacheKey, freshLocal, CACHE_TTLS.NOTIFICATIONS_MS);
+      return freshLocal;
+    }
   }
 
   return runCachedRequest(

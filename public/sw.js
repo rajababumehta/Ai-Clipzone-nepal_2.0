@@ -1,5 +1,5 @@
 // HamroLms - High-Speed PWA Service Worker
-const CACHE_NAME = 'hamrolms-pwa-v47';
+const CACHE_NAME = 'hamrolms-pwa-v48';
 const OFFLINE_URL = '/offline.html';
 const STATIC_ASSETS = [
   OFFLINE_URL,
@@ -87,6 +87,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
   if (url.pathname.endsWith('sw.js') || url.pathname.endsWith('firebase-messaging-sw.js')) return;
+  if (url.pathname.startsWith('/.well-known/')) return;
 
   if (isPublicMediaApi) {
     event.respondWith(

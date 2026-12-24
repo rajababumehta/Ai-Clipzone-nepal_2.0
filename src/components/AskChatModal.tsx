@@ -48,7 +48,14 @@ import {
   limit,
   writeBatch
 } from 'firebase/firestore';
-import { auth, db, reportFirestoreNonFatal } from '../firebase';
+import {
+  auth,
+  db,
+  isFirestoreQuotaCooldownActive,
+  isFirestoreQuotaError,
+  markFirestoreQuotaExceeded,
+  reportFirestoreNonFatal
+} from '../firebase';
 import { getPublicSubAdminsCached } from '../services/lmsDataService';
 import { VerifiedBadge } from './VerifiedBadge';
 import { cleanLegacyLogoUrl } from '../data';
@@ -403,7 +410,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
 
   const [selectedStudentProfileId, setSelectedStudentProfileId] = useState<string>('');
   const [studentConvMetaMap, setStudentConvMetaMap] = useState<
-    Record<string, { lastMessage: string; lastMessageAt: number; lastSender: string; unreadUserCount: number; unreadAdminCount: number }>
+    Record<string, { lastMessage: string; lastMessageAt: number; lastSender: string; unreadUserCount: number; unreadAdminCount: number; clearedByUserAt?: number }>
   >({});
 
   useEffect(() => {
@@ -418,8 +425,10 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
 
   // Listen to conversation summaries for each Sub-Admin contact
   useEffect(() => {
-    if (!isOpen || isAdmin || studentSubAdminTargets.length === 0) {
-      setStudentConvMetaMap({});
+    if (!isOpen || isAdmin || studentSubAdminTargets.length === 0 || isFirestoreQuotaCooldownActive()) {
+      if (!isOpen || isAdmin || studentSubAdminTargets.length === 0) {
+        setStudentConvMetaMap({});
+      }
       return;
     }
     const uid = effectiveUserId || currentUserId || auth.currentUser?.uid || getOrCreateCourseStudentUid();
@@ -447,12 +456,15 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
                 lastMessageAt: d.lastMessageAt || 0,
                 lastSender: d.lastSender || 'user',
                 unreadUserCount: d.unreadUserCount || 0,
-                unreadAdminCount: d.unreadAdminCount || 0
+                unreadAdminCount: d.unreadAdminCount || 0,
+                clearedByUserAt: d.clearedByUserAt || 0
               }
             };
           });
         },
-        () => {}
+        (err) => {
+          if (isFirestoreQuotaError(err)) markFirestoreQuotaExceeded();
+        }
       );
       unsubs.push(unsub);
     });
@@ -519,26 +531,14 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
 
   // Student avatar stays strictly local to the student's device (never synced to Firestore)
 
-  // Listen to student conversation doc for remote cleared timestamp
+  // Reuse clearedByUserAt already synced by studentConvMetaMap listener (saves 1 duplicate doc listener)
   useEffect(() => {
-    if (!isOpen || isAdmin || !studentConvId) return;
-    const convRef = doc(db, 'support_conversations', studentConvId);
-    const unsub = onSnapshot(
-      convRef,
-      (docSnap) => {
-        if (docSnap.exists()) {
-          const d = docSnap.data();
-          if (d.clearedByUserAt !== undefined) {
-            setStudentClearedAt((prev) => Math.max(prev, d.clearedByUserAt || 0));
-          }
-        }
-      },
-      (err) => {
-        console.warn('Could not sync cleared chat state:', err);
-      }
-    );
-    return () => unsub();
-  }, [isOpen, isAdmin, studentConvId]);
+    if (!isOpen || isAdmin || !selectedStudentProfileId) return;
+    const remoteCleared = studentConvMetaMap[selectedStudentProfileId]?.clearedByUserAt || 0;
+    if (remoteCleared > 0) {
+      setStudentClearedAt((prev) => Math.max(prev, remoteCleared));
+    }
+  }, [isOpen, isAdmin, selectedStudentProfileId, studentConvMetaMap]);
 
   // Sync admin clearedAt timestamp whenever selected conversation changes
   useEffect(() => {
@@ -558,13 +558,13 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
   // 1. STUDENT MODE: Listener strictly for student's assigned Sub-Admin thread
   // ==========================================================================
   useEffect(() => {
-    if (!isOpen || isAdmin || !studentConvId) {
-      if (!isAdmin) setStudentMessages([]);
+    if (!isOpen || isAdmin || !studentConvId || isFirestoreQuotaCooldownActive()) {
+      if (!isAdmin && !studentConvId) setStudentMessages([]);
       return;
     }
 
     const messagesRef = collection(db, 'support_conversations', studentConvId, 'messages');
-    const q = query(messagesRef, orderBy('timestamp', 'desc'), limit(40));
+    const q = query(messagesRef, orderBy('timestamp', 'desc'), limit(30));
 
     const unsubscribe = onSnapshot(
       q,
@@ -658,7 +658,7 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
   const rebuildAdminConvsRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
-    if (!isOpen || !isAdmin) return;
+    if (!isOpen || !isAdmin || isFirestoreQuotaCooldownActive()) return;
     if (!isMainAdminMode && !isSubAdminMode) {
       setAdminConversations([]);
       setIsLoadingAdminConvs(false);
@@ -670,8 +670,8 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
     const activeSession = latestAdminConvPropsRef.current.subAdminSession;
     const subProfileId = activeSession ? getSubAdminPublicProfileId(activeSession) : '';
     const q = isMainAdminMode
-      ? query(convsRef, limit(25))
-      : query(convsRef, where('subAdminProfileId', '==', subProfileId), limit(25));
+      ? query(convsRef, limit(20))
+      : query(convsRef, where('subAdminProfileId', '==', subProfileId), limit(20));
     const normTitle = (t?: string) => (t || '').replace(/\s+/g, ' ').trim().toLowerCase();
 
     let officialDocRemote: any = null;
@@ -1037,14 +1037,14 @@ export const AskChatModal: React.FC<AskChatModalProps> = ({
   // 3. ADMIN / SUB-ADMIN MODE: Listener for messages in selected conversation
   // ==========================================================================
   useEffect(() => {
-    if (!isOpen || !isAdmin || !selectedAdminConvId) {
-      setAdminMessages([]);
+    if (!isOpen || !isAdmin || !selectedAdminConvId || isFirestoreQuotaCooldownActive()) {
+      if (!selectedAdminConvId) setAdminMessages([]);
       return;
     }
 
     const isSubViewingMainAdmin = isSubAdminMode && selectedAdminConvId.startsWith('subadmin_main__');
     const messagesRef = collection(db, 'support_conversations', selectedAdminConvId, 'messages');
-    const q = query(messagesRef, orderBy('timestamp', 'desc'), limit(40));
+    const q = query(messagesRef, orderBy('timestamp', 'desc'), limit(30));
 
     const unsubscribe = onSnapshot(
       q,

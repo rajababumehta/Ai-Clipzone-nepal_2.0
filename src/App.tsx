@@ -1314,7 +1314,7 @@ export default function App() {
         return 0;
       }
     })();
-    if (now - lastCheck < 15 * 60 * 1000) return;
+    if (now - lastCheck < 60 * 60 * 1000) return;
     try {
       localStorage.setItem('clipzone_sys_config_fetched_at', String(now));
     } catch {}
@@ -1600,7 +1600,7 @@ export default function App() {
 
   // Realtime enforcement: Single-device Admin Login
   useEffect(() => {
-    if (!isAdminActivated) return;
+    if (!isAdminActivated || isFirestoreQuotaCooldownActive()) return;
     const unsubAdminSession = onSnapshot(doc(db, 'system', 'admin_session'), (snap) => {
       if (!snap.exists()) return;
       const data = snap.data();
@@ -1676,8 +1676,8 @@ export default function App() {
 
   // Check active device sessions to enforce single device login and admin revocation
   const checkActiveDeviceSessions = async () => {
-    // If device is offline, skip remote check and keep all active sessions and courses intact!
-    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    // If device is offline or in quota cooldown, skip remote check and keep all active sessions and courses intact!
+    if ((typeof navigator !== 'undefined' && !navigator.onLine) || isFirestoreQuotaCooldownActive()) {
       return;
     }
 
@@ -1693,12 +1693,15 @@ export default function App() {
 
       const localActivatedCourses: string[] = JSON.parse(localStorage.getItem('clipzone_local_activated_courses') || '[]');
       const userLoginTime = Number(localStorage.getItem('clipzone_session_login_time') || 0);
-      const localKeysInfo = JSON.parse(localStorage.getItem('clipzone_activated_keys_info') || '[]');
+      const localKeysInfo: any[] = JSON.parse(localStorage.getItem('clipzone_activated_keys_info') || '[]');
+      let updatedKeysInfo = [...localKeysInfo];
       const updatedActiveCodes: string[] = [];
       const updatedCourseIdsSet = new Set<string>(localActivatedCourses);
       let sessionTerminated = false;
+      let keysInfoChanged = false;
       let terminatedCode = '';
-      let terminateReason: 'admin_logout' | 'device_conflict' | 'deleted' = 'device_conflict';
+      let terminatedCourseTitle = 'Course';
+      let terminateReason: 'admin_logout' | 'device_conflict' | 'deleted' | 'expired' = 'device_conflict';
 
       for (const code of activeCodes) {
         try {
@@ -1706,6 +1709,30 @@ export default function App() {
           if (keyDocSnap && typeof keyDocSnap.exists === 'function') {
             if (keyDocSnap.exists()) {
               const keyData = keyDocSnap.data();
+              const durationMs = keyData.duration === '1day'
+                ? (24 * 60 * 60 * 1000)
+                : keyData.duration === '1month'
+                  ? (30 * 24 * 60 * 60 * 1000)
+                  : (365 * 24 * 60 * 60 * 1000);
+              const keyExp = keyData.expiresAt || (keyData.claimedAt ? keyData.claimedAt + durationMs : 0);
+              const isKeyExpired = keyData.status === 'expired' || (keyExp > 0 && Date.now() > keyExp);
+
+              // 0. Check expiration
+              if (isKeyExpired) {
+                sessionTerminated = true;
+                terminatedCode = code;
+                terminatedCourseTitle = keyData.courseTitle || 'Course';
+                terminateReason = 'expired';
+                const matchedKeyInfo = localKeysInfo.find((k: any) => (k.code || k.id) === code);
+                const targetCourseId = keyData.courseId || matchedKeyInfo?.courseId;
+                if (targetCourseId) {
+                  updatedCourseIdsSet.delete(targetCourseId);
+                  setFullscreenVideo(prev => (prev && (!targetCourseId || prev.courseId === targetCourseId)) ? null : prev);
+                }
+                updatedKeysInfo = updatedKeysInfo.map((k: any) => (k.code || k.id) === code ? { ...k, isExpired: true, status: 'expired', expiresAt: keyExp } : k);
+                keysInfoChanged = true;
+                continue;
+              }
 
               // 1. Check if admin explicitly logged out this user/key
               const isForceLoggedOut = keyData.forceLogoutAt && userLoginTime > 0 && keyData.forceLogoutAt > userLoginTime;
@@ -1774,9 +1801,24 @@ export default function App() {
             updatedActiveCodes.push(code);
           }
         } catch (e) {
+          if (isFirestoreQuotaError(e)) {
+            markFirestoreQuotaExceeded();
+          }
           // On temporary network hiccup or offline, preserve session!
           updatedActiveCodes.push(code);
         }
+      }
+
+      const checkedAt = Date.now();
+      lastDeviceCheckAtRef.current = checkedAt;
+      lastUserKeysFetchAtRef.current = checkedAt;
+      try {
+        localStorage.setItem('clipzone_keys_verified_at', String(checkedAt));
+      } catch {}
+
+      if (keysInfoChanged) {
+        localStorage.setItem('clipzone_activated_keys_info', JSON.stringify(updatedKeysInfo));
+        setUserActivationKeys(updatedKeysInfo);
       }
 
       if (sessionTerminated) {
@@ -1785,7 +1827,9 @@ export default function App() {
         localStorage.setItem('clipzone_local_activated_courses', JSON.stringify(updatedCourseIds));
         setActiveCourseIds(updatedCourseIds);
 
-        if (terminateReason === 'admin_logout') {
+        if (terminateReason === 'expired') {
+          showToast(`⚠️ तपाईंको कोर्ष "${terminatedCourseTitle}" को म्याद समाप्त भएको छ (Course access expired).`, 'error');
+        } else if (terminateReason === 'admin_logout') {
           showToast(`⚠️ तपाईंको सेसन एड्मिनद्वारा लगआउट गरिएको छ (Session logged out by Admin for code ${terminatedCode})`, 'error');
         } else if (terminateReason === 'deleted') {
           showToast(`❌ यो कोर्स कोड एड्मिनद्वारा मेटाइएको छ (Course code ${terminatedCode} was deleted from database)`, 'error');
@@ -1852,13 +1896,18 @@ export default function App() {
     };
   }, []);
 
-  // Device session check on visibility/focus (heavily throttled to 10 min since live single-doc onSnapshot handles real-time kick/delete)
+  // Device session check on visibility/focus (throttled to 20 min using persisted TTL to avoid continuous onSnapshot reads)
   useEffect(() => {
     const runThrottledDeviceCheck = () => {
       const now = Date.now();
-      if (now - lastDeviceCheckAtRef.current < 10 * 60 * 1000) return;
+      let storedAt = 0;
+      try {
+        storedAt = Number(localStorage.getItem('clipzone_keys_verified_at') || 0);
+      } catch {}
+      const lastCheck = Math.max(lastDeviceCheckAtRef.current, lastUserKeysFetchAtRef.current, storedAt);
+      if (now - lastCheck < 20 * 60 * 1000) return;
       lastDeviceCheckAtRef.current = now;
-      checkActiveDeviceSessions();
+      void checkActiveDeviceSessions();
     };
 
     const handleFocus = () => {
@@ -1869,7 +1918,11 @@ export default function App() {
     const handleOnline = () => {
       setIsNetworkOnline(true);
       void loadCoursesFromPublicCatalogFallback(3500);
-      if (currentUser && Date.now() - lastUserKeysFetchAtRef.current > 10 * 60 * 1000) {
+      let storedAt = 0;
+      try {
+        storedAt = Number(localStorage.getItem('clipzone_keys_verified_at') || 0);
+      } catch {}
+      if (currentUser && Date.now() - Math.max(lastUserKeysFetchAtRef.current, storedAt) > 20 * 60 * 1000) {
         void fetchUserActiveKeys(currentUser);
       }
     };
@@ -1890,7 +1943,7 @@ export default function App() {
     };
   }, [currentUser, loadCoursesFromPublicCatalogFallback]);
 
-  // Real-time snapshot listener on student's active keys (primitive dep key prevents teardown/re-read churn)
+  // Periodic single-check key validation (replaces permanent per-code onSnapshot listeners to drastically cut Firestore reads)
   const activeCodesDepKey = useMemo(() => {
     try {
       const arr = JSON.parse(localStorage.getItem('clipzone_active_codes') || '[]');
@@ -1901,129 +1954,22 @@ export default function App() {
   }, [activeCourseIds.length]);
 
   useEffect(() => {
-    // If offline, do NOT attach remote snapshot listeners that can falsely report non-existence on cache miss
-    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
     if (!activeCodesDepKey) return;
-
-    const activeCodesStr = localStorage.getItem('clipzone_active_codes');
-    if (!activeCodesStr) return;
-    let activeCodes: string[] = [];
-    try {
-      activeCodes = JSON.parse(activeCodesStr);
-    } catch (e) {}
-    if (!Array.isArray(activeCodes) || activeCodes.length === 0) return;
-
-    const unsubs: (() => void)[] = [];
-    const deviceId = getOrCreateDeviceId();
-
-    activeCodes.forEach((code) => {
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+      if (isFirestoreQuotaCooldownActive()) return;
+      let storedAt = 0;
       try {
-        const unsub = onSnapshot(doc(db, 'activation_keys', code), (docSnap) => {
-          const userLoginTime = Number(localStorage.getItem('clipzone_session_login_time') || 0);
-
-          if (!docSnap.exists()) {
-            // CRITICAL OFFLINE & CACHE GUARD:
-            // When offline or retrieved from unconfirmed local cache, NEVER delete local activated course!
-            if (typeof navigator !== 'undefined' && !navigator.onLine) return;
-            if ((docSnap as any)?.metadata?.fromCache) return;
-
-            // Code was CONFIRMED permanently deleted by Admin from Firestore!
-            const currentCodes: string[] = JSON.parse(localStorage.getItem('clipzone_active_codes') || '[]');
-            const filteredCodes = currentCodes.filter(c => c !== code);
-            localStorage.setItem('clipzone_active_codes', JSON.stringify(filteredCodes));
-
-            const localKeysInfo = JSON.parse(localStorage.getItem('clipzone_activated_keys_info') || '[]');
-            const keyInfo = localKeysInfo.find((k: any) => (k.code || k.id) === code);
-            if (keyInfo && keyInfo.courseId) {
-              const localActivated: string[] = JSON.parse(localStorage.getItem('clipzone_local_activated_courses') || '[]');
-              const updatedActivated = localActivated.filter(id => id !== keyInfo.courseId);
-              localStorage.setItem('clipzone_local_activated_courses', JSON.stringify(updatedActivated));
-              setActiveCourseIds(updatedActivated);
-            }
-            showToast(`❌ यो कोर्स कोड एड्मिनद्वारा हटाइएको छ (Course code ${code} deleted from database)`, 'error');
-          } else {
-            const keyData = docSnap.data();
-            const durationMs = keyData.duration === '1day' 
-              ? (24 * 60 * 60 * 1000) 
-              : keyData.duration === '1month' 
-                ? (30 * 24 * 60 * 60 * 1000) 
-                : (365 * 24 * 60 * 60 * 1000);
-            const keyExp = keyData.expiresAt || (keyData.claimedAt ? keyData.claimedAt + durationMs : 0);
-            const isKeyExpired = keyData.status === 'expired' || (keyExp > 0 && Date.now() > keyExp);
-
-            if (isKeyExpired) {
-              const currentCodes: string[] = JSON.parse(localStorage.getItem('clipzone_active_codes') || '[]');
-              const filteredCodes = currentCodes.filter(c => c !== code);
-              localStorage.setItem('clipzone_active_codes', JSON.stringify(filteredCodes));
-
-              const localKeysInfo: any[] = JSON.parse(localStorage.getItem('clipzone_activated_keys_info') || '[]');
-              const matchedKeyInfo = localKeysInfo.find((k: any) => (k.code || k.id) === code);
-              const targetCourseId = keyData.courseId || matchedKeyInfo?.courseId;
-
-              if (targetCourseId) {
-                const localActivated: string[] = JSON.parse(localStorage.getItem('clipzone_local_activated_courses') || '[]');
-                const updatedActivated = localActivated.filter(id => id !== targetCourseId);
-                localStorage.setItem('clipzone_local_activated_courses', JSON.stringify(updatedActivated));
-                setActiveCourseIds(updatedActivated);
-              }
-
-              const updatedKeysInfo = localKeysInfo.map((k: any) => (k.code || k.id) === code ? { ...k, isExpired: true, status: 'expired', expiresAt: keyExp } : k);
-              localStorage.setItem('clipzone_activated_keys_info', JSON.stringify(updatedKeysInfo));
-              setUserActivationKeys(updatedKeysInfo);
-
-              setFullscreenVideo(prev => (prev && (!targetCourseId || prev.courseId === targetCourseId)) ? null : prev);
-
-              showToast(`⚠️ तपाईंको कोर्ष "${keyData.courseTitle || 'Course'}" को म्याद समाप्त भएको छ (Course access expired).`, 'error');
-            } else if (keyData.forceLogoutAt && userLoginTime > 0 && keyData.forceLogoutAt > userLoginTime) {
-              const currentCodes: string[] = JSON.parse(localStorage.getItem('clipzone_active_codes') || '[]');
-              const filteredCodes = currentCodes.filter(c => c !== code);
-              localStorage.setItem('clipzone_active_codes', JSON.stringify(filteredCodes));
-
-              if (keyData.courseId) {
-                const localActivated: string[] = JSON.parse(localStorage.getItem('clipzone_local_activated_courses') || '[]');
-                const updatedActivated = localActivated.filter(id => id !== keyData.courseId);
-                localStorage.setItem('clipzone_local_activated_courses', JSON.stringify(updatedActivated));
-                setActiveCourseIds(updatedActivated);
-              }
-              showToast(`⚠️ तपाईंको सेसन एड्मिनद्वारा लगआउट गरिएको छ (Session logged out by Admin for code ${code})`, 'error');
-            } else if (keyData.activeDeviceId && keyData.activeDeviceId !== deviceId && keyData.activeDeviceId !== '') {
-              // Check if another device ACTUALLY claimed it after this device
-              const localKeysInfo = JSON.parse(localStorage.getItem('clipzone_activated_keys_info') || '[]');
-              const thisKeyInfo = localKeysInfo.find((k: any) => (k.code || k.id) === code);
-              const thisKeyClaimedAt = thisKeyInfo?.claimedAt || userLoginTime || 0;
-              const remoteClaimedAt = keyData.deviceClaimedAt || 0;
-
-              // Only terminate if another device claimed it AFTER this device
-              if (remoteClaimedAt > 0 && thisKeyClaimedAt > 0 && remoteClaimedAt > thisKeyClaimedAt) {
-                const currentCodes: string[] = JSON.parse(localStorage.getItem('clipzone_active_codes') || '[]');
-                const filteredCodes = currentCodes.filter(c => c !== code);
-                localStorage.setItem('clipzone_active_codes', JSON.stringify(filteredCodes));
-
-                if (keyData.courseId) {
-                  const localActivated: string[] = JSON.parse(localStorage.getItem('clipzone_local_activated_courses') || '[]');
-                  const updatedActivated = localActivated.filter(id => id !== keyData.courseId);
-                  localStorage.setItem('clipzone_local_activated_courses', JSON.stringify(updatedActivated));
-                  setActiveCourseIds(updatedActivated);
-                }
-                showToast(`यो डिभाइसको सेसन समाप्त भयो! कोड ${code} अर्को डिभाइसमा एक्टिभ गरिएको छ।`, 'error');
-              } else {
-                // Same student re-opening or refreshed browser: re-sync deviceId to this active device
-                updateDoc(doc(db, 'activation_keys', code), { activeDeviceId: deviceId }).catch(() => {});
-              }
-            }
-          }
-        }, (err) => {
-          console.warn('Realtime key snapshot error:', err);
-        });
-        unsubs.push(unsub);
-      } catch (err) {
-        console.warn('Failed to attach key listener:', err);
+        storedAt = Number(localStorage.getItem('clipzone_keys_verified_at') || 0);
+      } catch {}
+      if (Date.now() - Math.max(lastDeviceCheckAtRef.current, lastUserKeysFetchAtRef.current, storedAt) < 20 * 60 * 1000) {
+        return;
       }
-    });
+      void checkActiveDeviceSessions();
+    }, 20 * 60 * 1000);
 
-    return () => {
-      unsubs.forEach(u => u());
-    };
+    return () => clearInterval(interval);
   }, [activeCodesDepKey]);
 
   // Periodic check for course expirations every 10s and on tab focus
@@ -2159,19 +2105,27 @@ export default function App() {
     const activeCodes: string[] = JSON.parse(localStorage.getItem('clipzone_active_codes') || '[]');
     const userLoginTime = Number(localStorage.getItem('clipzone_session_login_time') || 0);
 
-    // CRITICAL OFFLINE & THROTTLE GUARD:
-    // Retain local courses and avoid redundant repeated reads within 10 min
-    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    // CRITICAL OFFLINE, QUOTA & PERSISTED TTL GUARD:
+    // Retain local courses and avoid redundant repeated reads across reloads within 30 min
+    if ((typeof navigator !== 'undefined' && !navigator.onLine) || isFirestoreQuotaCooldownActive()) {
       if (localActivatedCourses.length > 0) setActiveCourseIds(localActivatedCourses);
       if (localKeysInfo.length > 0) setUserActivationKeys(localKeysInfo);
       return;
     }
-    if (!force && Date.now() - lastUserKeysFetchAtRef.current < 10 * 60 * 1000 && localKeysInfo.length > 0) {
+    let storedVerifiedAt = 0;
+    try {
+      storedVerifiedAt = Number(localStorage.getItem('clipzone_keys_verified_at') || 0);
+    } catch {}
+    const lastVerifiedAt = Math.max(lastUserKeysFetchAtRef.current, storedVerifiedAt);
+    if (!force && Date.now() - lastVerifiedAt < 30 * 60 * 1000 && (localKeysInfo.length > 0 || activeCodes.length === 0)) {
       if (localActivatedCourses.length > 0) setActiveCourseIds(localActivatedCourses);
-      setUserActivationKeys(localKeysInfo);
+      if (localKeysInfo.length > 0) setUserActivationKeys(localKeysInfo);
+      lastUserKeysFetchAtRef.current = lastVerifiedAt;
       return;
     }
-    lastUserKeysFetchAtRef.current = Date.now();
+    const fetchNow = Date.now();
+    lastUserKeysFetchAtRef.current = fetchNow;
+    lastDeviceCheckAtRef.current = fetchNow;
 
     try {
       const deviceId = getOrCreateDeviceId();
@@ -2294,6 +2248,9 @@ export default function App() {
       setUserActivationKeys(verifiedKeys);
       localStorage.setItem('clipzone_activated_keys_info', JSON.stringify(verifiedKeys));
       localStorage.setItem('clipzone_local_activated_courses', JSON.stringify(finalActiveIds));
+      try {
+        localStorage.setItem('clipzone_keys_verified_at', String(Date.now()));
+      } catch {}
       setActiveCourseIds(finalActiveIds);
 
       // Keep student display name synced with the admin-assigned name from primary activation keys
@@ -2317,7 +2274,7 @@ export default function App() {
     }
   };
 
-  const ADMIN_CACHE_TTL_MS = 15 * 60 * 1000;
+  const ADMIN_CACHE_TTL_MS = 30 * 60 * 1000;
   const adminKeysCursorRef = useRef<any>(null);
   const [hasMoreAdminKeys, setHasMoreAdminKeys] = useState(false);
   const [isLoadingMoreAdminKeys, setIsLoadingMoreAdminKeys] = useState(false);
@@ -2483,7 +2440,7 @@ export default function App() {
         void fetchSubAdminsForAdmin(false);
       }
     }
-    if (!mainAdminActive && subAdminSession?.code) {
+    if (!mainAdminActive && subAdminSession?.code && !isFirestoreQuotaCooldownActive()) {
       // Single-doc live watch so Main Admin disable / delete / reassign applies immediately
       const myDeviceId = getOrCreateDeviceId();
       unsubSubAdmins = onSnapshot(doc(db, 'sub_admins', subAdminSession.code), (docSnap) => {
@@ -5087,7 +5044,7 @@ export default function App() {
       return;
     }
 
-    const liveQuery = query(collection(db, 'live_sessions'), orderBy('createdAt', 'desc'), limit(20));
+    const liveQuery = query(collection(db, 'live_sessions'), orderBy('createdAt', 'desc'), limit(15));
     const unsubscribe = onSnapshot(liveQuery, (snapshot) => {
       try {
         const list: LiveSession[] = [];
@@ -5108,7 +5065,7 @@ export default function App() {
     });
 
     return () => unsubscribe();
-  }, [currentView, showAdminDashboard, isAdminActivated, subAdminSession?.status]);
+  }, [currentView, isAdminActivated, subAdminSession?.status]);
 
   // Enrolled course detail hydration: fetches ONLY the enrolled student's course doc(s) via 30-min cache
   // (ensures hidden courses like Ai master class & full video/PDF URLs work with ~1 read instead of reading all courses).
@@ -5167,7 +5124,7 @@ export default function App() {
       return;
     }
     if (!showAdminDashboard || isFirestoreQuotaCooldownActive()) return;
-    if (Date.now() - lastAdminUnreadCheckRef.current < 10 * 60 * 1000) return;
+    if (Date.now() - lastAdminUnreadCheckRef.current < 20 * 60 * 1000) return;
     lastAdminUnreadCheckRef.current = Date.now();
 
     let cancelled = false;
@@ -5206,7 +5163,7 @@ export default function App() {
       return;
     }
     if (!showAdminDashboard || isFirestoreQuotaCooldownActive()) return;
-    if (Date.now() - lastSubUnreadCheckRef.current < 10 * 60 * 1000) return;
+    if (Date.now() - lastSubUnreadCheckRef.current < 20 * 60 * 1000) return;
     lastSubUnreadCheckRef.current = Date.now();
 
     const subProfileId = getSubAdminPublicProfileId(subAdminSession);
@@ -5283,24 +5240,43 @@ export default function App() {
 
   const studentUnreadUid = auth.currentUser?.uid || currentUser?.uid || '';
 
+  const lastStudentUnreadCheckRef = useRef<number>(0);
   useEffect(() => {
     if (isUserAdminSession || !studentUnreadTargetKey || !activeCourseIdsKey) {
       setStudentUnreadCount(0);
       return;
     }
+    if (currentView === 'ask' || isFirestoreQuotaCooldownActive()) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
 
+    let storedAt = 0;
     try {
-      const uid = getOrCreateCourseStudentUid(undefined, studentUnreadUid || undefined);
-      if (!uid) return;
+      storedAt = Number(localStorage.getItem('clipzone_student_unread_checked_at') || 0);
+    } catch {}
+    if (Date.now() - Math.max(lastStudentUnreadCheckRef.current, storedAt) < 10 * 60 * 1000) {
+      return;
+    }
 
-      const fbUid = auth.currentUser?.uid || uid;
-      const studentUnreadQuery = query(
+    const uid = getOrCreateCourseStudentUid(undefined, studentUnreadUid || undefined);
+    if (!uid) return;
+    const fbUid = auth.currentUser?.uid || uid;
+    const now = Date.now();
+    lastStudentUnreadCheckRef.current = now;
+    try {
+      localStorage.setItem('clipzone_student_unread_checked_at', String(now));
+    } catch {}
+
+    let cancelled = false;
+    getDocs(
+      query(
         collection(db, 'support_conversations'),
         where('ownerUid', '==', fbUid),
         where('channelType', '==', 'student_subadmin'),
         limit(10)
-      );
-      const unsub = onSnapshot(studentUnreadQuery, (snapshot) => {
+      )
+    )
+      .then((snapshot) => {
+        if (cancelled) return;
         let totalUnread = 0;
         snapshot.forEach((docSnap) => {
           const data = docSnap.data();
@@ -5309,18 +5285,16 @@ export default function App() {
           }
         });
         setStudentUnreadCount(totalUnread);
-      }, (err) => {
+      })
+      .catch((err) => {
         if (isFirestoreQuotaError(err)) markFirestoreQuotaExceeded();
-        reportFirestoreNonFatal('Student subadmin conversation listener', err);
+        reportFirestoreNonFatal('Student subadmin unread check', err);
       });
 
-      return () => {
-        unsub();
-      };
-    } catch (e) {
-      console.warn('Error setting up student support conversation listener:', e);
-    }
-  }, [isUserAdminSession, studentUnreadTargetKey, activeCourseIdsKey, studentUnreadUid]);
+    return () => {
+      cancelled = true;
+    };
+  }, [isUserAdminSession, studentUnreadTargetKey, activeCourseIdsKey, studentUnreadUid, currentView]);
 
   // PWA Installation states
   const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
