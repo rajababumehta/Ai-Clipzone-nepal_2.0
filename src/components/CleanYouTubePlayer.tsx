@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 
 interface CleanYouTubePlayerProps {
   videoUrl: string;
@@ -26,6 +26,21 @@ export const CleanYouTubePlayer: React.FC<CleanYouTubePlayerProps> = ({
   iframeId,
 }) => {
   const ytId = useMemo(() => extractYouTubeId(videoUrl), [videoUrl]);
+  const [copyBlockedMsg, setCopyBlockedMsg] = useState(false);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) clearTimeout(timerRef.current);
+    };
+  }, []);
+
+  const handleBlockCopy = (e: React.SyntheticEvent) => {
+    e.preventDefault();
+    setCopyBlockedMsg(true);
+    if (timerRef.current) clearTimeout(timerRef.current);
+    timerRef.current = setTimeout(() => setCopyBlockedMsg(false), 2000);
+  };
 
   const embedSrc = useMemo(() => {
     if (!ytId) return videoUrl;
@@ -60,20 +75,30 @@ export const CleanYouTubePlayer: React.FC<CleanYouTubePlayerProps> = ({
   }
 
   // Official, unobstructed YouTube embedded player (100% compliant with YouTube ToS & Google Play policy)
+  // Note: clipboard-write is intentionally omitted from iframe allow list.
   if (variant === 'fullscreen') {
     return (
       <div
         className="relative w-full h-full bg-black flex flex-col select-none"
-        onContextMenu={(e) => e.preventDefault()}
-        onCopy={(e) => e.preventDefault()}
-        onDragStart={(e) => e.preventDefault()}
+        onContextMenu={handleBlockCopy}
+        onCopy={handleBlockCopy}
+        onDragStart={handleBlockCopy}
       >
-        {watermarkText && (
-          <div className="w-full shrink-0 bg-zinc-950 border-b border-zinc-800/80 px-3 py-1.5 flex items-center justify-center">
+        {(watermarkText || copyBlockedMsg) && (
+          <div className="w-full shrink-0 bg-zinc-950 border-b border-zinc-800/80 px-3 py-1.5 flex items-center justify-between gap-2">
             <p className="text-[10px] text-slate-300 font-mono font-bold flex items-center gap-1.5 truncate">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
-              <span className="truncate">{watermarkText}</span>
+              {watermarkText && (
+                <>
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
+                  <span className="truncate">{watermarkText}</span>
+                </>
+              )}
             </p>
+            {copyBlockedMsg && (
+              <span className="text-[10px] text-rose-400 font-bold whitespace-nowrap shrink-0" role="alert">
+                Unable to copy
+              </span>
+            )}
           </div>
         )}
         <div className="relative flex-1 min-h-0 w-full flex items-center justify-center bg-black">
@@ -82,7 +107,7 @@ export const CleanYouTubePlayer: React.FC<CleanYouTubePlayerProps> = ({
             src={embedSrc}
             title={title}
             className="w-full h-full border-0"
-            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+            allow="accelerometer; autoplay; encrypted-media; gyroscope; picture-in-picture; web-share"
             referrerPolicy="strict-origin-when-cross-origin"
             allowFullScreen
           />
@@ -94,9 +119,9 @@ export const CleanYouTubePlayer: React.FC<CleanYouTubePlayerProps> = ({
   return (
     <div
       className="relative w-full h-full bg-black flex flex-col select-none"
-      onContextMenu={(e) => e.preventDefault()}
-      onCopy={(e) => e.preventDefault()}
-      onDragStart={(e) => e.preventDefault()}
+      onContextMenu={handleBlockCopy}
+      onCopy={handleBlockCopy}
+      onDragStart={handleBlockCopy}
     >
       <div className="relative flex-1 min-h-0 w-full bg-black">
         <iframe
@@ -104,22 +129,33 @@ export const CleanYouTubePlayer: React.FC<CleanYouTubePlayerProps> = ({
           src={embedSrc}
           title={title}
           className="w-full h-full border-0"
-          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+          allow="accelerometer; autoplay; encrypted-media; gyroscope; picture-in-picture; web-share"
           referrerPolicy="strict-origin-when-cross-origin"
           allowFullScreen
         />
       </div>
-      {watermarkText && (
+      {(watermarkText || copyBlockedMsg) && (
         <div className="w-full shrink-0 bg-zinc-950/95 border-t border-zinc-800/80 px-3 py-1 flex items-center justify-between gap-2">
           <p className="text-[10px] text-slate-400 font-mono font-bold flex items-center gap-1.5 truncate">
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
-            <span className="truncate">{watermarkText}</span>
+            {watermarkText && (
+              <>
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
+                <span className="truncate">{watermarkText}</span>
+              </>
+            )}
           </p>
-          <span className="text-[10px] text-zinc-500 font-semibold whitespace-nowrap shrink-0">
-            Powered by YouTube
-          </span>
+          {copyBlockedMsg ? (
+            <span className="text-[10px] text-rose-400 font-bold whitespace-nowrap shrink-0" role="alert">
+              Unable to copy
+            </span>
+          ) : (
+            <span className="text-[10px] text-zinc-500 font-semibold whitespace-nowrap shrink-0">
+              Powered by YouTube
+            </span>
+          )}
         </div>
       )}
     </div>
   );
 };
+
