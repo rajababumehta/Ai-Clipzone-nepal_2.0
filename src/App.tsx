@@ -107,6 +107,8 @@ import { LiveSessionsPanel, SaveLiveSessionInput } from './components/LiveSessio
 import { CourseEnrollPage } from './components/CourseEnrollPage';
 import { CleanYouTubePlayer } from './components/CleanYouTubePlayer';
 import { LegalPagesView, LegalPageType } from './components/LegalPagesView';
+import { copyCourseLinkToClipboard, getCourseSharePath } from './utils/courseLink';
+import { findCourseBySlug, parsePathnameToRoute } from './utils/seoRouting';
 import { showNativeNotification, isNotificationSupported } from './utils/notifications';
 import { getDirectPdfViewerUrl, getDirectPdfDownloadUrl } from './pdfUtils';
 import { estimateJsonByteSize } from './utils/chatMedia';
@@ -4143,14 +4145,30 @@ export default function App() {
   const [selectedCourse, setSelectedCourse] = useState<Course | null>(null);
   const [enrollCourse, setEnrollCourse] = useState<Course | null>(null);
 
-  // Open dedicated Course Enroll & QR Payment verification page
+  // Open dedicated Course Enroll & QR Payment verification page (updates URL to /courses/:slug with 0 reads)
   const handleEnrollCourse = (course: Course) => {
     setSelectedCourse(null);
     setShowQrModal(false);
     setEnrollCourse(course);
     setCurrentView('enroll');
+    try {
+      const targetPath = getCourseSharePath(course);
+      if (window.location.pathname !== targetPath) {
+        window.history.pushState({ view: 'enroll', courseId: course.id }, '', targetPath);
+      }
+    } catch {}
     window.scrollTo({ top: 0, behavior: 'auto' });
   };
+
+  // Copy individual shareable course link (0 Firestore reads)
+  const handleCopyCourseLink = useCallback(async (course: Course) => {
+    const copied = await copyCourseLinkToClipboard(course);
+    if (copied) {
+      showToast('Course link copied! यो कोर्सको लिंक कपी भयो।', 'success');
+    } else {
+      showToast('लिंक कपी गर्न सकिएन।', 'error');
+    }
+  }, [showToast]);
 
   // Free Course Enrollment: capture compulsory Name & Phone, activate course immediately, and open Classroom
   const handleFreeEnrollComplete = async (
@@ -4344,6 +4362,44 @@ export default function App() {
     setCurrentView(page);
     window.scrollTo({ top: 0, behavior: 'auto' });
   }, []);
+
+  // Zero-read client deep-link resolver for shared /courses/:slug links (strictly uses cached courses state)
+  const handledInitialCourseSlugRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (typeof window === 'undefined' || courses.length === 0) return;
+    const parsed = parsePathnameToRoute(window.location.pathname);
+    if (parsed.view !== 'course-detail' || !parsed.slug) return;
+    if (handledInitialCourseSlugRef.current === parsed.slug) return;
+    const matched = findCourseBySlug(courses, parsed.slug);
+    if (!matched) return;
+    handledInitialCourseSlugRef.current = parsed.slug;
+    setSelectedCourse(null);
+    setShowQrModal(false);
+    setEnrollCourse(matched);
+    setCurrentView('enroll');
+  }, [courses]);
+
+  // Keep browser Back button synced cleanly between /courses/:slug and / (0 Firestore reads)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onPopState = () => {
+      const parsed = parsePathnameToRoute(window.location.pathname);
+      if (parsed.view === 'course-detail' && parsed.slug) {
+        const matched = findCourseBySlug(courses, parsed.slug);
+        if (matched) {
+          setEnrollCourse(matched);
+          setCurrentView('enroll');
+          return;
+        }
+      }
+      if (parsed.view === 'home' || parsed.view === 'courses') {
+        setEnrollCourse(null);
+        setCurrentView('home');
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [courses]);
   const handleClearLocalStudentData = useCallback(() => {
     try {
       [
@@ -6431,6 +6487,11 @@ export default function App() {
             onBack={() => {
               setEnrollCourse(null);
               setCurrentView('home');
+              try {
+                if (window.location.pathname.startsWith('/courses/')) {
+                  window.history.pushState({ view: 'home' }, '', '/');
+                }
+              } catch {}
               window.scrollTo({ top: 0, behavior: 'auto' });
             }}
             onFreeEnrollComplete={handleFreeEnrollComplete}
@@ -6438,6 +6499,11 @@ export default function App() {
             onOpenActivationCode={() => {
               setEnrollCourse(null);
               setCurrentView('home');
+              try {
+                if (window.location.pathname.startsWith('/courses/')) {
+                  window.history.pushState({ view: 'home' }, '', '/');
+                }
+              } catch {}
               setActivationCodeInput('');
               setShowCodeInputModal(true);
             }}
@@ -8153,6 +8219,17 @@ export default function App() {
                             Enroll & Activate Course
                           </button>
                         )}
+
+                        {/* Individual Shareable Course Link Copy Button (0 Firestore reads) */}
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyCourseLink(course)}
+                          className="bg-zinc-900 hover:bg-zinc-800 text-zinc-200 p-3.5 rounded-2xl transition cursor-pointer font-sans border border-zinc-700/90 shrink-0 active:scale-95"
+                          title="Copy Course Link"
+                          aria-label={`Copy link for ${course.title}`}
+                        >
+                          <Share2 className="w-4 h-4" />
+                        </button>
 
                         {/* Main Admin Inline Controls (Sub-Admins manage Videos & PDFs directly on Course Page) */}
                         {isMainAdmin && (

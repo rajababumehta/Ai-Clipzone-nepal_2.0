@@ -43,6 +43,7 @@ import { DEFAULT_PAYMENT_CONFIG, DEFAULT_SITE_SETTINGS, FAQS as INITIAL_DEFAULT_
 import { AdminNotificationsTab } from './AdminNotificationsTab';
 import { AdminAskTab } from './AdminAskTab';
 import { AdminSubAdminsTab } from './AdminSubAdminsTab';
+import { copyCourseLinkToClipboard } from '../utils/courseLink';
 import { LiveSessionsPanel, SaveLiveSessionInput } from './LiveSessionsPanel';
 import {
   BLOGGER_URL_PLACEHOLDER,
@@ -3469,6 +3470,21 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                               <BookOpen className="w-3 h-3" /> Course Page (Videos &amp; PDFs)
                             </button>
                           )}
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const copied = await copyCourseLinkToClipboard(course);
+                              if (copied) {
+                                showToast('Course link copied! यो कोर्सको लिंक कपी भयो।', 'success');
+                              } else {
+                                showToast('लिंक कपी गर्न सकिएन।', 'error');
+                              }
+                            }}
+                            className="bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-bold px-2.5 py-1 rounded-lg text-[10px] transition cursor-pointer flex items-center gap-1"
+                            title="Copy direct course link"
+                          >
+                            <Copy className="w-3 h-3" /> Copy Link
+                          </button>
                           <button
                             type="button"
                             onClick={() => {

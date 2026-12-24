@@ -4,8 +4,10 @@ import {
   ArrowLeft,
   ArrowRight,
   CalendarX,
+  Check,
   CreditCard,
   KeyRound,
+  Link2,
   Mail,
   Phone,
   ShieldCheck,
@@ -19,6 +21,7 @@ import {
   formatRegistrationCloseDate,
   isCourseRegistrationClosed,
 } from '../utils/courseRegistration';
+import { copyCourseLinkToClipboard } from '../utils/courseLink';
 
 interface CourseEnrollPageProps {
   course: Course;
@@ -63,6 +66,7 @@ export const CourseEnrollPage: React.FC<CourseEnrollPageProps> = ({
   showToast,
 }) => {
   const qrCanvasRef = useRef<HTMLCanvasElement>(null);
+  const [linkCopied, setLinkCopied] = useState(false);
 
   const isFreeCourse = Boolean(
     course.isFree ||
@@ -286,6 +290,29 @@ export const CourseEnrollPage: React.FC<CourseEnrollPageProps> = ({
               {isRegistrationClosed ? 'Closed' : isFreeCourse ? 'FREE' : isAppMode ? 'Code Required' : course.price}
             </span>
           </div>
+
+          <button
+            type="button"
+            onClick={async () => {
+              const copied = await copyCourseLinkToClipboard(course);
+              if (copied) {
+                setLinkCopied(true);
+                showToast('Course link copied! यो कोर्सको लिंक कपी भयो।', 'success');
+                setTimeout(() => setLinkCopied(false), 1800);
+              } else {
+                showToast('लिंक कपी गर्न सकिएन।', 'error');
+              }
+            }}
+            aria-label="Copy course link"
+            title="Copy course link"
+            className={`min-h-[44px] min-w-[44px] rounded-xl border flex items-center justify-center transition cursor-pointer shrink-0 active:scale-95 ${
+              linkCopied
+                ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-400'
+                : 'bg-zinc-950 border-zinc-800/90 hover:border-zinc-700 hover:bg-zinc-900 text-zinc-200'
+            }`}
+          >
+            {linkCopied ? <Check className="w-4 h-4" /> : <Link2 className="w-4 h-4" />}
+          </button>
         </div>
 
         {isAppMode && !isFreeCourse ? (
