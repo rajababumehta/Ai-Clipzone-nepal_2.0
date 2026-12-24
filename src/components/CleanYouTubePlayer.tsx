@@ -62,7 +62,12 @@ export const CleanYouTubePlayer: React.FC<CleanYouTubePlayerProps> = ({
   // Official, unobstructed YouTube embedded player (100% compliant with YouTube ToS & Google Play policy)
   if (variant === 'fullscreen') {
     return (
-      <div className="relative w-full h-full bg-black flex flex-col">
+      <div
+        className="relative w-full h-full bg-black flex flex-col select-none"
+        onContextMenu={(e) => e.preventDefault()}
+        onCopy={(e) => e.preventDefault()}
+        onDragStart={(e) => e.preventDefault()}
+      >
         {watermarkText && (
           <div className="w-full shrink-0 bg-zinc-950 border-b border-zinc-800/80 px-3 py-1.5 flex items-center justify-center">
             <p className="text-[10px] text-slate-300 font-mono font-bold flex items-center gap-1.5 truncate">
@@ -87,7 +92,12 @@ export const CleanYouTubePlayer: React.FC<CleanYouTubePlayerProps> = ({
   }
 
   return (
-    <div className="relative w-full h-full bg-black flex flex-col">
+    <div
+      className="relative w-full h-full bg-black flex flex-col select-none"
+      onContextMenu={(e) => e.preventDefault()}
+      onCopy={(e) => e.preventDefault()}
+      onDragStart={(e) => e.preventDefault()}
+    >
       <div className="relative flex-1 min-h-0 w-full bg-black">
         <iframe
           id={iframeId}

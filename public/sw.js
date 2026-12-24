@@ -1,6 +1,8 @@
 // HamroLms - High-Speed PWA Service Worker
-const CACHE_NAME = 'hamrolms-pwa-v46';
+const CACHE_NAME = 'hamrolms-pwa-v47';
+const OFFLINE_URL = '/offline.html';
 const STATIC_ASSETS = [
+  OFFLINE_URL,
   '/manifest.json',
   '/logo.webp',
   '/institute-logo.webp',
@@ -27,28 +29,40 @@ const STATIC_ASSETS = [
   '/widget-template.json'
 ];
 
-// 1. Install Event: Pre-cache static icon/manifest assets & activate immediately
+// 1. Install Event: Pre-cache offline fallback & static assets reliably, then activate immediately
 self.addEventListener('install', (event) => {
   self.skipWaiting();
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => {
-      return cache.addAll(STATIC_ASSETS).catch(() => {});
+    caches.open(CACHE_NAME).then(async (cache) => {
+      await Promise.allSettled(
+        STATIC_ASSETS.map((asset) =>
+          cache.add(new Request(asset, { cache: 'reload' })).catch(() => {})
+        )
+      );
     })
   );
 });
 
-// 2. Activate Event: Clean ALL old cache versions & take immediate control
+// 2. Activate Event: Clean ALL old cache versions, enable navigation preload & take immediate control
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches.keys().then((cacheNames) => {
-      return Promise.all(
+    (async () => {
+      const cacheNames = await caches.keys();
+      await Promise.all(
         cacheNames.map((cache) => {
           if (cache !== CACHE_NAME) {
             return caches.delete(cache);
           }
+          return undefined;
         })
       );
-    }).then(() => self.clients.claim())
+      if ('navigationPreload' in self.registration) {
+        try {
+          await self.registration.navigationPreload.enable();
+        } catch {}
+      }
+      await self.clients.claim();
+    })()
   );
 });
 
@@ -60,7 +74,7 @@ self.addEventListener('fetch', (event) => {
 
   if (!url.protocol.startsWith('http')) return;
   if (url.origin !== location.origin) return;
-  if (url.hostname === 'localhost' || url.hostname === '127.0.0.1' || url.hostname.startsWith('ais-dev-')) return;
+  if (url.hostname.startsWith('ais-dev-')) return;
   const isPublicMediaApi = url.pathname.startsWith('/api/media/');
   if (url.pathname.startsWith('/api/') && !isPublicMediaApi) return;
   if (
@@ -111,7 +125,25 @@ self.addEventListener('fetch', (event) => {
 
   if (isNavigation) {
     event.respondWith(
-      fetch(event.request, { cache: 'no-store' }).catch(() => Response.error())
+      (async () => {
+        try {
+          const preloadResponse = await event.preloadResponse;
+          if (preloadResponse) {
+            return preloadResponse;
+          }
+          return await fetch(event.request, { cache: 'no-store' });
+        } catch {
+          const cache = await caches.open(CACHE_NAME);
+          const offlineFallback = await cache.match(OFFLINE_URL);
+          if (offlineFallback) {
+            return offlineFallback;
+          }
+          return new Response(
+            '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Offline - HamroLms</title></head><body style="background:#000;color:#fff;font-family:sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;text-align:center"><div><h1>Offline</h1><p>Please check your internet connection.</p></div></body></html>',
+            { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
+          );
+        }
+      })()
     );
     return;
   }
