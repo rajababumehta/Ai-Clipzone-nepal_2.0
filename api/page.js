@@ -28,7 +28,15 @@ export default async function handler(req, res) {
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.setHeader(
       'Cache-Control',
-      'no-store, no-cache, must-revalidate, proxy-revalidate'
+      statusCode === 200
+        ? 'public, max-age=120, s-maxage=21600, stale-while-revalidate=86400'
+        : 'public, max-age=60, s-maxage=300'
+    );
+    res.setHeader(
+      'CDN-Cache-Control',
+      statusCode === 200
+        ? 'public, s-maxage=21600, stale-while-revalidate=86400'
+        : 'public, s-maxage=300'
     );
     res.end(html);
   } catch {

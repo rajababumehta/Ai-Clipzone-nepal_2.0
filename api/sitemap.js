@@ -12,7 +12,8 @@ export default async function handler(req, res) {
     const xml = await generateSitemapXml(origin);
     res.statusCode = 200;
     res.setHeader('Content-Type', 'application/xml; charset=utf-8');
-    res.setHeader('Cache-Control', 'public, max-age=1800, s-maxage=3600, stale-while-revalidate=86400');
+    res.setHeader('Cache-Control', 'public, max-age=3600, s-maxage=86400, stale-while-revalidate=86400');
+    res.setHeader('CDN-Cache-Control', 'public, s-maxage=86400, stale-while-revalidate=86400');
     res.end(xml);
   } catch {
     const fallbackXml = buildSitemapXmlFromCatalog(origin, SEED_COURSES, CORE_INSTRUCTORS);

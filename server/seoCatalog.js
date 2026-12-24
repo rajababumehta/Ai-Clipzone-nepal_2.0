@@ -657,7 +657,7 @@ function mergePublicInstructors(courses, subAdmins) {
   return Array.from(bySlug.values());
 }
 
-const CATALOG_CACHE_TTL_MS = 7_200_000;
+const CATALOG_CACHE_TTL_MS = 21_600_000;
 const QUOTA_COOLDOWN_MS = 1_800_000;
 let cachedCatalogSnapshot = null;
 let cachedCatalogAt = 0;
@@ -1300,6 +1300,21 @@ export async function fetchPublicCatalogSnapshot(opts = {}) {
   if (now < quotaBlockedUntil) {
     return cachedCatalogSnapshot || buildFallbackCatalogSnapshot();
   }
+  if (!forceFresh) {
+    const freshLocal = readLocalSnapshotSafe();
+    if (
+      freshLocal &&
+      typeof freshLocal.updatedAt === 'number' &&
+      now - freshLocal.updatedAt < CATALOG_CACHE_TTL_MS &&
+      Array.isArray(freshLocal.courses) &&
+      freshLocal.courses.length > 0
+    ) {
+      const snap = buildFallbackCatalogSnapshot();
+      cachedCatalogSnapshot = snap;
+      cachedCatalogAt = freshLocal.updatedAt;
+      return snap;
+    }
+  }
   if (!forceFresh && inflightCatalogPromise) {
     return inflightCatalogPromise;
   }
@@ -1348,6 +1363,40 @@ export async function fetchPublicCatalogSnapshot(opts = {}) {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             structuredQuery: {
+              select: {
+                fields: [
+                  { fieldPath: 'id' },
+                  { fieldPath: 'slug' },
+                  { fieldPath: 'title' },
+                  { fieldPath: 'seoTitle' },
+                  { fieldPath: 'seoDescription' },
+                  { fieldPath: 'overview' },
+                  { fieldPath: 'message' },
+                  { fieldPath: 'category' },
+                  { fieldPath: 'level' },
+                  { fieldPath: 'price' },
+                  { fieldPath: 'amount' },
+                  { fieldPath: 'isFree' },
+                  { fieldPath: 'isPopular' },
+                  { fieldPath: 'popularText' },
+                  { fieldPath: 'order' },
+                  { fieldPath: 'language' },
+                  { fieldPath: 'instructorSlug' },
+                  { fieldPath: 'instructorName' },
+                  { fieldPath: 'includeCertificate' },
+                  { fieldPath: 'includeLive' },
+                  { fieldPath: 'registrationCloseDate' },
+                  { fieldPath: 'learn' },
+                  { fieldPath: 'videos' },
+                  { fieldPath: 'pdfs' },
+                  { fieldPath: 'paymentConfig' },
+                  { fieldPath: 'image' },
+                  { fieldPath: 'isHidden' },
+                  { fieldPath: 'hidden' },
+                  { fieldPath: 'status' },
+                  { fieldPath: 'updatedAt' },
+                ],
+              },
               from: [{ collectionId: 'courses' }],
               limit: 50,
             },
@@ -1934,6 +1983,14 @@ function resolveBrowserImgSrc(img, fallbackPath = '/institute-logo-512.webp') {
 export async function injectRouteSeoMeta(html, pathname, origin = DEFAULT_PUBLIC_ORIGIN) {
   const parsed = parsePathnameToRoute(pathname);
   const dict = SEO_LOCALE_TEXT[parsed.locale] || SEO_LOCALE_TEXT.en;
+  const isStaticInfoRoute =
+    parsed.view === 'privacy-policy' ||
+    parsed.view === 'terms' ||
+    parsed.view === 'refund-policy' ||
+    parsed.view === 'cookies-policy' ||
+    parsed.view === 'about-us' ||
+    parsed.view === 'delete-account';
+
   const {
     courses,
     instructors,
@@ -1947,7 +2004,7 @@ export async function injectRouteSeoMeta(html, pathname, origin = DEFAULT_PUBLIC
     faqs,
     liveSessions,
     liveFetched,
-  } = await fetchPublicCatalogSnapshot();
+  } = isStaticInfoRoute ? buildFallbackCatalogSnapshot() : await fetchPublicCatalogSnapshot();
 
   let statusCode = 200;
   let title = dict.homeTitle;

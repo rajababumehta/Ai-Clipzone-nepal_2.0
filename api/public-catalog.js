@@ -39,14 +39,14 @@ export default async function handler(req, res) {
     if (forceFresh) {
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     } else if (catalog.liveFetched && !catalog.quotaCooldownActive) {
-      res.setHeader('Cache-Control', 'public, max-age=600, s-maxage=3600, stale-while-revalidate=86400');
-      res.setHeader('CDN-Cache-Control', 'public, s-maxage=3600, stale-while-revalidate=86400');
+      res.setHeader('Cache-Control', 'public, max-age=600, s-maxage=21600, stale-while-revalidate=86400');
+      res.setHeader('CDN-Cache-Control', 'public, s-maxage=21600, stale-while-revalidate=86400');
     } else if (hasCourses) {
-      res.setHeader('Cache-Control', 'public, max-age=600, s-maxage=3600, stale-while-revalidate=86400');
-      res.setHeader('CDN-Cache-Control', 'public, s-maxage=3600, stale-while-revalidate=86400');
+      res.setHeader('Cache-Control', 'public, max-age=600, s-maxage=21600, stale-while-revalidate=86400');
+      res.setHeader('CDN-Cache-Control', 'public, s-maxage=21600, stale-while-revalidate=86400');
     } else {
-      res.setHeader('Cache-Control', 'public, max-age=120, s-maxage=300, stale-while-revalidate=900');
-      res.setHeader('CDN-Cache-Control', 'public, s-maxage=300, stale-while-revalidate=900');
+      res.setHeader('Cache-Control', 'public, max-age=120, s-maxage=600, stale-while-revalidate=1800');
+      res.setHeader('CDN-Cache-Control', 'public, s-maxage=600, stale-while-revalidate=1800');
     }
     res.end(
       JSON.stringify({
