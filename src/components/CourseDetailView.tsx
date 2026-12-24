@@ -9,6 +9,8 @@ import {
   Clock,
   Layers,
   Lock,
+  Share2,
+  ShieldCheck,
   Sparkles,
   UserCheck,
   Zap,
@@ -24,9 +26,14 @@ interface CourseDetailViewProps {
   locale: SupportedLocale;
   isEnrolled: boolean;
   isCourseFree: boolean;
+  isAppMode?: boolean;
   onNavigatePath: (cleanPath: string) => void;
   onEnrollCourse: (course: Course) => void;
   onGoToClassroom: (courseId: string) => void;
+  onOpenActivationCode?: () => void;
+  onCopyCourseLink?: (course: Course) => void;
+  onOpenCourseDetails?: (course: Course) => void;
+  onOpenInstructor?: (slug: string) => void;
 }
 
 export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
@@ -36,9 +43,14 @@ export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
   locale,
   isEnrolled,
   isCourseFree,
+  isAppMode = false,
   onNavigatePath,
   onEnrollCourse,
   onGoToClassroom,
+  onOpenActivationCode,
+  onCopyCourseLink,
+  onOpenCourseDetails,
+  onOpenInstructor,
 }) => {
   const t = getLocaleDict(locale);
   const videos = Array.isArray(course.videos) ? course.videos : [];
@@ -161,16 +173,20 @@ export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
                 <>
                   <span>
                     Instructor:{' '}
-                    <a
-                      href={buildLocalizedPath(`/instructors/${instructor.slug}`, locale)}
-                      onClick={(e) => {
-                        e.preventDefault();
-                        onNavigatePath(`/instructors/${instructor.slug}`);
-                      }}
-                      className="text-blue-400 hover:underline font-bold"
-                    >
-                      {instructor.name}
-                    </a>
+                    {onOpenInstructor ? (
+                      <a
+                        href={buildLocalizedPath(`/instructors/${instructor.slug}`, locale)}
+                        onClick={(e) => {
+                          e.preventDefault();
+                          onOpenInstructor(instructor.slug);
+                        }}
+                        className="text-blue-400 hover:underline font-bold"
+                      >
+                        {instructor.name}
+                      </a>
+                    ) : (
+                      <span className="text-zinc-200 font-bold">{instructor.name}</span>
+                    )}
                   </span>
                   <span>•</span>
                 </>
@@ -197,25 +213,49 @@ export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
               </span>
             </div>
 
-            {isEnrolled ? (
-              <button
-                type="button"
-                onClick={() => onGoToClassroom(course.id)}
-                className="px-6 py-3.5 rounded-2xl bg-blue-600 hover:bg-blue-500 text-white font-black text-sm flex items-center gap-2 transition cursor-pointer shadow-lg shadow-blue-500/20"
-              >
-                <span>{t.goToCourseBtn}</span>
-                <ArrowRight className="w-4 h-4" />
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => onEnrollCourse(course)}
-                className="px-6 py-3.5 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 text-zinc-950 font-black text-sm flex items-center gap-2 transition cursor-pointer shadow-lg shadow-emerald-500/20"
-              >
-                <Zap className="w-4 h-4 fill-zinc-950" />
-                <span>{t.enrollBtn}</span>
-              </button>
-            )}
+            <div className="flex flex-wrap items-center gap-2.5">
+              {isEnrolled ? (
+                <button
+                  type="button"
+                  onClick={() => onGoToClassroom(course.id)}
+                  className="px-6 py-3.5 rounded-2xl bg-blue-600 hover:bg-blue-500 text-white font-black text-sm flex items-center gap-2 transition cursor-pointer shadow-lg shadow-blue-500/20"
+                >
+                  <span>{t.goToCourseBtn}</span>
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+              ) : isAppMode && !isCourseFree && onOpenActivationCode ? (
+                <button
+                  type="button"
+                  onClick={onOpenActivationCode}
+                  className="px-6 py-3.5 rounded-2xl bg-blue-600 hover:bg-blue-500 text-white font-black text-sm flex items-center gap-2 transition cursor-pointer shadow-lg shadow-blue-500/20"
+                >
+                  <ShieldCheck className="w-4 h-4" />
+                  <span>Activate with Code</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => onEnrollCourse(course)}
+                  className="px-6 py-3.5 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 text-zinc-950 font-black text-sm flex items-center gap-2 transition cursor-pointer shadow-lg shadow-emerald-500/20"
+                >
+                  <Zap className="w-4 h-4 fill-zinc-950" />
+                  <span>{t.enrollBtn}</span>
+                </button>
+              )}
+
+              {onCopyCourseLink && (
+                <button
+                  type="button"
+                  onClick={() => onCopyCourseLink(course)}
+                  className="px-4 py-3.5 rounded-2xl bg-zinc-900 hover:bg-zinc-800 text-zinc-100 border border-zinc-700 font-bold text-xs flex items-center gap-2 transition cursor-pointer active:scale-95"
+                  title="Copy Course Link"
+                  aria-label={`Copy share link for ${course.title}`}
+                >
+                  <Share2 className="w-4 h-4" />
+                  <span>Copy Link</span>
+                </button>
+              )}
+            </div>
           </div>
         </div>
       </header>
@@ -372,17 +412,19 @@ export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
                 </div>
               </div>
               <p className="text-xs text-zinc-400 leading-relaxed">{instructor.bio}</p>
-              <a
-                href={buildLocalizedPath(`/instructors/${instructor.slug}`, locale)}
-                onClick={(e) => {
-                  e.preventDefault();
-                  onNavigatePath(`/instructors/${instructor.slug}`);
-                }}
-                className="inline-flex items-center gap-1.5 text-xs font-bold text-blue-400 hover:text-blue-300 transition"
-              >
-                <span>View Full Instructor Profile</span>
-                <ArrowRight className="w-3.5 h-3.5" />
-              </a>
+              {onOpenInstructor && (
+                <a
+                  href={buildLocalizedPath(`/instructors/${instructor.slug}`, locale)}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    onOpenInstructor(instructor.slug);
+                  }}
+                  className="inline-flex items-center gap-1.5 text-xs font-bold text-blue-400 hover:text-blue-300 transition"
+                >
+                  <span>View Full Instructor Profile</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </a>
+              )}
             </section>
           )}
         </aside>
@@ -402,7 +444,11 @@ export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
                   href={rcHref}
                   onClick={(e) => {
                     e.preventDefault();
-                    onNavigatePath(`/courses/${rcSlug}`);
+                    if (onOpenCourseDetails) {
+                      onOpenCourseDetails(rc);
+                    } else {
+                      onNavigatePath(`/courses/${rcSlug}`);
+                    }
                   }}
                   className="flex items-center justify-between gap-3 p-3.5 rounded-2xl bg-zinc-950 border border-zinc-800 hover:border-blue-500/40 transition group"
                 >

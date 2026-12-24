@@ -105,8 +105,10 @@ import { NotificationPromptModal } from './components/NotificationPromptModal';
 import { NotificationCenterModal } from './components/NotificationCenterModal';
 import { LiveSessionsPanel, SaveLiveSessionInput } from './components/LiveSessionsPanel';
 import { CourseEnrollPage } from './components/CourseEnrollPage';
+import { CourseDetailView } from './components/CourseDetailView';
 import { CleanYouTubePlayer } from './components/CleanYouTubePlayer';
 import { LegalPagesView, LegalPageType } from './components/LegalPagesView';
+import { buildPublicInstructors, resolveCourseInstructor } from './data/instructors';
 import { copyCourseLinkToClipboard, getCourseSharePath } from './utils/courseLink';
 import { findCourseBySlug, parsePathnameToRoute } from './utils/seoRouting';
 import { showNativeNotification, isNotificationSupported } from './utils/notifications';
@@ -4139,14 +4141,32 @@ export default function App() {
     }
   };
 
-  // Course details modal state & dedicated Enroll page state
+  // Course details modal state, dedicated Course Details page state, & Enroll page state
   const [selectedCourse, setSelectedCourse] = useState<Course | null>(null);
+  const [detailCourse, setDetailCourse] = useState<Course | null>(null);
   const [enrollCourse, setEnrollCourse] = useState<Course | null>(null);
+
+  // Open dedicated Course Details view directly from cached data (0 Firestore reads)
+  const handleOpenCourseDetails = useCallback((course: Course) => {
+    setSelectedCourse(null);
+    setShowQrModal(false);
+    setEnrollCourse(null);
+    setDetailCourse(course);
+    setCurrentView('course-detail');
+    try {
+      const targetPath = getCourseSharePath(course);
+      if (window.location.pathname !== targetPath) {
+        window.history.pushState({ view: 'course-detail', courseId: course.id }, '', targetPath);
+      }
+    } catch {}
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }, []);
 
   // Open dedicated Course Enroll & QR Payment verification page (updates URL to /courses/:slug with 0 reads)
   const handleEnrollCourse = (course: Course) => {
     setSelectedCourse(null);
     setShowQrModal(false);
+    setDetailCourse(null);
     setEnrollCourse(course);
     setCurrentView('enroll');
     try {
@@ -4344,7 +4364,7 @@ export default function App() {
   }, [showToast]);
   const [pageVideoIndexes, setPageVideoIndexes] = useState<Record<string, number>>({});
   const [showAllCoursesAnyway, setShowAllCoursesAnyway] = useState(false);
-  const [currentView, setCurrentView] = useState<'home' | 'classroom' | 'course-live' | 'live' | 'ask' | 'account' | 'enroll' | LegalPageType>(() => {
+  const [currentView, setCurrentView] = useState<'home' | 'classroom' | 'course-live' | 'live' | 'ask' | 'account' | 'course-detail' | 'enroll' | LegalPageType>(() => {
     try {
       const p = (window.location.pathname || '').replace(/\/+$/, '').toLowerCase();
       if (p.endsWith('/privacy-policy')) return 'privacy-policy';
@@ -4361,7 +4381,7 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'auto' });
   }, []);
 
-  // Zero-read client deep-link resolver for shared /courses/:slug links (strictly uses cached courses state)
+  // Zero-read client deep-link resolver for shared /courses/:slug links (opens Course Details directly from cache)
   const handledInitialCourseSlugRef = useRef<string | null>(null);
   useEffect(() => {
     if (typeof window === 'undefined' || courses.length === 0) return;
@@ -4373,8 +4393,9 @@ export default function App() {
     handledInitialCourseSlugRef.current = parsed.slug;
     setSelectedCourse(null);
     setShowQrModal(false);
-    setEnrollCourse(matched);
-    setCurrentView('enroll');
+    setEnrollCourse(null);
+    setDetailCourse(matched);
+    setCurrentView('course-detail');
   }, [courses]);
 
   const enteredNativeFullscreenRef = useRef<boolean>(false);
@@ -4430,12 +4451,14 @@ export default function App() {
       if (parsed.view === 'course-detail' && parsed.slug) {
         const matched = findCourseBySlug(courses, parsed.slug);
         if (matched) {
-          setEnrollCourse(matched);
-          setCurrentView('enroll');
+          setEnrollCourse(null);
+          setDetailCourse(matched);
+          setCurrentView('course-detail');
           return;
         }
       }
       if (parsed.view === 'home' || parsed.view === 'courses') {
+        setDetailCourse(null);
         setEnrollCourse(null);
         setCurrentView('home');
       }
@@ -6565,8 +6588,60 @@ export default function App() {
       {/* Main Container for Course List / Classroom / Account / Ask / Enroll */}
       <main className={currentView === 'ask' && isCourseActiveUser ? 'flex-1 min-h-0 w-full max-w-none p-0 flex flex-col overflow-hidden bg-black' : currentView === 'enroll' && enrollCourse ? 'flex-1 w-full max-w-none p-0 flex flex-col bg-black' : 'flex-1 max-w-6xl w-full mx-auto px-4 pt-3 pb-24 md:pb-28'}>
 
-        {/* 1. EMBEDDED ACCOUNT / LIVE / ASK / CLASSROOM / ENROLL / HOME VIEWS */}
-        {currentView === 'enroll' && enrollCourse ? (
+        {/* 1. EMBEDDED ACCOUNT / LIVE / ASK / CLASSROOM / COURSE DETAILS / ENROLL / HOME VIEWS */}
+        {currentView === 'course-detail' && detailCourse ? (() => {
+          const resolvedCourse = courses.find((c) => c.id === detailCourse.id) || detailCourse;
+          const publicInstructors = buildPublicInstructors(courses, activeSubAdmins);
+          const courseInstructor = resolveCourseInstructor(resolvedCourse, publicInstructors);
+          return (
+            <CourseDetailView
+              course={resolvedCourse}
+              allCourses={courses.filter((c) => !c.isHidden && !deletedCourseIds.includes(c.id))}
+              instructor={courseInstructor}
+              locale="en"
+              isEnrolled={activeCourseIds.includes(resolvedCourse.id)}
+              isCourseFree={isCourseFree(resolvedCourse)}
+              isAppMode={isRunningInAppMode}
+              onNavigatePath={(cleanPath) => {
+                if (cleanPath.startsWith('/courses/')) {
+                  const slug = cleanPath.replace(/^\/courses\//, '').replace(/\/+$/, '');
+                  const found = findCourseBySlug(courses, slug);
+                  if (found) {
+                    handleOpenCourseDetails(found);
+                    return;
+                  }
+                }
+                setDetailCourse(null);
+                setEnrollCourse(null);
+                setCurrentView('home');
+                try {
+                  if (window.location.pathname !== '/') {
+                    window.history.pushState({ view: 'home' }, '', '/');
+                  }
+                } catch {}
+                window.scrollTo({ top: 0, behavior: 'auto' });
+              }}
+              onOpenCourseDetails={handleOpenCourseDetails}
+              onEnrollCourse={handleEnrollCourse}
+              onCopyCourseLink={(c) => void handleCopyCourseLink(c)}
+              onOpenActivationCode={() => {
+                setActivationCodeInput('');
+                setShowCodeInputModal(true);
+              }}
+              onGoToClassroom={(courseId) => {
+                setDetailCourse(null);
+                setSelectedClassroomCourseId(courseId);
+                setCurrentView('classroom');
+                try {
+                  if (window.location.pathname.startsWith('/courses/')) {
+                    window.history.pushState({ view: 'home' }, '', '/');
+                  }
+                } catch {}
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+            />
+          );
+        })() : currentView === 'enroll' && enrollCourse ? (
           <CourseEnrollPage
             course={courses.find((c) => c.id === enrollCourse.id) || enrollCourse}
             paymentConfig={getEffectivePaymentConfig(courses.find((c) => c.id === enrollCourse.id) || enrollCourse)}
@@ -8176,8 +8251,19 @@ export default function App() {
                       </div>
                     )}
 
-                    {/* Course Thumbnail Image */}
-                    <div className="relative w-full aspect-video overflow-hidden bg-black">
+                    {/* Course Thumbnail Image (click opens Course Details with 0 reads) */}
+                    <div
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => handleOpenCourseDetails(course)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          handleOpenCourseDetails(course);
+                        }
+                      }}
+                      className="relative w-full aspect-video overflow-hidden bg-black cursor-pointer"
+                    >
                       <img 
                         src={course.image} 
                         alt={`${course.title} – Online Course on HamroLms Nepal`}
@@ -8191,7 +8277,10 @@ export default function App() {
                     {/* Course Info */}
                     <div className="p-6 md:p-8 flex flex-col grow justify-between">
                       <div className="text-left font-sans">
-                        <h3 className="text-xl md:text-2xl font-extrabold text-white group-hover:text-blue-400 transition-colors">
+                        <h3
+                          onClick={() => handleOpenCourseDetails(course)}
+                          className="text-xl md:text-2xl font-extrabold text-white group-hover:text-blue-400 transition-colors cursor-pointer"
+                        >
                           {course.title}
                         </h3>
                         
