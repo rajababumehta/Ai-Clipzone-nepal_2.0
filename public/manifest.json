@@ -10,8 +10,7 @@
   "display": "standalone",
   "display_override": [
     "window-controls-overlay",
-    "standalone",
-    "browser"
+    "standalone"
   ],
   "orientation": "any",
   "theme_color": "#000000",
@@ -69,11 +68,6 @@
   "note_taking": {
     "new_note_url": "/?action=new-note"
   },
-  "scope_extensions": [
-    {
-      "origin": "https://hamrolms.vercel.app"
-    }
-  ],
   "widgets": [
     {
       "name": "HamroLms",

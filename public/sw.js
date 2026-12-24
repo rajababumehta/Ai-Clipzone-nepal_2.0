@@ -1,7 +1,11 @@
-// HamroLms - High-Speed PWA Service Worker
-const CACHE_NAME = 'hamrolms-pwa-v48';
+// HamroLms - High-Speed Offline-Ready PWA Service Worker
+const CACHE_NAME = 'hamrolms-pwa-v49';
+const API_CACHE_NAME = 'hamrolms-api-v1';
+const FONT_CACHE_NAME = 'hamrolms-fonts-v1';
 const OFFLINE_URL = '/offline.html';
+const APP_SHELL_URL = '/';
 const STATIC_ASSETS = [
+  APP_SHELL_URL,
   OFFLINE_URL,
   '/manifest.json',
   '/logo.webp',
@@ -29,7 +33,7 @@ const STATIC_ASSETS = [
   '/widget-template.json'
 ];
 
-// 1. Install Event: Pre-cache offline fallback & static assets reliably, then activate immediately
+// 1. Install Event: Pre-cache app shell, offline fallback & static assets reliably, then activate immediately
 self.addEventListener('install', (event) => {
   self.skipWaiting();
   event.waitUntil(
@@ -39,18 +43,27 @@ self.addEventListener('install', (event) => {
           cache.add(new Request(asset, { cache: 'reload' })).catch(() => {})
         )
       );
+      // Warm cached public catalog so offline browsing works immediately after install
+      try {
+        const apiCache = await caches.open(API_CACHE_NAME);
+        const resp = await fetch('/api/public-catalog');
+        if (resp && resp.ok && !resp.redirected) {
+          await apiCache.put('/api/public-catalog', resp.clone());
+        }
+      } catch {}
     })
   );
 });
 
-// 2. Activate Event: Clean ALL old cache versions, enable navigation preload & take immediate control
+// 2. Activate Event: Clean old app shell caches, enable navigation preload & take immediate control
 self.addEventListener('activate', (event) => {
+  const KEEP_CACHES = new Set([CACHE_NAME, API_CACHE_NAME, FONT_CACHE_NAME]);
   event.waitUntil(
     (async () => {
       const cacheNames = await caches.keys();
       await Promise.all(
         cacheNames.map((cache) => {
-          if (cache !== CACHE_NAME) {
+          if (!KEEP_CACHES.has(cache)) {
             return caches.delete(cache);
           }
           return undefined;
@@ -66,17 +79,53 @@ self.addEventListener('activate', (event) => {
   );
 });
 
-// 3. Fetch Event: Network-First for HTML & non-hashed code so app updates always appear immediately
+// Helper: Handle Google Fonts with Stale-While-Revalidate
+function handleFontRequest(event) {
+  event.respondWith(
+    caches.open(FONT_CACHE_NAME).then(async (cache) => {
+      const cached = await cache.match(event.request);
+      const networkFetch = fetch(event.request)
+        .then((resp) => {
+          if (resp && (resp.ok || resp.type === 'opaque')) {
+            cache.put(event.request, resp.clone()).catch(() => {});
+          }
+          return resp;
+        })
+        .catch(() => cached || Response.error());
+      return cached || networkFetch;
+    })
+  );
+}
+
+// Helper: Refresh cached public catalog (used by Background Sync & Periodic Sync)
+async function refreshPublicCatalogCache() {
+  try {
+    const resp = await fetch('/api/public-catalog', { cache: 'no-store' });
+    if (resp && resp.ok && !resp.redirected) {
+      const cache = await caches.open(API_CACHE_NAME);
+      await cache.put('/api/public-catalog', resp.clone());
+    }
+  } catch {}
+}
+
+// 3. Fetch Event: Full offline support + Network-First HTML/catalog + Cache-First hashed bundles
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
+  if (event.request.cache === 'only-if-cached' && event.request.mode !== 'same-origin') return;
 
   const url = new URL(event.request.url);
-
   if (!url.protocol.startsWith('http')) return;
+
+  // Allow offline caching for Google Fonts
+  if (url.hostname === 'fonts.googleapis.com' || url.hostname === 'fonts.gstatic.com') {
+    handleFontRequest(event);
+    return;
+  }
+
   if (url.origin !== location.origin) return;
   if (url.hostname.startsWith('ais-dev-')) return;
-  const isPublicMediaApi = url.pathname.startsWith('/api/media/');
-  if (url.pathname.startsWith('/api/') && !isPublicMediaApi) return;
+  if (url.pathname.endsWith('sw.js') || url.pathname.endsWith('firebase-messaging-sw.js')) return;
+  if (url.pathname.startsWith('/.well-known/')) return;
   if (
     url.pathname.startsWith('/@') ||
     url.pathname.startsWith('/src/') ||
@@ -86,8 +135,33 @@ self.addEventListener('fetch', (event) => {
   ) {
     return;
   }
-  if (url.pathname.endsWith('sw.js') || url.pathname.endsWith('firebase-messaging-sw.js')) return;
-  if (url.pathname.startsWith('/.well-known/')) return;
+
+  // A. Public Catalog API (Network-First with offline cache fallback)
+  if (url.pathname === '/api/public-catalog') {
+    event.respondWith(
+      caches.open(API_CACHE_NAME).then(async (cache) => {
+        try {
+          const networkResponse = await fetch(event.request);
+          if (networkResponse && networkResponse.status === 200 && !networkResponse.redirected) {
+            cache.put('/api/public-catalog', networkResponse.clone()).catch(() => {});
+          }
+          return networkResponse;
+        } catch {
+          const cached = await cache.match('/api/public-catalog');
+          if (cached) return cached;
+          return new Response(
+            JSON.stringify({ courses: [], offline: true, liveFetched: false }),
+            { status: 200, headers: { 'Content-Type': 'application/json; charset=utf-8' } }
+          );
+        }
+      })
+    );
+    return;
+  }
+
+  // B. Public Media API (Stale-While-Revalidate for offline thumbnails & logo)
+  const isPublicMediaApi = url.pathname.startsWith('/api/media/');
+  if (url.pathname.startsWith('/api/') && !isPublicMediaApi) return;
 
   if (isPublicMediaApi) {
     event.respondWith(
@@ -102,7 +176,7 @@ self.addEventListener('fetch', (event) => {
               !networkResponse.redirected &&
               contentType.startsWith('image/')
             ) {
-              cache.put(event.request, networkResponse.clone());
+              cache.put(event.request, networkResponse.clone()).catch(() => {});
             }
             return networkResponse;
           })
@@ -118,7 +192,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // A. HTML Page Navigation requests (Network-First so new builds never get stuck on old HTML)
+  // C. HTML Page Navigation requests (Network-First, caches app shell for full offline use, falls back to / then /offline.html)
   const isNavigation =
     event.request.mode === 'navigate' ||
     event.request.destination === 'document' ||
@@ -127,18 +201,28 @@ self.addEventListener('fetch', (event) => {
   if (isNavigation) {
     event.respondWith(
       (async () => {
+        const cache = await caches.open(CACHE_NAME);
         try {
           const preloadResponse = await event.preloadResponse;
-          if (preloadResponse) {
-            return preloadResponse;
+          const networkResponse = preloadResponse || (await fetch(event.request, { cache: 'no-store' }));
+          if (networkResponse && networkResponse.status === 200 && !networkResponse.redirected) {
+            const ct = (networkResponse.headers.get('content-type') || '').toLowerCase();
+            if (ct.includes('text/html')) {
+              const cloneForRoute = networkResponse.clone();
+              cache.put(event.request, cloneForRoute).catch(() => {});
+              if (url.pathname === '/' || url.pathname === '/index.html') {
+                cache.put(APP_SHELL_URL, networkResponse.clone()).catch(() => {});
+              }
+            }
           }
-          return await fetch(event.request, { cache: 'no-store' });
+          return networkResponse;
         } catch {
-          const cache = await caches.open(CACHE_NAME);
+          const cachedRoute = await cache.match(event.request);
+          if (cachedRoute) return cachedRoute;
+          const cachedShell = await cache.match(APP_SHELL_URL);
+          if (cachedShell) return cachedShell;
           const offlineFallback = await cache.match(OFFLINE_URL);
-          if (offlineFallback) {
-            return offlineFallback;
-          }
+          if (offlineFallback) return offlineFallback;
           return new Response(
             '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Offline - HamroLms</title></head><body style="background:#000;color:#fff;font-family:sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;text-align:center"><div><h1>Offline</h1><p>Please check your internet connection.</p></div></body></html>',
             { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
@@ -149,7 +233,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // B. Hashed Vite Code & Style Assets (/assets/*.js, /assets/*.css) - Cache-First; unhashed JS/CSS - Network-First
+  // D. Hashed Vite Code & Style Assets (/assets/*.js, /assets/*.css) - Cache-First; unhashed JS/CSS - Network-First
   const isHashedAsset = url.pathname.startsWith('/assets/') && /-[a-zA-Z0-9_-]{6,}\.(js|css)$/.test(url.pathname);
   const isScriptOrStyle =
     event.request.destination === 'script' ||
@@ -169,7 +253,7 @@ self.addEventListener('fetch', (event) => {
         try {
           const networkResponse = await fetch(event.request);
           if (networkResponse && networkResponse.status === 200) {
-            cache.put(event.request, networkResponse.clone());
+            cache.put(event.request, networkResponse.clone()).catch(() => {});
           }
           return networkResponse;
         } catch {
@@ -181,8 +265,8 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // C. Strict Static Assets Only (Images, Fonts, Manifest) - never cache HTML or dynamic extensionless pages
-  const isStaticFileExt = /\.(?:png|jpe?g|webp|gif|svg|ico|woff2?|ttf|json)$/i.test(url.pathname);
+  // E. Strict Static Assets Only (Images, Fonts, Manifest, Static HTML like offline.html)
+  const isStaticFileExt = /\.(?:png|jpe?g|webp|gif|svg|ico|woff2?|ttf|json|html)$/i.test(url.pathname);
   const isStaticDest =
     event.request.destination === 'image' ||
     event.request.destination === 'font' ||
@@ -200,11 +284,11 @@ self.addEventListener('fetch', (event) => {
           if (
             networkResponse &&
             networkResponse.status === 200 &&
-            !contentType.includes('text/html') &&
-            (url.origin === location.origin || url.hostname.includes('unsplash.com'))
+            (url.pathname.endsWith('.html') || !contentType.includes('text/html')) &&
+            url.origin === location.origin
           ) {
             const responseClone = networkResponse.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, responseClone));
+            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, responseClone).catch(() => {}));
           }
           return networkResponse;
         });
@@ -214,15 +298,35 @@ self.addEventListener('fetch', (event) => {
         return cachedResponse;
       }
 
-      return fetchFresh().catch((err) => {
-        console.warn('[SW] Fetch failed offline:', event.request.url, err);
-        return Response.error();
-      });
+      return fetchFresh().catch(() => Response.error());
     })
   );
 });
 
-// 4. Notification Click Event: Focus or open the app at the exact Live Class route
+// 4. Message Event: Allow client to trigger instant SW activation or warm catalog cache
+self.addEventListener('message', (event) => {
+  const type = event.data && event.data.type;
+  if (type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  } else if (type === 'REFRESH_CATALOG') {
+    event.waitUntil(refreshPublicCatalogCache());
+  }
+});
+
+// 5. Background Sync & Periodic Background Sync: Keep offline catalog fresh when back online
+self.addEventListener('sync', (event) => {
+  if (event.tag === 'hamrolms-sync-catalog') {
+    event.waitUntil(refreshPublicCatalogCache());
+  }
+});
+
+self.addEventListener('periodicsync', (event) => {
+  if (event.tag === 'hamrolms-refresh-catalog') {
+    event.waitUntil(refreshPublicCatalogCache());
+  }
+});
+
+// 6. Notification Click Event: Focus or open the app at the exact Live Class route
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
   const notifData = event.notification.data || {};
@@ -254,7 +358,7 @@ self.addEventListener('notificationclick', (event) => {
   );
 });
 
-// 5. Push Event: Handle server push notifications (supports both custom Web Push & FCM payloads)
+// 7. Push Event: Handle server push notifications (supports both custom Web Push & FCM payloads)
 self.addEventListener('push', (event) => {
   let raw = {};
   if (event.data) {
