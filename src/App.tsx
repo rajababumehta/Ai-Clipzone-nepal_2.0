@@ -6198,23 +6198,6 @@ export default function App() {
         )}
       </AnimatePresence>
 
-      {/* Offline Connectivity Indicator */}
-      <AnimatePresence>
-        {!isNetworkOnline && (
-          <motion.div
-            initial={{ opacity: 0, y: 20 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: 20 }}
-            role="status"
-            aria-live="polite"
-            className="fixed bottom-20 left-1/2 -translate-x-1/2 z-[2500] px-4 py-2 rounded-full bg-amber-950/95 border border-amber-500/40 text-amber-200 text-xs font-semibold shadow-2xl flex items-center gap-2 whitespace-nowrap backdrop-blur-md"
-          >
-            <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse shrink-0" />
-            <span>Offline Mode — Saved courses are available</span>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
       {/* Top Header & Navigation Container (hidden in Ask and Enroll views) */}
       {!(currentView === 'ask' && isCourseActiveUser) && !(currentView === 'enroll' && enrollCourse) && (
       <header className="sticky top-0 z-[100] w-full shrink-0 shadow-2xl bg-black/95 backdrop-blur-md border-b border-zinc-800">

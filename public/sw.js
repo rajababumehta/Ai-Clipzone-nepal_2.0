@@ -1,14 +1,18 @@
 // HamroLms - High-Speed Offline-Ready PWA Service Worker
-const CACHE_NAME = 'hamrolms-pwa-v49';
+const CACHE_NAME = 'hamrolms-pwa-v50';
 const API_CACHE_NAME = 'hamrolms-api-v1';
 const FONT_CACHE_NAME = 'hamrolms-fonts-v1';
 const OFFLINE_URL = '/offline.html';
 const APP_SHELL_URL = '/';
-const STATIC_ASSETS = [
+const CORE_SHELL_ASSETS = [
   APP_SHELL_URL,
   OFFLINE_URL,
   '/manifest.json',
   '/logo.webp',
+  '/pwa-192x192.png',
+  '/pwa-512x512.png',
+];
+const STATIC_ASSETS = [
   '/institute-logo.webp',
   '/institute-logo-512.webp',
   '/pwa-icon.svg',
@@ -18,10 +22,8 @@ const STATIC_ASSETS = [
   '/pwa-128x128.png',
   '/pwa-144x144.png',
   '/pwa-152x152.png',
-  '/pwa-192x192.png',
   '/pwa-256x256.png',
   '/pwa-384x384.png',
-  '/pwa-512x512.png',
   '/pwa-1024x1024.png',
   '/pwa-maskable-192x192.png',
   '/pwa-maskable-384x384.png',
@@ -33,25 +35,32 @@ const STATIC_ASSETS = [
   '/widget-template.json'
 ];
 
-// 1. Install Event: Pre-cache app shell, offline fallback & static assets reliably, then activate immediately
+// 1. Install Event: Pre-cache critical app shell immediately so offline works right away
 self.addEventListener('install', (event) => {
-  self.skipWaiting();
   event.waitUntil(
     caches.open(CACHE_NAME).then(async (cache) => {
-      await Promise.allSettled(
-        STATIC_ASSETS.map((asset) =>
-          cache.add(new Request(asset, { cache: 'reload' })).catch(() => {})
-        )
-      );
-      // Warm cached public catalog so offline browsing works immediately after install
       try {
-        const apiCache = await caches.open(API_CACHE_NAME);
-        const resp = await fetch('/api/public-catalog');
-        if (resp && resp.ok && !resp.redirected) {
-          await apiCache.put('/api/public-catalog', resp.clone());
-        }
-      } catch {}
-    })
+        await cache.addAll(CORE_SHELL_ASSETS);
+      } catch {
+        await Promise.allSettled(
+          CORE_SHELL_ASSETS.map((asset) =>
+            cache.add(new Request(asset, { cache: 'reload' })).catch(() => {})
+          )
+        );
+      }
+      // Non-blocking warmup of remaining icons & catalog so install never times out
+      Promise.allSettled(
+        STATIC_ASSETS.map((asset) => cache.add(asset).catch(() => {}))
+      ).catch(() => {});
+      fetch('/api/public-catalog')
+        .then(async (resp) => {
+          if (resp && resp.ok && !resp.redirected) {
+            const apiCache = await caches.open(API_CACHE_NAME);
+            await apiCache.put('/api/public-catalog', resp.clone());
+          }
+        })
+        .catch(() => {});
+    }).then(() => self.skipWaiting())
   );
 });
 
