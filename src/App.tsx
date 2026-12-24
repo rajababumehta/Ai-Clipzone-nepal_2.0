@@ -627,13 +627,20 @@ export default function App() {
 
   // Dynamic Courses state - hydrate from verified live SSR bootstrap or synced localStorage cache; never pre-seed hardcoded defaults
   const [courses, setCourses] = useState<Course[]>(() => {
-    const deletedIds: string[] = (() => {
+    let deletedIds: string[] = (() => {
       try {
         return JSON.parse(localStorage.getItem('clipzone_deleted_course_ids') || '[]');
       } catch {
         return [];
       }
     })();
+    try {
+      const bootMeta = (window as unknown as { __HAMROLMS_BOOTSTRAP__?: { liveFetched?: boolean; deletedCourseIds?: string[] } }).__HAMROLMS_BOOTSTRAP__;
+      if (bootMeta?.liveFetched && Array.isArray(bootMeta.deletedCourseIds)) {
+        deletedIds = bootMeta.deletedCourseIds.map(String).filter(Boolean);
+        localStorage.setItem('clipzone_deleted_course_ids', JSON.stringify(deletedIds));
+      }
+    } catch {}
 
     const isDeletedLegacyCourse = (c: any) => {
       const cid = String(c?.id || '').trim().toLowerCase();
@@ -880,8 +887,20 @@ export default function App() {
         return [];
       }
     })();
-    const mergedDeleted = Array.from(new Set([...localDeletedIds, ...serverDeletedIds]));
-    if (serverDeletedIds.length > 0) {
+    // When live Firestore responded, its deletedCourseIds list is authoritative (so restored courses reappear).
+    // Even during fallback mode, drop any stale local deleted ID if the server snapshot explicitly serves that course.
+    const srvCourseIdSet = new Set(
+      (Array.isArray(srv.courses) ? srv.courses : []).map((c: any) => String(c?.id || '')).filter(Boolean)
+    );
+    const mergedDeleted = Boolean(srv.liveFetched) && Array.isArray(srv.deletedCourseIds)
+      ? serverDeletedIds
+      : Array.from(
+          new Set([
+            ...localDeletedIds.filter((id) => !srvCourseIdSet.has(id) || serverDeletedIds.includes(id)),
+            ...serverDeletedIds,
+          ])
+        );
+    if (Boolean(srv.liveFetched) && Array.isArray(srv.deletedCourseIds) || serverDeletedIds.length > 0 || mergedDeleted.length !== localDeletedIds.length) {
       try {
         localStorage.setItem('clipzone_deleted_course_ids', JSON.stringify(mergedDeleted));
       } catch {}
@@ -1305,16 +1324,9 @@ export default function App() {
       if (docSnap.exists()) {
         const data = docSnap.data();
 
-        // 1. Synchronize remote deletedCourseIds blacklist from Firestore
-        if (Array.isArray(data.deletedCourseIds) && data.deletedCourseIds.length > 0) {
-          const currentDeleted: string[] = (() => {
-            try {
-              return JSON.parse(localStorage.getItem('clipzone_deleted_course_ids') || '[]');
-            } catch {
-              return [];
-            }
-          })();
-          const mergedDeleted = Array.from(new Set([...currentDeleted, ...data.deletedCourseIds]));
+        // 1. Synchronize remote deletedCourseIds blacklist from live Firestore (authoritative so restored courses reappear)
+        if (Array.isArray(data.deletedCourseIds)) {
+          const mergedDeleted = Array.from(new Set(data.deletedCourseIds.map(String).filter(Boolean)));
           try {
             localStorage.setItem('clipzone_deleted_course_ids', JSON.stringify(mergedDeleted));
           } catch (e) {}
