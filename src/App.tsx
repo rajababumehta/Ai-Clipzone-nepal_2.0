@@ -6537,21 +6537,6 @@ export default function App() {
             </div>
 
             <div className="flex items-center gap-2.5">
-              {/* Notification Bell Button - ALWAYS VISIBLE LIKE NATIVE PWA APP */}
-              <button
-                id="header-notification-bell-btn"
-                onClick={() => setShowNotifCenterModal(true)}
-                className="relative w-10 h-10 rounded-full bg-zinc-900 border border-zinc-700/80 text-zinc-200 hover:text-white hover:bg-zinc-800 hover:border-blue-500/50 transition flex items-center justify-center cursor-pointer select-none shadow-md group shrink-0"
-                title="Notifications & Announcements"
-              >
-                <Bell className="w-4.5 h-4.5 text-zinc-300 group-hover:text-blue-400 transition" />
-                {unreadNotifCount > 0 && (
-                  <span className="absolute -top-1 -right-1 bg-rose-500 text-white font-black text-[10px] min-w-[18px] h-[18px] px-1 rounded-full flex items-center justify-center ring-2 ring-black shadow-md animate-pulse">
-                    {unreadNotifCount > 9 ? '9+' : unreadNotifCount}
-                  </span>
-                )}
-              </button>
-
               {/* Student Profile Avatar Badge (No dropdown menu on click as requested) */}
               <div className="relative shrink-0">
                 <div
