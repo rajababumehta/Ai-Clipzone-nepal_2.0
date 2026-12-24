@@ -4383,6 +4383,33 @@ export default function App() {
   const pushedVideoHistoryRef = useRef<boolean>(false);
   const suppressRoutePopStateRef = useRef<boolean>(false);
 
+  const lockMobileLandscape = useCallback(() => {
+    try {
+      const orientation = (window.screen as Screen & {
+        orientation?: ScreenOrientation & {
+          lock?: (mode: 'landscape' | 'portrait' | 'natural' | 'any') => Promise<void>;
+          unlock?: () => void;
+        };
+      })?.orientation;
+      if (orientation && typeof orientation.lock === 'function') {
+        orientation.lock('landscape').catch(() => {});
+      }
+    } catch {}
+  }, []);
+
+  const unlockMobileOrientation = useCallback(() => {
+    try {
+      const orientation = (window.screen as Screen & {
+        orientation?: ScreenOrientation & {
+          unlock?: () => void;
+        };
+      })?.orientation;
+      if (orientation && typeof orientation.unlock === 'function') {
+        orientation.unlock();
+      }
+    } catch {}
+  }, []);
+
   // Keep browser Back button synced cleanly between /courses/:slug and / (0 Firestore reads)
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -4394,6 +4421,7 @@ export default function App() {
       if (pushedVideoHistoryRef.current) {
         pushedVideoHistoryRef.current = false;
         enteredNativeFullscreenRef.current = false;
+        unlockMobileOrientation();
         if (document.fullscreenElement && document.exitFullscreen) {
           document.exitFullscreen().catch(() => {});
         }
@@ -4416,7 +4444,7 @@ export default function App() {
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, [courses]);
+  }, [courses, unlockMobileOrientation]);
   const handleClearLocalStudentData = useCallback(() => {
     try {
       [
@@ -4486,11 +4514,17 @@ export default function App() {
     enteredNativeFullscreenRef.current = false;
     if (typeof document !== 'undefined' && document.documentElement?.requestFullscreen) {
       document.documentElement
-        .requestFullscreen()
+        .requestFullscreen({ navigationUI: 'hide' })
         .then(() => {
           enteredNativeFullscreenRef.current = true;
+          lockMobileLandscape();
         })
-        .catch(() => {});
+        .catch(() => {
+          // Still attempt orientation lock in standalone/PWA/TWA environments
+          lockMobileLandscape();
+        });
+    } else {
+      lockMobileLandscape();
     }
     if (typeof window !== 'undefined' && !pushedVideoHistoryRef.current) {
       window.history.pushState({ hamrolmsFullscreenVideo: true }, '');
@@ -4500,9 +4534,19 @@ export default function App() {
   };
 
   useEffect(() => {
+    if (!fullscreenVideo) {
+      unlockMobileOrientation();
+    }
+  }, [fullscreenVideo, unlockMobileOrientation]);
+
+  useEffect(() => {
     const handleFsChange = () => {
+      if (document.fullscreenElement && fullscreenVideo) {
+        lockMobileLandscape();
+      }
       if (!document.fullscreenElement && enteredNativeFullscreenRef.current) {
         enteredNativeFullscreenRef.current = false;
+        unlockMobileOrientation();
         setFullscreenVideo(null);
         if (pushedVideoHistoryRef.current) {
           pushedVideoHistoryRef.current = false;
@@ -4524,11 +4568,12 @@ export default function App() {
       document.removeEventListener('fullscreenchange', handleFsChange);
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [fullscreenVideo]);
+  }, [fullscreenVideo, lockMobileLandscape, unlockMobileOrientation]);
 
   const handleCloseVideo = (e?: { stopPropagation: () => void }) => {
     if (e) e.stopPropagation();
     enteredNativeFullscreenRef.current = false;
+    unlockMobileOrientation();
     if (document.fullscreenElement && document.exitFullscreen) {
       document.exitFullscreen().catch(() => {});
     }
