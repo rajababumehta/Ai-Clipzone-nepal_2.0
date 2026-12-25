@@ -1759,6 +1759,43 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
             }
             safeSelfPatch.avatarUrl = rawAvatar;
           }
+          if (data?.paymentConfig !== undefined && data.paymentConfig && typeof data.paymentConfig === 'object') {
+            const pc = data.paymentConfig;
+            const rawQr = String(pc.qrImageUrl || '').trim();
+            if (rawQr && /^data:image\//i.test(rawQr)) {
+              return res.status(400).json({ error: 'Only Blogger HTTPS image URLs are allowed for Payment QR.' });
+            }
+            if (rawQr) {
+              try {
+                const u = new URL(rawQr);
+                const h = u.hostname.toLowerCase();
+                const isBlogger =
+                  u.protocol === 'https:' &&
+                  (h === 'blogger.googleusercontent.com' ||
+                    h.endsWith('.bp.blogspot.com') ||
+                    h === 'bp.blogspot.com' ||
+                    h.endsWith('.blogspot.com') ||
+                    h === 'www.blogger.com' ||
+                    h === 'blogger.com');
+                if (!isBlogger) {
+                  return res.status(400).json({ error: 'Only Blogger HTTPS image URLs are allowed for Payment QR.' });
+                }
+              } catch {
+                return res.status(400).json({ error: 'Invalid Payment QR Blogger URL.' });
+              }
+            }
+            safeSelfPatch.paymentConfig = {
+              esewaId: String(pc.esewaId || '').trim(),
+              accountName: String(pc.accountName || '').trim(),
+              bankName: String(pc.bankName || '').trim(),
+              bankAccountNo: String(pc.bankAccountNo || '').trim(),
+              bankBranch: String(pc.bankBranch || '').trim(),
+              whatsappNumber: String(pc.whatsappNumber || '').trim(),
+              qrImageUrl: rawQr,
+              paymentInstruction: String(pc.paymentInstruction || '').trim(),
+              updatedAt: Number(pc.updatedAt) || Date.now(),
+            };
+          }
           if (data?.updatedAt !== undefined) safeSelfPatch.updatedAt = Number(data.updatedAt) || Date.now();
           if (Object.keys(safeSelfPatch).length === 0) {
             return res.status(400).json({ error: 'No permitted self-update fields supplied.' });

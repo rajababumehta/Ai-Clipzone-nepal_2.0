@@ -99,7 +99,7 @@ service cloud.firestore {
       return data.keys().hasAll(['code', 'name', 'courseId', 'courseTitle', 'status', 'createdAt']) &&
         data.keys().hasOnly([
           'id', 'code', 'publicProfileId', 'name', 'courseId', 'courseTitle',
-          'courseIds', 'courseTitles', 'avatarUrl', 'status', 'createdAt',
+          'courseIds', 'courseTitles', 'avatarUrl', 'paymentConfig', 'status', 'createdAt',
           'updatedAt', 'lastLoginAt', 'activeDeviceId', 'activeUid'
         ]) &&
         (!('id' in data) || isValidId(data.id)) &&
@@ -111,6 +111,7 @@ service cloud.firestore {
         (!('courseIds' in data) || (data.courseIds is list && data.courseIds.size() <= 30)) &&
         (!('courseTitles' in data) || (data.courseTitles is list && data.courseTitles.size() <= 30)) &&
         (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 450000)) &&
+        (!('paymentConfig' in data) || data.paymentConfig is map) &&
         data.status in ['active', 'disabled'] &&
         isValidTimestamp(data.createdAt) &&
         (!('updatedAt' in data) || isValidTimestamp(data.updatedAt)) &&
@@ -139,7 +140,7 @@ service cloud.firestore {
       return data.keys().hasAll(['id', 'name', 'courseId', 'courseTitle', 'status']) &&
         data.keys().hasOnly([
           'id', 'name', 'courseId', 'courseTitle', 'courseIds', 'courseTitles',
-          'avatarUrl', 'status', 'activeUid', 'updatedAt'
+          'avatarUrl', 'paymentConfig', 'status', 'activeUid', 'updatedAt'
         ]) &&
         isValidId(data.id) &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 160 &&
@@ -148,6 +149,7 @@ service cloud.firestore {
         (!('courseIds' in data) || (data.courseIds is list && data.courseIds.size() <= 30)) &&
         (!('courseTitles' in data) || (data.courseTitles is list && data.courseTitles.size() <= 30)) &&
         (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 450000)) &&
+        (!('paymentConfig' in data) || data.paymentConfig is map) &&
         data.status in ['active', 'disabled'] &&
         (!('activeUid' in data) || (data.activeUid is string && data.activeUid.size() <= 128)) &&
         (!('updatedAt' in data) || isValidTimestamp(data.updatedAt));

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import QRCode from 'qrcode';
 import { 
@@ -38,7 +38,7 @@ import {
   Video
 } from 'lucide-react';
 
-import { Course, FAQItem, PaymentQrConfig, SiteSettingsConfig, PushNotificationItem, SubAdminAccount, SubAdminPublicProfile, LiveSession } from '../types';
+import { Course, CoursePaymentConfig, FAQItem, PaymentQrConfig, SiteSettingsConfig, PushNotificationItem, SubAdminAccount, SubAdminPublicProfile, LiveSession } from '../types';
 import { DEFAULT_PAYMENT_CONFIG, DEFAULT_SITE_SETTINGS, FAQS as INITIAL_DEFAULT_FAQS, cleanLegacyLogoUrl, normalizeLegacyContactText } from '../data';
 import { AdminNotificationsTab } from './AdminNotificationsTab';
 import { AdminAskTab } from './AdminAskTab';
@@ -78,9 +78,10 @@ interface AdminDashboardModalProps {
   onRefreshKeys: () => Promise<void>;
   isAdminLoadingKeys: boolean;
   onOpenLogoutConfirm: () => void;
-  // Payment & QR config
+  // Payment & QR config (Global Default or Sub-Admin Account only — no per-course separate QR)
   paymentConfig: PaymentQrConfig;
   onSavePaymentConfig: (newConfig: PaymentQrConfig) => Promise<void>;
+  onSaveSubAdminPaymentConfig?: (subAdmin: SubAdminAccount, newConfig: CoursePaymentConfig | null) => Promise<void>;
   // FAQs config
   faqs: FAQItem[];
   onSaveFaqs: (newFaqs: FAQItem[]) => Promise<void>;
@@ -139,6 +140,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
   onOpenLogoutConfirm,
   paymentConfig,
   onSavePaymentConfig,
+  onSaveSubAdminPaymentConfig,
   faqs,
   onSaveFaqs,
   siteSettings,
@@ -310,14 +312,28 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
   const effectiveGenCourseId = isSubAdmin
     ? (assignedCourseIds.includes(genSelectedCourseId) ? genSelectedCourseId : primaryAssignedCourseId)
     : genSelectedCourseId;
+  const fullSubAdmins = useMemo(
+    () => subAdmins.filter((s): s is SubAdminAccount => 'code' in s && typeof s.code === 'string'),
+    [subAdmins]
+  );
   const effectivePaymentScope = isSubAdmin
-    ? (assignedCourseIds.includes(selectedPaymentScope) ? selectedPaymentScope : primaryAssignedCourseId)
-    : selectedPaymentScope;
-  const selectedPaymentCourse = courses.find((c) => c.id === effectivePaymentScope);
+    ? (subAdminSession?.code || '')
+    : (selectedPaymentScope === 'global' || fullSubAdmins.some((s) => s.code === selectedPaymentScope)
+      ? selectedPaymentScope
+      : 'global');
+  const selectedPaymentSubAdmin: SubAdminAccount | null = isSubAdmin
+    ? subAdminSession
+    : (effectivePaymentScope !== 'global'
+      ? fullSubAdmins.find((s) => s.code === effectivePaymentScope) || null
+      : null);
+  const managedCoursesForPaymentSub = useMemo(() => {
+    if (!selectedPaymentSubAdmin) return [];
+    const ids = getSubAdminCourseIds(selectedPaymentSubAdmin);
+    return courses.filter((c) => ids.includes(c.id));
+  }, [selectedPaymentSubAdmin, courses]);
   const [qrEsewaId, setQrEsewaId] = useState(normalizeLegacyContactText(paymentConfig.esewaId || '9816689232'));
   const [qrAccountName, setQrAccountName] = useState(normalizeLegacyContactText(paymentConfig.accountName || 'Rajababu Mehta'));
   const [qrWhatsappNumber, setQrWhatsappNumber] = useState(normalizeLegacyContactText(paymentConfig.whatsappNumber || '9816689232'));
-  const [qrWhatsappMessage, setQrWhatsappMessage] = useState('');
   const [qrBankName, setQrBankName] = useState(paymentConfig.bankName || 'Global IME / Nabil Bank');
   const [qrBankAccountNo, setQrBankAccountNo] = useState(paymentConfig.bankAccountNo || '');
   const [qrBankBranch, setQrBankBranch] = useState(paymentConfig.bankBranch || '');
@@ -371,13 +387,12 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
   const [isSavingSiteSettings, setIsSavingSiteSettings] = useState(false);
   const [isCleaningDbImages, setIsCleaningDbImages] = useState(false);
 
-  // Load payment & WhatsApp fields for the active scope ('global' or specific courseId)
+  // Load payment details for the active scope ('global' for Main Admin or a Sub-Admin account code)
   const loadPaymentScopeFields = useCallback((scopeId: string) => {
     if (scopeId === 'global' && isMainAdmin) {
       setQrEsewaId(normalizeLegacyContactText(paymentConfig.esewaId || '9816689232'));
       setQrAccountName(normalizeLegacyContactText(paymentConfig.accountName || 'Rajababu Mehta'));
       setQrWhatsappNumber(normalizeLegacyContactText(paymentConfig.whatsappNumber || '9816689232'));
-      setQrWhatsappMessage('');
       setQrBankName(paymentConfig.bankName || 'Global IME / Nabil Bank');
       setQrBankAccountNo(paymentConfig.bankAccountNo || '');
       setQrBankBranch(paymentConfig.bankBranch || '');
@@ -386,41 +401,29 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
         paymentConfig.paymentInstruction || '📌 भुक्तानी निर्देशन: QR स्क्यान गरी वा eSewa ID मा रकम पठाएर स्क्रीनसट WhatsApp मा पठाउनुहोस्।'
       );
     } else {
-      const targetId = isSubAdmin
-        ? (assignedCourseIds.includes(scopeId) ? scopeId : primaryAssignedCourseId)
-        : scopeId;
-      const crs = courses.find((c) => c.id === targetId);
-      const cp = crs?.paymentConfig;
-      if (isSubAdmin) {
-        setQrEsewaId('');
-        setQrAccountName('');
-        setQrWhatsappNumber(normalizeLegacyContactText(cp?.whatsappNumber ?? ''));
-        setQrWhatsappMessage(normalizeLegacyContactText(crs?.message || (crs ? `I want to buy ${crs.title}` : '')));
-        setQrBankName('');
-        setQrBankAccountNo('');
-        setQrBankBranch('');
-        setQrImageUrl(cp?.qrImageUrl ?? '');
-        setQrPaymentInstruction(normalizeLegacyContactText(cp?.paymentInstruction ?? ''));
-      } else {
-        setQrEsewaId(normalizeLegacyContactText(cp?.esewaId ?? ''));
-        setQrAccountName(normalizeLegacyContactText(cp?.accountName ?? ''));
-        setQrWhatsappNumber(normalizeLegacyContactText(cp?.whatsappNumber ?? ''));
-        setQrWhatsappMessage(normalizeLegacyContactText(crs?.message || (crs ? `I want to buy ${crs.title}` : '')));
-        setQrBankName(cp?.bankName ?? '');
-        setQrBankAccountNo(cp?.bankAccountNo ?? '');
-        setQrBankBranch(cp?.bankBranch ?? '');
-        setQrImageUrl(cp?.qrImageUrl ?? '');
-        setQrPaymentInstruction(
-          normalizeLegacyContactText(cp?.paymentInstruction ?? '📌 भुक्तानी निर्देशन: QR स्क्यान गरी वा eSewa ID मा रकम पठाएर स्क्रीनसट WhatsApp मा पठाउनुहोस्।')
-        );
-      }
+      const targetSub = isSubAdmin
+        ? subAdminSession
+        : fullSubAdmins.find((s) => s.code === scopeId) || null;
+      const sp = targetSub?.paymentConfig;
+      setQrEsewaId(normalizeLegacyContactText(sp?.esewaId ?? ''));
+      setQrAccountName(normalizeLegacyContactText(sp?.accountName ?? ''));
+      setQrWhatsappNumber(normalizeLegacyContactText(sp?.whatsappNumber ?? ''));
+      setQrBankName(sp?.bankName ?? '');
+      setQrBankAccountNo(sp?.bankAccountNo ?? '');
+      setQrBankBranch(sp?.bankBranch ?? '');
+      setQrImageUrl(sp?.qrImageUrl ?? '');
+      setQrPaymentInstruction(
+        normalizeLegacyContactText(
+          sp?.paymentInstruction ?? '📌 भुक्तानी निर्देशन: QR स्क्यान गरी वा eSewa ID मा रकम पठाएर स्क्रीनसट WhatsApp मा पठाउनुहोस्।'
+        )
+      );
     }
-  }, [isMainAdmin, isSubAdmin, primaryAssignedCourseId, assignedCourseIdsKey, courses, paymentConfig]);
+  }, [isMainAdmin, isSubAdmin, subAdminSession, fullSubAdmins, paymentConfig]);
 
   // Sync payment fields when props or selected scope changes
   useEffect(() => {
     loadPaymentScopeFields(effectivePaymentScope);
-  }, [effectivePaymentScope, paymentConfig, courses, loadPaymentScopeFields]);
+  }, [effectivePaymentScope, paymentConfig, fullSubAdmins, subAdminSession, loadPaymentScopeFields]);
 
   useEffect(() => {
     setLocalFaqs(faqs);
@@ -481,18 +484,13 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
 
   if (!isOpen) return null;
 
-  // Handle Save Payment QR Config (Global for Main Admin, or Per-Course for Main Admin / Sub-Admin)
+  // Handle Save Payment QR Config (Global Default for Main Admin, or Sub-Admin Account for Main Admin / Sub-Admin)
   const handleSavePayment = async (e: React.FormEvent) => {
     e.preventDefault();
     const effectiveScope = effectivePaymentScope;
 
-    if (isSubAdmin) {
-      if (!qrImageUrl.trim()) {
-        showToast('कृपया Blogger Payment QR URL राख्नुहोस्!', 'error');
-        return;
-      }
-    } else if (!qrImageUrl.trim() && (!qrEsewaId.trim() || !qrAccountName.trim())) {
-      showToast('Please enter a Blogger QR URL or eSewa ID and Account Name!', 'error');
+    if (!qrImageUrl.trim() && (!qrEsewaId.trim() || !qrAccountName.trim())) {
+      showToast('कृपया Blogger QR URL अथवा eSewa ID र Account Name राख्नुहोस्!', 'error');
       return;
     }
 
@@ -519,40 +517,26 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
         await onSavePaymentConfig(updatedConfig);
         showToast('Global QR & Payment details saved successfully! 💳', 'success');
       } else {
-        const targetCourse = courses.find((c) => c.id === effectiveScope);
-        if (!targetCourse || !onSaveCourse) {
-          showToast('Target course not found!', 'error');
+        const targetSub = isSubAdmin
+          ? subAdminSession
+          : fullSubAdmins.find((s) => s.code === effectiveScope) || null;
+        if (!targetSub || !onSaveSubAdminPaymentConfig) {
+          showToast('Sub-Admin account not found!', 'error');
           return;
         }
-        const updatedCourse: Course = {
-          ...targetCourse,
-          message: qrWhatsappMessage.trim() || targetCourse.message || `I want to buy ${targetCourse.title}`,
-          paymentConfig: isSubAdmin
-            ? {
-                esewaId: '',
-                accountName: '',
-                whatsappNumber: qrWhatsappNumber.trim(),
-                bankName: '',
-                bankAccountNo: '',
-                bankBranch: '',
-                qrImageUrl: qrImageUrl.trim(),
-                paymentInstruction: qrPaymentInstruction.trim(),
-                updatedAt: Date.now()
-              }
-            : {
-                esewaId: qrEsewaId.trim(),
-                accountName: qrAccountName.trim(),
-                whatsappNumber: qrWhatsappNumber.trim(),
-                bankName: qrBankName.trim(),
-                bankAccountNo: qrBankAccountNo.trim(),
-                bankBranch: qrBankBranch.trim(),
-                qrImageUrl: qrImageUrl.trim(),
-                paymentInstruction: qrPaymentInstruction.trim(),
-                updatedAt: Date.now()
-              }
+        const subPayment: CoursePaymentConfig = {
+          esewaId: qrEsewaId.trim(),
+          accountName: qrAccountName.trim(),
+          whatsappNumber: qrWhatsappNumber.trim(),
+          bankName: qrBankName.trim(),
+          bankAccountNo: qrBankAccountNo.trim(),
+          bankBranch: qrBankBranch.trim(),
+          qrImageUrl: qrImageUrl.trim(),
+          paymentInstruction: qrPaymentInstruction.trim(),
+          updatedAt: Date.now()
         };
-        await onSaveCourse(updatedCourse);
-        showToast(`"${targetCourse.title}" को Payment र WhatsApp विवरण सुरक्षित भयो! 💳`, 'success');
+        await onSaveSubAdminPaymentConfig(targetSub, subPayment);
+        showToast(`"${targetSub.name}" को Payment QR र विवरण सुरक्षित भयो — अब manage हुने सबै कोर्षमा यही QR देखिनेछ! 💳`, 'success');
       }
     } catch (err) {
       console.error('Error saving payment config:', err);
@@ -562,22 +546,16 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
     }
   };
 
-  // Reset per-course payment config back to Global Default (Main Admin only)
-  const handleResetCoursePaymentToGlobal = async () => {
-    if (!isMainAdmin || selectedPaymentScope === 'global') return;
-    const targetCourse = courses.find((c) => c.id === selectedPaymentScope);
-    if (!targetCourse || !onSaveCourse) return;
+  // Reset Sub-Admin account payment config back to Global Default (Main Admin only)
+  const handleResetSubAdminPaymentToGlobal = async () => {
+    if (!isMainAdmin || effectivePaymentScope === 'global' || !selectedPaymentSubAdmin || !onSaveSubAdminPaymentConfig) return;
     setIsSavingQr(true);
     try {
-      const updatedCourse: Course = {
-        ...targetCourse,
-        paymentConfig: undefined
-      };
-      await onSaveCourse(updatedCourse);
-      loadPaymentScopeFields(selectedPaymentScope);
-      showToast(`"${targetCourse.title}" अब Global Default Payment प्रयोग गर्नेछ!`, 'info');
+      await onSaveSubAdminPaymentConfig(selectedPaymentSubAdmin, null);
+      loadPaymentScopeFields(effectivePaymentScope);
+      showToast(`"${selectedPaymentSubAdmin.name}" का सबै कोर्षहरू अब Global Default Payment प्रयोग गर्नेछन्!`, 'info');
     } catch (err) {
-      showToast('Failed to reset course payment settings.', 'error');
+      showToast('Failed to reset sub-admin payment settings.', 'error');
     } finally {
       setIsSavingQr(false);
     }
@@ -1645,33 +1623,31 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                 <div className="grow">
                   <strong className="font-black text-indigo-950">
                     {isMainAdmin
-                      ? 'Dynamic Payment, QR & Per-Course WhatsApp Configuration'
-                      : `Course Payment & WhatsApp Settings — "${selectedPaymentCourse?.title || assignedCourse?.title || subAdminSession?.courseTitle || 'Assigned Course'}"`}
+                      ? 'Global & Sub-Admin Payment QR Configuration'
+                      : `Sub-Admin Payment & QR Settings — "${selectedPaymentSubAdmin?.name || subAdminSession?.name || 'My Account'}"`}
                   </strong>
                   <p className="mt-0.5 text-indigo-800">
                     {isMainAdmin
-                      ? 'Global Default वा कुनै पनि कोर्षको व्यक्तिगत eSewa ID, खातावालाको नाम, WhatsApp नम्बर, QR Code र WhatsApp म्यासेज यहाँबाट फेर्न सक्नुहुन्छ।'
-                      : hasMultipleAssignedCourses
-                      ? 'आफ्नो तोकिएको कोर्ष छानेर त्यसको Payment QR फोटो, WhatsApp नम्बर र म्यासेज सेट गर्नुहोस्।'
-                      : 'तपाईंले सिधै आफ्नो कोर्षको Payment QR फोटो अपलोड र WhatsApp नम्बर/म्यासेज सेट गर्न सक्नुहुन्छ।'}
+                      ? 'छुट्टै कोर्षमा अलग Payment QR राख्न मिल्दैन। केवल Global Default वा Sub-Admin खातामा मात्र QR र Payment details राख्नुहोस् — त्यो Sub-Admin ले manage गर्ने सबै कोर्षमा स्वतः यही QR देखिनेछ।'
+                      : 'तपाईंको Sub-Admin खातामा राखिएको Payment QR र विवरण तपाईंले manage गर्ने सबै कोर्षहरूमा स्वतः एउटै देखिन्छ।'}
                   </p>
                 </div>
               </div>
 
-              {/* Payment Scope Selector (Main Admin can pick Global or any Course; Sub-Admin locked to Assigned Course) */}
+              {/* Payment Scope Selector (Main Admin picks Global or Sub-Admin Account; Sub-Admin locked to Own Account) */}
               {isMainAdmin ? (
                 <div className="bg-zinc-950 text-white p-4 rounded-2xl border border-zinc-800 space-y-2.5 shadow-md">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                     <label className="block text-[11px] font-black uppercase text-blue-400 tracking-wider">
-                      🎯 Select Payment & WhatsApp Target (Global वा कुन कोर्षको लागि?):
+                      🎯 Select Payment Account (Global वा Sub-Admin Account मात्र):
                     </label>
-                    {selectedPaymentScope !== 'global' && (
+                    {effectivePaymentScope !== 'global' && (
                       <button
                         type="button"
-                        onClick={handleResetCoursePaymentToGlobal}
+                        onClick={handleResetSubAdminPaymentToGlobal}
                         className="text-[11px] bg-rose-950 hover:bg-rose-900 text-rose-300 hover:text-rose-100 font-bold px-3 py-1 rounded-lg border border-rose-800 transition cursor-pointer self-start sm:self-auto"
                       >
-                        ⚡ Reset Course to Global Default
+                        ⚡ Reset Sub-Admin to Global Default
                       </button>
                     )}
                   </div>
@@ -1683,23 +1659,29 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                         loadPaymentScopeFields('global');
                       }}
                       className={`px-3.5 py-2 rounded-xl text-xs font-black transition cursor-pointer flex items-center gap-1.5 ${
-                        selectedPaymentScope === 'global'
+                        effectivePaymentScope === 'global'
                           ? 'bg-blue-600 text-white shadow-md'
                           : 'bg-zinc-900 hover:bg-zinc-800 text-zinc-300 border border-zinc-800'
                       }`}
                     >
                       🌐 Global Default Payment
                     </button>
-                    {courses.map((c) => {
-                      const hasCustom = Boolean(c.paymentConfig?.esewaId || c.paymentConfig?.whatsappNumber || c.paymentConfig?.qrImageUrl);
-                      const isSelected = selectedPaymentScope === c.id;
+                    {fullSubAdmins.map((sa) => {
+                      const hasCustom = Boolean(
+                        sa.paymentConfig?.esewaId ||
+                        sa.paymentConfig?.accountName ||
+                        sa.paymentConfig?.whatsappNumber ||
+                        sa.paymentConfig?.qrImageUrl
+                      );
+                      const count = getSubAdminCourseIds(sa).length;
+                      const isSelected = effectivePaymentScope === sa.code;
                       return (
                         <button
-                          key={c.id}
+                          key={sa.code}
                           type="button"
                           onClick={() => {
-                            setSelectedPaymentScope(c.id);
-                            loadPaymentScopeFields(c.id);
+                            setSelectedPaymentScope(sa.code);
+                            loadPaymentScopeFields(sa.code);
                           }}
                           className={`px-3.5 py-2 rounded-xl text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
                             isSelected
@@ -1707,7 +1689,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                               : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700'
                           }`}
                         >
-                          <span>💳 {c.title.slice(0, 26)}{c.title.length > 26 ? '...' : ''}</span>
+                          <span>🛡️ {sa.name} ({count} {count === 1 ? 'course' : 'courses'})</span>
                           {hasCustom && (
                             <span className="text-[9px] bg-emerald-500/20 text-emerald-300 font-mono px-1.5 py-0.2 rounded border border-emerald-400/40">
                               Custom
@@ -1717,147 +1699,68 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                       );
                     })}
                   </div>
-                </div>
-              ) : hasMultipleAssignedCourses ? (
-                <div className="bg-zinc-950 text-white p-4 rounded-2xl border border-purple-500/40 space-y-2.5 shadow-md">
-                  <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <label className="block text-[11px] font-black uppercase text-purple-300 tracking-wider">
-                      🎯 Select Your Assigned Course ({visibleCourses.length}):
-                    </label>
-                    <span className="text-[10px] bg-purple-600 text-white px-2.5 py-0.5 rounded-full font-black uppercase">
-                      Assigned Courses Only
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-2 flex-wrap pt-1">
-                    {visibleCourses.map((c) => {
-                      const hasCustom = Boolean(c.paymentConfig?.whatsappNumber || c.paymentConfig?.qrImageUrl);
-                      const isSelected = effectivePaymentScope === c.id;
-                      return (
-                        <button
-                          key={c.id}
-                          type="button"
-                          onClick={() => {
-                            setSelectedPaymentScope(c.id);
-                            loadPaymentScopeFields(c.id);
-                          }}
-                          className={`px-3.5 py-2 rounded-xl text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
-                            isSelected
-                              ? 'bg-purple-600 text-white shadow-md font-black ring-2 ring-purple-400'
-                              : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700'
-                          }`}
-                        >
-                          <span>💳 {c.title.slice(0, 26)}{c.title.length > 26 ? '...' : ''}</span>
-                          {hasCustom && (
-                            <span className="text-[9px] bg-emerald-500/20 text-emerald-300 font-mono px-1.5 py-0.2 rounded border border-emerald-400/40">
-                              Saved
-                            </span>
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
+                  {selectedPaymentSubAdmin && (
+                    <div className="pt-2 border-t border-zinc-800/80 text-[11px] text-zinc-300">
+                      <span className="font-bold text-purple-300">यो QR लागू हुने कोर्षहरू ({managedCoursesForPaymentSub.length}): </span>
+                      {managedCoursesForPaymentSub.length > 0
+                        ? managedCoursesForPaymentSub.map((c) => c.title).join(' • ')
+                        : 'कुनै कोर्ष assign गरिएको छैन।'}
+                    </div>
+                  )}
                 </div>
               ) : (
-                <div className="bg-purple-950/60 text-purple-100 p-3.5 rounded-2xl border border-purple-500/40 flex items-center justify-between gap-2 text-xs">
-                  <span className="font-black">
-                    🔒 Course Payment Scope: <span className="text-white">{assignedCourse?.title || subAdminSession?.courseTitle}</span>
-                  </span>
-                  <span className="text-[10px] bg-purple-600 text-white px-2.5 py-0.5 rounded-full font-black uppercase">
-                    Course Only
-                  </span>
+                <div className="bg-purple-950/60 text-purple-100 p-4 rounded-2xl border border-purple-500/40 space-y-1.5 text-xs">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <span className="font-black">
+                      🛡️ Sub-Admin Account Payment: <span className="text-white">{subAdminSession?.name}</span>
+                    </span>
+                    <span className="text-[10px] bg-purple-600 text-white px-2.5 py-0.5 rounded-full font-black uppercase">
+                      All Managed Courses
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-purple-200/90">
+                    तपाईंले यहाँ राखेको एउटै QR र Payment विवरण तलका सबै कोर्ष ({managedCoursesForPaymentSub.length}) मा स्वतः लागू हुनेछ:
+                    <span className="block font-bold text-white mt-0.5">
+                      {managedCoursesForPaymentSub.length > 0
+                        ? managedCoursesForPaymentSub.map((c) => c.title).join(' • ')
+                        : subAdminSession?.courseTitle || 'Assigned courses'}
+                    </span>
+                  </p>
                 </div>
               )}
 
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
                 {/* Form Fields Column */}
                 <div className="lg:col-span-7 space-y-4">
-                  {isMainAdmin && (
-                    <>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                        <div>
-                          <label className="block text-[10px] font-black uppercase text-slate-500 mb-1.5">
-                            eSewa ID / Mobile Number *
-                          </label>
-                          <input 
-                            type="text"
-                            value={qrEsewaId}
-                            onChange={(e) => setQrEsewaId(e.target.value)}
-                            placeholder="उदा: 9816689232"
-                            className="w-full bg-slate-50 border border-slate-200 focus:border-purple-500 focus:bg-white rounded-xl px-3.5 py-2.5 text-xs transition outline-hidden font-bold text-slate-800"
-                          />
-                        </div>
-
-                        <div>
-                          <label className="block text-[10px] font-black uppercase text-slate-500 mb-1.5">
-                            Account Holder Name *
-                          </label>
-                          <input 
-                            type="text"
-                            value={qrAccountName}
-                            onChange={(e) => setQrAccountName(e.target.value)}
-                            placeholder="उदा: Rajababu Mehta"
-                            className="w-full bg-slate-50 border border-slate-200 focus:border-purple-500 focus:bg-white rounded-xl px-3.5 py-2.5 text-xs transition outline-hidden font-bold text-slate-800"
-                          />
-                        </div>
-                      </div>
-                    </>
-                  )}
-
-                  {isSubAdmin ? (
-                    <div className="space-y-4">
-                      <div>
-                        <label className="block text-[10px] font-black uppercase text-purple-700 mb-1.5">
-                          Payment QR Blogger Image URL *
-                        </label>
-                        <div className="flex gap-2">
-                          <input
-                            type="url"
-                            value={isDataImageUrl(qrImageUrl) ? '' : qrImageUrl}
-                            onChange={(e) => setQrImageUrl(e.target.value)}
-                            placeholder={BLOGGER_URL_PLACEHOLDER}
-                            className="grow bg-slate-50 border border-slate-200 focus:border-purple-500 focus:bg-white rounded-xl px-3.5 py-2.5 text-xs font-mono transition outline-hidden font-medium text-slate-800"
-                          />
-                          {qrImageUrl && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setQrImageUrl('');
-                                showToast('QR URL हटाइयो। नयाँ Blogger image URL राख्नुहोस्।', 'info');
-                              }}
-                              className="bg-rose-50 hover:bg-rose-100 text-rose-600 font-bold px-3 py-2 rounded-xl text-xs transition cursor-pointer border border-rose-200 shrink-0"
-                            >
-                              Remove
-                            </button>
-                          )}
-                        </div>
-                        {isDataImageUrl(qrImageUrl) ? (
-                          <p className="text-[10.5px] text-amber-700 font-semibold mt-1.5">
-                            ⚠️ पुरानो अपलोड गरिएको QR इमेज भेटियो। {BLOGGER_REQUIRED_MSG}
-                          </p>
-                        ) : (
-                          <p className="text-[10px] text-slate-500 mt-1">
-                            इमेज यहाँ अपलोड गर्न मिल्दैन। Blogger मा QR अपलोड गरेर image URL मात्र राख्नुहोस्।
-                          </p>
-                        )}
-                      </div>
-
-                      <div>
-                        <label className="block text-[10px] font-black uppercase text-slate-500 mb-1.5">
-                          WhatsApp Number (विद्यार्थीले Submit / WhatsApp थिच्दा जाने नम्बर) *
-                        </label>
-                        <input 
-                          type="text"
-                          required
-                          value={qrWhatsappNumber}
-                          onChange={(e) => setQrWhatsappNumber(e.target.value)}
-                          placeholder="उदा: 9816689232 वा 9779816689232"
-                          className="w-full bg-slate-50 border border-slate-200 focus:border-purple-500 focus:bg-white rounded-xl px-3.5 py-2.5 text-xs transition outline-hidden font-bold text-slate-800"
-                        />
-                      </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-[10px] font-black uppercase text-slate-500 mb-1.5">
+                        eSewa ID / Mobile Number *
+                      </label>
+                      <input 
+                        type="text"
+                        value={qrEsewaId}
+                        onChange={(e) => setQrEsewaId(e.target.value)}
+                        placeholder="उदा: 9816689232"
+                        className="w-full bg-slate-50 border border-slate-200 focus:border-purple-500 focus:bg-white rounded-xl px-3.5 py-2.5 text-xs transition outline-hidden font-bold text-slate-800"
+                      />
                     </div>
-                  ) : (
-                    <>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+
+                    <div>
+                      <label className="block text-[10px] font-black uppercase text-slate-500 mb-1.5">
+                        Account Holder Name *
+                      </label>
+                      <input 
+                        type="text"
+                        value={qrAccountName}
+                        onChange={(e) => setQrAccountName(e.target.value)}
+                        placeholder="उदा: Rajababu Mehta"
+                        className="w-full bg-slate-50 border border-slate-200 focus:border-purple-500 focus:bg-white rounded-xl px-3.5 py-2.5 text-xs transition outline-hidden font-bold text-slate-800"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                         <div>
                           <label className="block text-[10px] font-black uppercase text-slate-500 mb-1.5 flex items-center justify-between">
                             <span>WhatsApp Number (WhatsApp बाट किन्नुहोस् / Support) *</span>
@@ -1952,9 +1855,6 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                           </p>
                         )}
                       </div>
-                    </>
-                  )}
-
                   <div>
                     <label className="block text-[10px] font-black uppercase text-slate-500 mb-1.5">
                       Payment Instruction Note (भुक्तानी निर्देशन सन्देश)
@@ -1966,21 +1866,6 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                       className="w-full bg-slate-50 border border-slate-200 focus:border-purple-500 focus:bg-white rounded-xl px-3.5 py-2 text-xs transition outline-hidden font-medium text-slate-800"
                     />
                   </div>
-
-                  {(isSubAdmin || selectedPaymentScope !== 'global') && (
-                    <div>
-                      <label className="block text-[10px] font-black uppercase text-purple-700 mb-1.5">
-                        WhatsApp Purchase Message (विद्यार्थीले पठाउने म्यासेज)
-                      </label>
-                      <textarea 
-                        rows={2}
-                        value={qrWhatsappMessage}
-                        onChange={(e) => setQrWhatsappMessage(e.target.value)}
-                        placeholder={`उदा: I want to buy ${assignedCourse?.title || 'this course'}`}
-                        className="w-full bg-purple-50/50 border border-purple-200 focus:border-purple-500 focus:bg-white rounded-xl px-3.5 py-2 text-xs transition outline-hidden font-bold text-slate-800"
-                      />
-                    </div>
-                  )}
                 </div>
 
                 {/* Live Preview Box Column */}
@@ -1996,7 +1881,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                         alt="Custom QR Preview" 
                         className="w-full h-44 object-contain rounded-xl shadow-xs mx-auto"
                       />
-                    ) : isSubAdmin ? (
+                    ) : !qrEsewaId.trim() ? (
                       <div className="w-full h-44 rounded-xl border border-dashed border-slate-300 bg-slate-50 flex flex-col items-center justify-center p-4 text-slate-500 text-xs font-semibold gap-2">
                         <QrIcon className="w-8 h-8 text-slate-400" />
                         <span>QR अपलोड गरिएको छैन</span>
@@ -2005,23 +1890,23 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                       <canvas ref={previewCanvasRef} className="mx-auto rounded-lg shadow-xs" />
                     )}
 
-                    {isMainAdmin && (
-                      <div className="mt-3 pt-2.5 border-t border-slate-100 text-center">
-                        <span className="inline-block text-[9px] font-black uppercase tracking-wider text-purple-700 bg-purple-50 px-2 py-0.5 rounded-full border border-purple-200">
-                          eSewa Official
-                        </span>
-                        <h4 className="text-xs font-black text-slate-900 mt-1 truncate">
-                          👤 {qrAccountName || 'Rajababu Mehta'}
-                        </h4>
-                        <p className="text-[11px] font-black text-slate-700 mt-0.5">
-                          📱 eSewa ID: <span className="font-mono text-purple-900 bg-purple-100 px-1.5 py-0.2 rounded text-[10px]">{qrEsewaId || '9816689232'}</span>
-                        </p>
-                      </div>
-                    )}
+                  <div className="mt-3 pt-2.5 border-t border-slate-100 text-center">
+                    <span className="inline-block text-[9px] font-black uppercase tracking-wider text-purple-700 bg-purple-50 px-2 py-0.5 rounded-full border border-purple-200">
+                      {selectedPaymentSubAdmin ? `${selectedPaymentSubAdmin.name}` : 'eSewa Official'}
+                    </span>
+                    <h4 className="text-xs font-black text-slate-900 mt-1 truncate">
+                      👤 {qrAccountName || selectedPaymentSubAdmin?.name || 'Rajababu Mehta'}
+                    </h4>
+                    <p className="text-[11px] font-black text-slate-700 mt-0.5">
+                      📱 eSewa ID: <span className="font-mono text-purple-900 bg-purple-100 px-1.5 py-0.2 rounded text-[10px]">{qrEsewaId || '9816689232'}</span>
+                    </p>
+                  </div>
                   </div>
 
                   <p className="text-[10px] text-slate-400 mt-3 font-medium px-2">
-                    विद्यार्थीहरूले "Enroll & Activate Course" थिच्दा ठ्याक्कै यही QR कोड देख्नेछन्।
+                    {selectedPaymentSubAdmin
+                      ? `${selectedPaymentSubAdmin.name} ले manage गर्ने सबै कोर्षमा विद्यार्थीहरूले ठ्याक्कै यही QR कोड देख्नेछन्।`
+                      : 'Global Default प्रयोग हुने कोर्षमा विद्यार्थीहरूले ठ्याक्कै यही QR कोड देख्नेछन्।'}
                   </p>
                 </div>
               </div>
@@ -2036,11 +1921,11 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                   <Save className="w-4 h-4" />
                   {isSavingQr
                     ? 'Saving to Firebase...'
-                    : isSubAdmin || selectedPaymentScope !== 'global'
-                    ? '💾 Save Course Payment & WhatsApp'
+                    : isSubAdmin || effectivePaymentScope !== 'global'
+                    ? '💾 Save Sub-Admin QR & Payment Details'
                     : '💾 Save Global QR & Payment Settings'}
                 </button>
-                {isMainAdmin && selectedPaymentScope === 'global' && (
+                {isMainAdmin && effectivePaymentScope === 'global' && (
                   <button
                     type="button"
                     onClick={() => {

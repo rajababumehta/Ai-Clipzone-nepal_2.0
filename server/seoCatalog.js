@@ -1101,6 +1101,7 @@ function sanitizePublicSubAdminRecord(item) {
       slugifyText(item.name)
   );
   const rawAvatar = item.avatarUrl ? String(item.avatarUrl) : undefined;
+  const compactPaymentConfig = normalizeCompactPaymentConfig(item?.paymentConfig, safeId);
   return {
     id: safeId,
     publicProfileId: safeId,
@@ -1112,6 +1113,7 @@ function sanitizePublicSubAdminRecord(item) {
     avatarUrl: rawAvatar
       ? compactMediaField(rawAvatar, `/api/media/subadmin/${encodeURIComponent(safeId)}`)
       : undefined,
+    ...(compactPaymentConfig ? { paymentConfig: compactPaymentConfig } : {}),
     status: 'active',
   };
 }
@@ -1415,6 +1417,7 @@ export async function fetchPublicCatalogSnapshot(opts = {}) {
                   { fieldPath: 'courseIds' },
                   { fieldPath: 'courseTitles' },
                   { fieldPath: 'avatarUrl' },
+                  { fieldPath: 'paymentConfig' },
                   { fieldPath: 'status' },
                   { fieldPath: 'publicProfileId' },
                   { fieldPath: 'updatedAt' },
@@ -1616,6 +1619,7 @@ export async function fetchPublicCatalogSnapshot(opts = {}) {
               courseIds: Array.isArray(d.courseIds) ? d.courseIds.map(String).filter(Boolean) : [],
               courseTitles: Array.isArray(d.courseTitles) ? d.courseTitles.map(String).filter(Boolean) : [],
               avatarUrl: d.avatarUrl ? String(d.avatarUrl) : undefined,
+              ...(d.paymentConfig && typeof d.paymentConfig === 'object' ? { paymentConfig: d.paymentConfig } : {}),
               status: 'active',
               createdAt: typeof d.createdAt === 'number' ? d.createdAt : 0,
               updatedAt: typeof d.updatedAt === 'number' ? d.updatedAt : 0,

@@ -96,6 +96,7 @@
         "courseId": { "type": "string", "maxLength": 128 },
         "courseTitle": { "type": "string", "maxLength": 300 },
         "avatarUrl": { "type": "string", "maxLength": 450000 },
+        "paymentConfig": { "type": "object" },
         "status": { "type": "string", "enum": ["active", "disabled"] },
         "createdAt": { "type": "number" },
         "updatedAt": { "type": "number" },
@@ -131,6 +132,7 @@
         "courseId": { "type": "string", "maxLength": 128 },
         "courseTitle": { "type": "string", "maxLength": 300 },
         "avatarUrl": { "type": "string", "maxLength": 450000 },
+        "paymentConfig": { "type": "object" },
         "status": { "type": "string", "enum": ["active", "disabled"] },
         "activeUid": { "type": "string", "maxLength": 128 },
         "updatedAt": { "type": "number" }

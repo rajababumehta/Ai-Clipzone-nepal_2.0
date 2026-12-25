@@ -72,8 +72,8 @@ import {
 
 import { COURSES, TESTIMONIALS, FAQS, DEFAULT_PAYMENT_CONFIG, DEFAULT_SITE_SETTINGS, cleanLegacyLogoUrl, normalizeLegacyBrandText, normalizeLegacyContactDeep } from './data';
 import { AI_MASTERCLASS_COURSE_ID, AI_MASTERCLASS_LEGACY_IDS, RESTORABLE_AI_MASTERCLASS_COURSE } from './data/restorableCourses';
-import { Course, ChatMessage, CourseVideo, CoursePdf, PaymentQrConfig, SiteSettingsConfig, FAQItem, PushNotificationItem, SubAdminAccount, SubAdminPublicProfile, LiveSession, ActivationKey } from './types';
-import { collection, getDocs, doc, setDoc, deleteDoc, updateDoc, query, where, getDoc, getDocFromCache, onSnapshot, arrayUnion, arrayRemove, writeBatch, limit, orderBy, serverTimestamp } from 'firebase/firestore';
+import { Course, ChatMessage, CourseVideo, CoursePdf, CoursePaymentConfig, PaymentQrConfig, SiteSettingsConfig, FAQItem, PushNotificationItem, SubAdminAccount, SubAdminPublicProfile, LiveSession, ActivationKey } from './types';
+import { collection, getDocs, doc, setDoc, deleteDoc, deleteField, updateDoc, query, where, getDoc, getDocFromCache, onSnapshot, arrayUnion, arrayRemove, writeBatch, limit, orderBy, serverTimestamp } from 'firebase/firestore';
 import { onAuthStateChanged, signOut, User as FirebaseUser } from 'firebase/auth';
 import {
   db,
@@ -89,6 +89,7 @@ import {
   getSubAdminPublicProfileId,
   getSubAdminCourseIds,
   isCourseAssignedToSubAdmin,
+  cleanSubAdminPaymentConfig,
   toSubAdminPublicProfile,
 } from './utils/authHelpers';
 import {
@@ -3433,6 +3434,94 @@ export default function App() {
     }
   };
 
+  // SUB-ADMIN ACCOUNT PAYMENT QR HANDLER (applies automatically to ALL courses managed by this Sub-Admin)
+  const handleSaveSubAdminPaymentConfig = async (
+    targetSubAdmin: SubAdminAccount,
+    newConfig: CoursePaymentConfig | null
+  ) => {
+    const canUpdate = isMainAdmin || (isSubAdmin && subAdminSession?.code === targetSubAdmin.code);
+    if (!canUpdate) {
+      const msg = 'तपाईंलाई केवल आफ्नो Sub-Admin खाताको Payment QR मात्र परिवर्तन गर्ने अनुमति छ।';
+      showToast(msg, 'error');
+      throw new Error(msg);
+    }
+
+    let cleanedPayment: CoursePaymentConfig | undefined;
+    if (newConfig) {
+      const qrErr = validateExternalImageUrl(newConfig.qrImageUrl, 'Payment QR URL');
+      if (qrErr) {
+        showToast(qrErr, 'error');
+        throw new Error(qrErr);
+      }
+      cleanedPayment = cleanSubAdminPaymentConfig({
+        ...newConfig,
+        qrImageUrl: sanitizeImageUrlForFirestore(newConfig.qrImageUrl),
+        updatedAt: Date.now(),
+      });
+    }
+
+    const now = Date.now();
+    const profileId = getSubAdminPublicProfileId(targetSubAdmin);
+    const updatedSubAccount: SubAdminAccount = {
+      ...targetSubAdmin,
+      paymentConfig: cleanedPayment,
+      publicProfileId: profileId,
+      updatedAt: now,
+    };
+
+    try {
+      if (cleanedPayment) {
+        await updateDoc(doc(db, 'sub_admins', targetSubAdmin.code), {
+          paymentConfig: cleanedPayment,
+          publicProfileId: profileId,
+          updatedAt: now,
+        });
+        await setDoc(
+          doc(db, 'sub_admin_profiles', profileId),
+          {
+            ...toSubAdminPublicProfile(updatedSubAccount),
+            paymentConfig: cleanedPayment,
+            updatedAt: now,
+          },
+          { merge: true }
+        );
+      } else {
+        await updateDoc(doc(db, 'sub_admins', targetSubAdmin.code), {
+          paymentConfig: deleteField(),
+          publicProfileId: profileId,
+          updatedAt: now,
+        });
+        await updateDoc(doc(db, 'sub_admin_profiles', profileId), {
+          paymentConfig: deleteField(),
+          updatedAt: now,
+        }).catch(() => {});
+      }
+
+      setSubAdminList((prev) => {
+        const next = prev.map((s) =>
+          s.code === targetSubAdmin.code ? updatedSubAccount : s
+        );
+        try { localStorage.setItem('clipzone_sub_admins_cache', JSON.stringify(next)); } catch {}
+        return next;
+      });
+      setActiveSubAdmins((prev) => {
+        const pub = toSubAdminPublicProfile(updatedSubAccount);
+        const exists = prev.some((s) => s.id === profileId);
+        return exists ? prev.map((s) => (s.id === profileId ? pub : s)) : [...prev, pub];
+      });
+      if (subAdminSession && subAdminSession.code === targetSubAdmin.code) {
+        setSubAdminSession(updatedSubAccount);
+        try { localStorage.setItem('clipzone_sub_admin_session', JSON.stringify(updatedSubAccount)); } catch {}
+      }
+      invalidatePublicSubAdminsCache();
+      invalidatePublicCatalogCaches();
+    } catch (err) {
+      console.error('Error saving sub-admin payment config:', err);
+      handleFirestoreError(err, OperationType.WRITE, `sub_admins/${targetSubAdmin.code}`);
+      throw err;
+    }
+  };
+
   // ADMIN FAQS SETTINGS HANDLER (MAIN ADMIN ONLY)
   const handleSaveFaqs = async (newFaqs: FAQItem[]) => {
     if (!isMainAdmin) {
@@ -3651,7 +3740,6 @@ export default function App() {
     }
     const courseImageChecks: Array<[string | undefined, string]> = [
       [updatedCourse.image, 'Course Thumbnail URL'],
-      [updatedCourse.paymentConfig?.qrImageUrl, 'Payment QR URL'],
       [updatedCourse.certificateLogoUrl, 'Certificate Logo URL'],
       [updatedCourse.certificateDirectorSignatureUrl, 'Director Signature URL'],
       [updatedCourse.certificateCeoSignatureUrl, 'CEO Signature URL'],
@@ -3665,24 +3753,18 @@ export default function App() {
       }
     }
     const existingCourse = courses.find(c => c.id === updatedCourse.id);
+    // Strip per-course paymentConfig: payment QR/details are strictly managed on Sub-Admin accounts or Global Default
+    const { paymentConfig: _removedCoursePaymentConfig, ...courseWithoutPayment } = updatedCourse;
     const safeCourse: Course = isMainAdmin
-      ? updatedCourse
-      : {
-          ...updatedCourse,
+      ? (courseWithoutPayment as Course)
+      : ({
+          ...courseWithoutPayment,
           includeLive: existingCourse?.includeLive,
           includeCertificate: existingCourse?.includeCertificate,
-        };
+        } as Course);
     const sanitizedCourse: Course = {
       ...safeCourse,
       image: sanitizeImageUrlForFirestore(safeCourse.image),
-      ...(safeCourse.paymentConfig
-        ? {
-            paymentConfig: {
-              ...safeCourse.paymentConfig,
-              qrImageUrl: sanitizeImageUrlForFirestore(safeCourse.paymentConfig.qrImageUrl),
-            },
-          }
-        : {}),
       ...(safeCourse.certificateLogoUrl !== undefined
         ? { certificateLogoUrl: sanitizeImageUrlForFirestore(safeCourse.certificateLogoUrl) }
         : {}),
@@ -6180,29 +6262,45 @@ export default function App() {
     }
   }, [filteredTestimonials.length, currentSlide]);
 
-  // Effective Payment Config helper (per-course override with fallback to global paymentConfig)
+  // Effective Payment Config helper:
+  // Always resolves from the active Sub-Admin account managing this course (same QR & payment details across all courses managed by that Sub-Admin).
+  // Per-course separate payment QR overrides are disabled. Falls back to Global Default paymentConfig only when no managing Sub-Admin has payment details set.
   const getEffectivePaymentConfig = useCallback((course?: Course | null): PaymentQrConfig => {
-    const cp = course?.paymentConfig;
-    if (!cp) return normalizeLegacyContactDeep(paymentConfig);
+    if (!course?.id) return normalizeLegacyContactDeep(paymentConfig);
+
+    const subPool: Array<SubAdminAccount | SubAdminPublicProfile> = [
+      ...(subAdminSession ? [subAdminSession] : []),
+      ...subAdminList,
+      ...activeSubAdmins,
+    ];
+    const managingSub = subPool.find(
+      (sub) =>
+        sub &&
+        sub.status !== 'disabled' &&
+        isCourseAssignedToSubAdmin(sub, course.id) &&
+        cleanSubAdminPaymentConfig(sub.paymentConfig)
+    );
+    const sp = managingSub ? cleanSubAdminPaymentConfig(managingSub.paymentConfig) : undefined;
+    if (!sp) return normalizeLegacyContactDeep(paymentConfig);
 
     const hasCustomAccount = Boolean(
-      cp.esewaId?.trim() ||
-      cp.accountName?.trim() ||
-      cp.qrImageUrl?.trim()
+      sp.esewaId?.trim() ||
+      sp.accountName?.trim() ||
+      sp.qrImageUrl?.trim()
     );
 
     return normalizeLegacyContactDeep({
-      esewaId: cp.esewaId?.trim() || paymentConfig.esewaId,
-      accountName: cp.accountName?.trim() || paymentConfig.accountName,
-      whatsappNumber: cp.whatsappNumber?.trim() || paymentConfig.whatsappNumber,
-      qrImageUrl: hasCustomAccount ? (cp.qrImageUrl?.trim() || '') : (paymentConfig.qrImageUrl || ''),
-      bankName: hasCustomAccount ? (cp.bankName?.trim() || '') : (cp.bankName?.trim() || paymentConfig.bankName || ''),
-      bankAccountNo: hasCustomAccount ? (cp.bankAccountNo?.trim() || '') : (cp.bankAccountNo?.trim() || paymentConfig.bankAccountNo || ''),
-      bankBranch: hasCustomAccount ? (cp.bankBranch?.trim() || '') : (cp.bankBranch?.trim() || paymentConfig.bankBranch || ''),
-      paymentInstruction: cp.paymentInstruction?.trim() || paymentConfig.paymentInstruction || '',
-      updatedAt: cp.updatedAt || paymentConfig.updatedAt,
+      esewaId: hasCustomAccount ? (sp.esewaId?.trim() || '') : (sp.esewaId?.trim() || paymentConfig.esewaId),
+      accountName: hasCustomAccount ? (sp.accountName?.trim() || '') : (sp.accountName?.trim() || paymentConfig.accountName),
+      whatsappNumber: sp.whatsappNumber?.trim() || paymentConfig.whatsappNumber,
+      qrImageUrl: hasCustomAccount ? (sp.qrImageUrl?.trim() || '') : (paymentConfig.qrImageUrl || ''),
+      bankName: hasCustomAccount ? (sp.bankName?.trim() || '') : (sp.bankName?.trim() || paymentConfig.bankName || ''),
+      bankAccountNo: hasCustomAccount ? (sp.bankAccountNo?.trim() || '') : (sp.bankAccountNo?.trim() || paymentConfig.bankAccountNo || ''),
+      bankBranch: hasCustomAccount ? (sp.bankBranch?.trim() || '') : (sp.bankBranch?.trim() || paymentConfig.bankBranch || ''),
+      paymentInstruction: sp.paymentInstruction?.trim() || paymentConfig.paymentInstruction || '',
+      updatedAt: sp.updatedAt || paymentConfig.updatedAt,
     });
-  }, [paymentConfig]);
+  }, [paymentConfig, subAdminList, activeSubAdmins, subAdminSession]);
 
   // Render QR Code inside canvas once QR modal opens (respecting per-course payment override)
   useEffect(() => {
@@ -9489,6 +9587,7 @@ export default function App() {
         }}
         paymentConfig={paymentConfig}
         onSavePaymentConfig={handleSavePaymentConfig}
+        onSaveSubAdminPaymentConfig={handleSaveSubAdminPaymentConfig}
         faqs={faqs}
         onSaveFaqs={handleSaveFaqs}
         siteSettings={siteSettings}

@@ -122,12 +122,38 @@ export function isCourseAssignedToSubAdmin(
   return getSubAdminCourseIds(sub).includes(courseId.trim());
 }
 
+export function cleanSubAdminPaymentConfig(
+  cfg?: SubAdminAccount['paymentConfig']
+): SubAdminAccount['paymentConfig'] | undefined {
+  if (!cfg || typeof cfg !== 'object') return undefined;
+  const pick = (v?: unknown): string | undefined => {
+    if (typeof v !== 'string') return undefined;
+    const t = v.trim();
+    return t ? t : undefined;
+  };
+  const qr = pick(cfg.qrImageUrl);
+  const safeQr = qr && !/^\s*data:image\//i.test(qr) ? qr : undefined;
+  const cleaned = {
+    ...(pick(cfg.esewaId) ? { esewaId: pick(cfg.esewaId) } : {}),
+    ...(pick(cfg.accountName) ? { accountName: pick(cfg.accountName) } : {}),
+    ...(pick(cfg.bankName) ? { bankName: pick(cfg.bankName) } : {}),
+    ...(pick(cfg.bankAccountNo) ? { bankAccountNo: pick(cfg.bankAccountNo) } : {}),
+    ...(pick(cfg.bankBranch) ? { bankBranch: pick(cfg.bankBranch) } : {}),
+    ...(pick(cfg.whatsappNumber) ? { whatsappNumber: pick(cfg.whatsappNumber) } : {}),
+    ...(safeQr ? { qrImageUrl: safeQr } : {}),
+    ...(pick(cfg.paymentInstruction) ? { paymentInstruction: pick(cfg.paymentInstruction) } : {}),
+    ...(typeof cfg.updatedAt === 'number' ? { updatedAt: cfg.updatedAt } : {}),
+  };
+  return Object.keys(cleaned).filter((k) => k !== 'updatedAt').length > 0 ? cleaned : undefined;
+}
+
 export function toSubAdminPublicProfile(account: SubAdminAccount): SubAdminPublicProfile {
   const id = getSubAdminPublicProfileId(account);
   const courseIds = getSubAdminCourseIds(account);
   const courseTitles = Array.isArray(account.courseTitles)
     ? account.courseTitles.filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
     : undefined;
+  const paymentConfig = cleanSubAdminPaymentConfig(account.paymentConfig);
   return {
     id,
     courseId: account.courseId,
@@ -136,6 +162,7 @@ export function toSubAdminPublicProfile(account: SubAdminAccount): SubAdminPubli
     ...(courseTitles && courseTitles.length > 0 ? { courseTitles } : {}),
     name: account.name,
     ...(account.avatarUrl ? { avatarUrl: account.avatarUrl } : {}),
+    ...(paymentConfig ? { paymentConfig } : {}),
     status: account.status || 'active',
     ...(account.activeUid ? { activeUid: account.activeUid } : {}),
     updatedAt: account.updatedAt || Date.now(),

@@ -230,6 +230,7 @@ export interface SubAdminAccount {
   courseIds?: string[]; // All assigned course IDs for multi-course Sub-Admins
   courseTitles?: string[]; // All assigned course titles
   avatarUrl?: string;
+  paymentConfig?: CoursePaymentConfig;
   status: 'active' | 'disabled';
   publicProfileId?: string;
   activeUid?: string;
@@ -247,6 +248,7 @@ export interface SubAdminPublicProfile {
   courseTitles?: string[];
   name: string;
   avatarUrl?: string;
+  paymentConfig?: CoursePaymentConfig;
   status: 'active' | 'disabled';
   activeUid?: string;
   updatedAt?: number;

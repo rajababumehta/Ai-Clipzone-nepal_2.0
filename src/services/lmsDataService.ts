@@ -651,6 +651,7 @@ function mapPublicSubAdminProfile(d: QueryDocumentSnapshot<DocumentData>): SubAd
     courseIds,
     courseTitles,
     avatarUrl: data.avatarUrl ? String(data.avatarUrl) : undefined,
+    ...(data.paymentConfig && typeof data.paymentConfig === 'object' ? { paymentConfig: data.paymentConfig } : {}),
     status: 'active',
     activeUid: data.activeUid ? String(data.activeUid) : undefined,
     updatedAt: typeof data.updatedAt === 'number' ? data.updatedAt : undefined,
