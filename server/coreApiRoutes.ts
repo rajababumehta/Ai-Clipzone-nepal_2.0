@@ -1733,7 +1733,32 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
             return res.status(403).json({ error: 'Forbidden: Sub-Admins can only update their own avatar.' });
           }
           const safeSelfPatch: Record<string, any> = {};
-          if (data?.avatarUrl !== undefined) safeSelfPatch.avatarUrl = String(data.avatarUrl || '');
+          if (data?.avatarUrl !== undefined) {
+            const rawAvatar = String(data.avatarUrl || '').trim();
+            if (rawAvatar && /^data:image\//i.test(rawAvatar)) {
+              return res.status(400).json({ error: 'Only Blogger HTTPS image URLs are allowed (base64 images blocked).' });
+            }
+            if (rawAvatar) {
+              try {
+                const u = new URL(rawAvatar);
+                const h = u.hostname.toLowerCase();
+                const isBlogger =
+                  u.protocol === 'https:' &&
+                  (h === 'blogger.googleusercontent.com' ||
+                    h.endsWith('.bp.blogspot.com') ||
+                    h === 'bp.blogspot.com' ||
+                    h.endsWith('.blogspot.com') ||
+                    h === 'www.blogger.com' ||
+                    h === 'blogger.com');
+                if (!isBlogger) {
+                  return res.status(400).json({ error: 'Only Blogger HTTPS image URLs are allowed.' });
+                }
+              } catch {
+                return res.status(400).json({ error: 'Invalid Blogger image URL.' });
+              }
+            }
+            safeSelfPatch.avatarUrl = rawAvatar;
+          }
           if (data?.updatedAt !== undefined) safeSelfPatch.updatedAt = Number(data.updatedAt) || Date.now();
           if (Object.keys(safeSelfPatch).length === 0) {
             return res.status(400).json({ error: 'No permitted self-update fields supplied.' });
@@ -1809,20 +1834,36 @@ export function mountSharedApiMiddlewareAndRoutes(app: Express) {
         return res.json({ ok: true });
       }
 
+      const stripDataImagesDeep = (val: any): any => {
+        if (typeof val === 'string') {
+          return /^\s*data:image\//i.test(val) ? '' : val;
+        }
+        if (Array.isArray(val)) return val.map(stripDataImagesDeep);
+        if (val && typeof val === 'object') {
+          const out: Record<string, any> = {};
+          for (const [k, v] of Object.entries(val)) {
+            out[k] = stripDataImagesDeep(v);
+          }
+          return out;
+        }
+        return val;
+      };
+      const sanitizedData = stripDataImagesDeep(data || {});
+
       const ref = writeDb.collection(colName).doc(targetId);
       if (op === 'update') {
-        await ref.update(data || {});
+        await ref.update(sanitizedData);
       } else {
-        await ref.set(data || {}, { merge: merge !== false });
+        await ref.set(sanitizedData, { merge: merge !== false });
       }
 
       if (colName === 'course_contents') {
-        writePrivateCourseContent(targetId, data || {});
-      } else if (colName === 'live_session_secrets' && data?.encryptedZoomLink) {
+        writePrivateCourseContent(targetId, sanitizedData);
+      } else if (colName === 'live_session_secrets' && sanitizedData?.encryptedZoomLink) {
         writePrivateLiveSecret({
           sessionId: targetId,
-          courseId: String(data.courseId || ''),
-          encryptedZoomLink: String(data.encryptedZoomLink),
+          courseId: String(sanitizedData.courseId || ''),
+          encryptedZoomLink: String(sanitizedData.encryptedZoomLink),
         });
       }
       if (['courses', 'sub_admin_profiles', 'system', 'live_sessions', 'sub_admins'].includes(colName)) {

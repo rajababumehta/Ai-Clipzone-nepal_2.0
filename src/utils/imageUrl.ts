@@ -12,35 +12,51 @@ export const isDataImageUrl = (value?: string | null): boolean => {
 };
 
 /**
- * Returns true if the value is empty, a static root-relative path (/...),
- * or an http(s) URL (blocking data:, javascript:, blob:, etc.).
+ * Returns true if the URL is a valid HTTPS Blogger-hosted image link.
  */
-export const isAllowedImageUrl = (value?: string | null): boolean => {
-  if (!value || typeof value !== 'string') return true;
+export const isBloggerImageUrl = (value?: string | null): boolean => {
+  if (!value || typeof value !== 'string') return false;
   const trimmed = value.trim();
-  if (!trimmed) return true;
+  if (!trimmed) return false;
   if (/^data:/i.test(trimmed) || /^javascript:/i.test(trimmed) || /^blob:/i.test(trimmed)) {
     return false;
   }
-  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) {
-    return true;
-  }
   try {
     const parsed = new URL(trimmed);
-    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    return (
+      host === 'blogger.googleusercontent.com' ||
+      host.endsWith('.bp.blogspot.com') ||
+      host === 'bp.blogspot.com' ||
+      host.endsWith('.blogspot.com') ||
+      host === 'www.blogger.com' ||
+      host === 'blogger.com'
+    );
   } catch {
     return false;
   }
 };
 
 /**
- * Strips data:image/... and unsafe URLs before writing to Firestore.
+ * Returns true strictly if the value is empty or a valid HTTPS Blogger image URL.
+ * Blocks all base64 data:image URIs, local /api/media pointers, and non-Blogger hosts.
+ */
+export const isAllowedImageUrl = (value?: string | null): boolean => {
+  if (!value || typeof value !== 'string') return true;
+  const trimmed = value.trim();
+  if (!trimmed) return true;
+  return isBloggerImageUrl(trimmed);
+};
+
+/**
+ * Strips data:image/... and any non-Blogger image URL before writing to Firestore.
  */
 export const sanitizeImageUrlForFirestore = (value?: string | null): string => {
   if (!value || typeof value !== 'string') return '';
   const trimmed = value.trim();
   if (!trimmed) return '';
-  return isAllowedImageUrl(trimmed) ? trimmed : '';
+  return isBloggerImageUrl(trimmed) ? trimmed : '';
 };
 
 /**
@@ -54,8 +70,8 @@ export const validateExternalImageUrl = (value?: string | null, label = 'Image U
   if (isDataImageUrl(trimmed)) {
     return `${label}: ${BLOGGER_REQUIRED_MSG}`;
   }
-  if (!isAllowedImageUrl(trimmed)) {
-    return `${label}: कृपया मान्य Blogger image URL (https://blogger.googleusercontent.com/...) राख्नुहोस्।`;
+  if (!isBloggerImageUrl(trimmed)) {
+    return `${label}: केवल मान्य Blogger HTTPS image URL (https://blogger.googleusercontent.com/...) मात्र राख्न मिल्छ।`;
   }
   return null;
 };

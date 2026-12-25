@@ -1177,7 +1177,7 @@ export default function App() {
     };
   }, [loadCoursesFromPublicCatalogFallback, refreshCoursesFromServer]);
 
-  // Admin / Sub-Admin full course loader (includes hidden courses & full video/PDF URLs) — 15-min localStorage TTL so reopening Dashboard/Editor or refreshing uses 0 reads
+  // Admin / Sub-Admin full course loader — serves cached courses immediately (0 reads on login/dashboard open; 24h TTL)
   const lastAdminCoursesFetchAtRef = useRef<number>(0);
   useEffect(() => {
     const isAdminOrSub = Boolean(isAdminActivated || subAdminSession?.status === 'active');
@@ -1192,7 +1192,8 @@ export default function App() {
       }
     })();
     const lastAt = Math.max(lastAdminCoursesFetchAtRef.current, storedAt);
-    if (now - lastAt < 15 * 60 * 1000) return;
+    if (hasLoadedCoursesRef.current && courses.length > 0 && now - lastAt < 24 * 60 * 60 * 1000) return;
+    if (now - lastAt < 24 * 60 * 60 * 1000 && storedAt > 0) return;
     lastAdminCoursesFetchAtRef.current = now;
     try {
       localStorage.setItem('clipzone_admin_courses_fetched_at', String(now));
@@ -1316,7 +1317,7 @@ export default function App() {
         return 0;
       }
     })();
-    if (now - lastCheck < 60 * 60 * 1000) return;
+    if (now - lastCheck < 24 * 60 * 60 * 1000) return;
     try {
       localStorage.setItem('clipzone_sys_config_fetched_at', String(now));
     } catch {}
@@ -1579,13 +1580,10 @@ export default function App() {
 
     if (currentSessionId) {
       try {
-        const snap = await getDoc(doc(db, 'system', 'admin_session'));
-        if (snap.exists() && snap.data()?.activeSessionId === currentSessionId) {
-          await setDoc(doc(db, 'system', 'admin_session'), {
-            activeSessionId: '',
-            loggedOutAt: Date.now()
-          }, { merge: true });
-        }
+        await setDoc(doc(db, 'system', 'admin_session'), {
+          activeSessionId: '',
+          loggedOutAt: Date.now()
+        }, { merge: true });
       } catch (err) {
         reportFirestoreNonFatal('release admin session', err);
       }
@@ -1600,38 +1598,16 @@ export default function App() {
     }
   };
 
-  // Realtime enforcement: Single-device Admin Login
+  // Zero-read local guard for Admin session (removed continuous onSnapshot listener on login/mount)
   useEffect(() => {
-    if (!isAdminActivated || isFirestoreQuotaCooldownActive()) return;
-    const unsubAdminSession = onSnapshot(doc(db, 'system', 'admin_session'), (snap) => {
-      if (!snap.exists()) return;
-      const data = snap.data();
-      const remoteSessionId = data?.activeSessionId;
-      const localSessionId = localStorage.getItem('clipzone_admin_session_id');
-
-      // If this device was admin-activated, but remote activeSessionId is now different:
-      if (localSessionId && remoteSessionId && remoteSessionId !== localSessionId) {
-        setIsAdminActivated(false);
-        localStorage.removeItem('clipzone_admin_session_id');
-        localStorage.removeItem('clipzone_admin_activated');
-        setShowAdminDashboard(false);
-        setShowAdminMenu(false);
-        showToast('⚠️ Admin session expired: अर्को डिभाइसमा लगइन भएकोले यो डिभाइस लगआउट भयो (Single Device Limit)', 'error');
-      }
-    }, (err) => {
-      reportFirestoreNonFatal('system/admin_session listener', err);
-    });
-
-    // On mount, drop legacy admin flag missing session id (single onSnapshot above already performs the initial read!)
+    if (!isAdminActivated) return;
     const localSessionId = localStorage.getItem('clipzone_admin_session_id');
     const legacyAdmin = localStorage.getItem('clipzone_admin_activated');
     if (legacyAdmin && !localSessionId) {
       localStorage.removeItem('clipzone_admin_activated');
       setIsAdminActivated(false);
     }
-
-    return () => unsubAdminSession();
-  }, [isAdminActivated, showToast]);
+  }, [isAdminActivated]);
 
   const getOrCreateLocalUser = (displayName: string) => {
     // 1. Check if an existing activated key matches this student to guarantee persistent canonical UID
@@ -2276,7 +2252,7 @@ export default function App() {
     }
   };
 
-  const ADMIN_CACHE_TTL_MS = 30 * 60 * 1000;
+  const ADMIN_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
   const adminKeysCursorRef = useRef<any>(null);
   const [hasMoreAdminKeys, setHasMoreAdminKeys] = useState(false);
   const [isLoadingMoreAdminKeys, setIsLoadingMoreAdminKeys] = useState(false);
@@ -2315,8 +2291,8 @@ export default function App() {
       }
     } catch {}
 
-    // Serve fresh cached keys with 0 Firestore reads unless user explicitly clicked Refresh
-    if (!forceRefresh && cachedKeys.length > 0 && Date.now() - cachedAt < ADMIN_CACHE_TTL_MS) {
+    // Serve cached keys with 0 Firestore reads unless user explicitly clicked Refresh (even if 0 keys cached)
+    if (!forceRefresh && cachedAt > 0 && Date.now() - cachedAt < ADMIN_CACHE_TTL_MS) {
       return;
     }
     if (isFirestoreQuotaCooldownActive()) return;
@@ -2396,7 +2372,7 @@ export default function App() {
       }
     } catch {}
     const lastAt = Math.max(lastSubAdminsFetchAtRef.current, cachedAt);
-    if (!forceRefresh && hasCached && Date.now() - lastAt < ADMIN_CACHE_TTL_MS) {
+    if (!forceRefresh && lastAt > 0 && Date.now() - lastAt < ADMIN_CACHE_TTL_MS) {
       return;
     }
     if (isFirestoreQuotaCooldownActive()) return;
@@ -2442,49 +2418,7 @@ export default function App() {
         void fetchSubAdminsForAdmin(false);
       }
     }
-    if (!mainAdminActive && subAdminSession?.code && !isFirestoreQuotaCooldownActive()) {
-      // Single-doc live watch so Main Admin disable / delete / reassign applies immediately
-      const myDeviceId = getOrCreateDeviceId();
-      unsubSubAdmins = onSnapshot(doc(db, 'sub_admins', subAdminSession.code), (docSnap) => {
-        if ((docSnap as any)?.metadata?.fromCache && typeof navigator !== 'undefined' && !navigator.onLine) return;
-        if (!docSnap.exists()) {
-          setSubAdminSession(null);
-          localStorage.removeItem('clipzone_sub_admin_session');
-          setAllActivationKeys([]);
-          setShowAdminDashboard(false);
-          setShowCourseFormModal(false);
-          showToast('⚠️ तपाईंको Sub-Admin खाता Main Admin द्वारा हटाइएको छ।', 'error');
-          return;
-        }
-        const remote = { id: docSnap.id, ...(docSnap.data() as Omit<SubAdminAccount, 'id'>) };
-        if (remote.status === 'disabled') {
-          setSubAdminSession(null);
-          localStorage.removeItem('clipzone_sub_admin_session');
-          setAllActivationKeys([]);
-          setShowAdminDashboard(false);
-          setShowCourseFormModal(false);
-          showToast('⚠️ तपाईंको Sub-Admin खाता Main Admin द्वारा निष्क्रिय (Disabled) गरिएको छ।', 'error');
-          return;
-        }
-        if (remote.activeDeviceId && remote.activeDeviceId !== myDeviceId) {
-          setSubAdminSession(null);
-          localStorage.removeItem('clipzone_sub_admin_session');
-          setAllActivationKeys([]);
-          setShowAdminDashboard(false);
-          setShowCourseFormModal(false);
-          showToast('⚠️ यो Sub-Admin कोड अर्को डिभाइसमा लगइन भएकोले यो सेसन लगआउट भयो।', 'error');
-          return;
-        }
-        setSubAdminSession(remote);
-        localStorage.setItem('clipzone_sub_admin_session', JSON.stringify(remote));
-      }, (err) => {
-        reportFirestoreNonFatal('Sub-admin self watcher', err);
-      });
-    }
-
-    return () => {
-      if (unsubSubAdmins) unsubSubAdmins();
-    };
+    // Zero-read Sub-Admin session check: removed continuous onSnapshot listener on sub_admins doc
   }, [isAdminActivated, showAdminDashboard, subAdminSession?.status, subAdminSession?.code, subAdminCourseIdsDepKey]);
 
   // Public active Sub-Admin profiles: one-time CDN-first TTL-cached fetch (0 idle onSnapshot reads)
@@ -2642,31 +2576,39 @@ export default function App() {
     if (candidates.length === 0) return 'not_found';
 
     let foundSub: SubAdminAccount | null = null;
-    let checkedRemote = false;
 
-    for (const candidate of candidates) {
+    // 1. Check local cache first so cached Sub-Admin login takes 0 Firestore reads!
+    try {
+      const cachedStr = localStorage.getItem('clipzone_sub_admins_cache');
+      const cached: SubAdminAccount[] = cachedStr ? JSON.parse(cachedStr) : [];
+      const savedSubStr = localStorage.getItem('clipzone_sub_admin_session');
+      const savedSub: SubAdminAccount | null = savedSubStr ? JSON.parse(savedSubStr) : null;
+      const pool: SubAdminAccount[] = [
+        ...(subAdminSession ? [subAdminSession] : []),
+        ...(savedSub ? [savedSub] : []),
+        ...subAdminList,
+        ...(Array.isArray(cached) ? cached : []),
+      ];
+      const localMatch = pool.find(
+        (s) => s && s.code && candidates.includes(String(s.code).trim().toUpperCase())
+      );
+      if (localMatch) {
+        foundSub = localMatch;
+      }
+    } catch {}
+
+    // 2. Only fall back to at most 1 Firestore read when code is not yet cached on this device
+    if (!foundSub && !isFirestoreQuotaCooldownActive()) {
+      const primaryCandidate = candidates[0];
       try {
-        const subRef = doc(db, 'sub_admins', candidate);
+        const subRef = doc(db, 'sub_admins', primaryCandidate);
         const snap: any = await runWithTimeout(getDoc(subRef), 10000, 'SUB_TIMEOUT');
-        if (snap && typeof snap.exists === 'function') {
-          checkedRemote = true;
-          if (snap.exists()) {
-            foundSub = { id: snap.id, ...(snap.data() as Omit<SubAdminAccount, 'id'>) };
-            break;
-          }
+        if (snap && typeof snap.exists === 'function' && snap.exists()) {
+          foundSub = { id: snap.id, ...(snap.data() as Omit<SubAdminAccount, 'id'>) };
         }
       } catch (err) {
         console.warn('Sub-admin Firestore lookup error:', err);
       }
-    }
-
-    if (!foundSub && !checkedRemote) {
-      try {
-        const cachedStr = localStorage.getItem('clipzone_sub_admins_cache');
-        const cached: SubAdminAccount[] = cachedStr ? JSON.parse(cachedStr) : [];
-        const localMatch = [...subAdminList, ...cached].find(s => candidates.includes(s.code));
-        if (localMatch) foundSub = localMatch;
-      } catch {}
     }
 
     if (!foundSub) return 'not_found';
@@ -3556,6 +3498,148 @@ export default function App() {
       console.error('Error saving site settings to Firestore:', err);
       handleFirestoreError(err, OperationType.WRITE, 'system/site_settings');
     }
+  };
+
+  // ONE-CLICK MAIN ADMIN CLEANUP: Removes all base64 data:image/ and non-Blogger image URLs from live Firestore
+  const handleCleanDatabaseImages = async (): Promise<{ cleanedDocs: number; clearedFields: number }> => {
+    if (!isMainAdmin) {
+      const msg = 'केवल Main Admin ले मात्र Database इमेज सफा गर्न सक्छ।';
+      showToast(msg, 'error');
+      throw new Error(msg);
+    }
+    const cleanField = (val: unknown): { next: string; changed: boolean } => {
+      if (typeof val !== 'string') return { next: '', changed: false };
+      const trimmed = val.trim();
+      if (!trimmed) return { next: val, changed: false };
+      const cleaned = sanitizeImageUrlForFirestore(trimmed);
+      return { next: cleaned, changed: cleaned !== val };
+    };
+    const imageFieldKeys = [
+      'instituteLogoUrl',
+      'certificateLogoUrl',
+      'certificateDirectorSignatureUrl',
+      'certificateCeoSignatureUrl',
+      'certificateStampUrl',
+      'qrImageUrl',
+      'image',
+      'avatarUrl',
+      'userAvatar',
+      'senderAvatar',
+    ];
+    let cleanedDocs = 0;
+    let clearedFields = 0;
+
+    // 1. system/site_settings
+    const siteSnap = await getDoc(doc(db, 'system', 'site_settings'));
+    if (siteSnap.exists()) {
+      const d = siteSnap.data() || {};
+      const patch: Record<string, any> = {};
+      for (const k of imageFieldKeys) {
+        if (typeof d[k] === 'string' && d[k].trim()) {
+          const res = cleanField(d[k]);
+          if (res.changed) {
+            patch[k] = res.next;
+            clearedFields++;
+          }
+        }
+      }
+      if (Object.keys(patch).length > 0) {
+        await updateDoc(doc(db, 'system', 'site_settings'), patch);
+        const nextLocal = { ...siteSettings, ...patch };
+        setSiteSettings(nextLocal);
+        try { localStorage.setItem('clipzone_site_settings', JSON.stringify(nextLocal)); } catch {}
+        cleanedDocs++;
+      }
+    }
+
+    // 2. system/payment_qr
+    const qrSnap = await getDoc(doc(db, 'system', 'payment_qr'));
+    if (qrSnap.exists()) {
+      const d = qrSnap.data() || {};
+      if (typeof d.qrImageUrl === 'string' && d.qrImageUrl.trim()) {
+        const res = cleanField(d.qrImageUrl);
+        if (res.changed) {
+          await updateDoc(doc(db, 'system', 'payment_qr'), { qrImageUrl: res.next });
+          const nextQr = { ...paymentConfig, qrImageUrl: res.next };
+          setPaymentConfig(nextQr);
+          try { localStorage.setItem('clipzone_payment_config', JSON.stringify(nextQr)); } catch {}
+          clearedFields++;
+          cleanedDocs++;
+        }
+      }
+    }
+
+    // 3. courses
+    const coursesSnap = await getDocs(query(collection(db, 'courses'), limit(100)));
+    const nextCoursesMap = new Map<string, Record<string, any>>();
+    for (const docSnap of coursesSnap.docs) {
+      const d = docSnap.data() || {};
+      const patch: Record<string, any> = {};
+      for (const k of ['image', 'certificateLogoUrl', 'certificateDirectorSignatureUrl', 'certificateCeoSignatureUrl', 'certificateStampUrl']) {
+        if (typeof d[k] === 'string' && d[k].trim()) {
+          const res = cleanField(d[k]);
+          if (res.changed) {
+            patch[k] = res.next;
+            clearedFields++;
+          }
+        }
+      }
+      if (d.paymentConfig && typeof d.paymentConfig.qrImageUrl === 'string' && d.paymentConfig.qrImageUrl.trim()) {
+        const res = cleanField(d.paymentConfig.qrImageUrl);
+        if (res.changed) {
+          patch.paymentConfig = { ...d.paymentConfig, qrImageUrl: res.next };
+          clearedFields++;
+        }
+      }
+      if (Object.keys(patch).length > 0) {
+        await updateDoc(doc(db, 'courses', docSnap.id), patch);
+        nextCoursesMap.set(docSnap.id, patch);
+        cleanedDocs++;
+      }
+    }
+    if (nextCoursesMap.size > 0) {
+      setCourses((prev) => {
+        const next = prev.map((c) => {
+          const patch = nextCoursesMap.get(c.id);
+          return patch ? ({ ...c, ...patch } as Course) : c;
+        });
+        try { localStorage.setItem('clipzone_dynamic_courses', JSON.stringify(next)); } catch {}
+        return next;
+      });
+    }
+
+    // 4. sub_admins & sub_admin_profiles
+    for (const colName of ['sub_admins', 'sub_admin_profiles'] as const) {
+      const subSnap = await getDocs(query(collection(db, colName), limit(50)));
+      const changedMap = new Map<string, string>();
+      for (const docSnap of subSnap.docs) {
+        const d = docSnap.data() || {};
+        if (typeof d.avatarUrl === 'string' && d.avatarUrl.trim()) {
+          const res = cleanField(d.avatarUrl);
+          if (res.changed) {
+            await updateDoc(doc(db, colName, docSnap.id), { avatarUrl: res.next });
+            changedMap.set(docSnap.id, res.next);
+            clearedFields++;
+            cleanedDocs++;
+          }
+        }
+      }
+      if (colName === 'sub_admins' && changedMap.size > 0) {
+        setSubAdminList((prev) => {
+          const next = prev.map((s) => (changedMap.has(s.id || s.code) ? { ...s, avatarUrl: '' } : s));
+          try { localStorage.setItem('clipzone_sub_admins_cache', JSON.stringify(next)); } catch {}
+          return next;
+        });
+      }
+    }
+
+    invalidatePublicCatalogCaches();
+    if (cleanedDocs === 0) {
+      showToast('✅ Database पहिले नै सफा छ — कुनै base64 वा गैर-Blogger इमेज भेटिएन।', 'info');
+    } else {
+      showToast(`✅ ${cleanedDocs} डकुमेन्टबाट ${clearedFields} इमेज हटाइयो! अब Blogger लिंक मात्र राख्नुहोस्।`, 'success');
+    }
+    return { cleanedDocs, clearedFields };
   };
 
   // ADMIN & SCOPED SUB-ADMIN DIRECT COURSE UPDATE HANDLER
@@ -5286,7 +5370,7 @@ export default function App() {
     };
   }, [activeCourseIdsKey, currentView, courses.length, sanitizeCourseRecord]);
 
-  // 1. One-time TTL-cached unread count for Main Admin (only when Dashboard opens, 10-min cooldown — 0 idle homepage reads)
+  // 1. One-time TTL-cached unread count for Main Admin (persisted 6h cooldown — 0 reads on dashboard reopen/refresh)
   const lastAdminUnreadCheckRef = useRef<number>(0);
   useEffect(() => {
     if (!isMainAdmin) {
@@ -5294,8 +5378,12 @@ export default function App() {
       return;
     }
     if (!showAdminDashboard || isFirestoreQuotaCooldownActive()) return;
-    if (Date.now() - lastAdminUnreadCheckRef.current < 20 * 60 * 1000) return;
+    const storedAdminUnreadAt = (() => {
+      try { return Number(localStorage.getItem('clipzone_admin_unread_checked_at') || 0); } catch { return 0; }
+    })();
+    if (Date.now() - Math.max(lastAdminUnreadCheckRef.current, storedAdminUnreadAt) < 6 * 60 * 60 * 1000) return;
     lastAdminUnreadCheckRef.current = Date.now();
+    try { localStorage.setItem('clipzone_admin_unread_checked_at', String(Date.now())); } catch {}
 
     let cancelled = false;
     getDocs(
@@ -5325,7 +5413,7 @@ export default function App() {
     };
   }, [isMainAdmin, showAdminDashboard]);
 
-  // 2. One-time TTL-cached unread count for Sub-Admin (only when Dashboard opens, 10-min cooldown — 0 idle homepage reads)
+  // 2. One-time TTL-cached unread count for Sub-Admin (persisted 6h cooldown — 0 reads on dashboard reopen/refresh)
   const lastSubUnreadCheckRef = useRef<number>(0);
   useEffect(() => {
     if (!isSubAdmin || !subAdminSession?.code) {
@@ -5333,8 +5421,12 @@ export default function App() {
       return;
     }
     if (!showAdminDashboard || isFirestoreQuotaCooldownActive()) return;
-    if (Date.now() - lastSubUnreadCheckRef.current < 20 * 60 * 1000) return;
+    const storedSubUnreadAt = (() => {
+      try { return Number(localStorage.getItem('clipzone_sub_unread_checked_at') || 0); } catch { return 0; }
+    })();
+    if (Date.now() - Math.max(lastSubUnreadCheckRef.current, storedSubUnreadAt) < 6 * 60 * 60 * 1000) return;
     lastSubUnreadCheckRef.current = Date.now();
+    try { localStorage.setItem('clipzone_sub_unread_checked_at', String(Date.now())); } catch {}
 
     const subProfileId = getSubAdminPublicProfileId(subAdminSession);
     let cancelled = false;
@@ -9401,6 +9493,7 @@ export default function App() {
         onSaveFaqs={handleSaveFaqs}
         siteSettings={siteSettings}
         onSaveSiteSettings={handleSaveSiteSettings}
+        onCleanDatabaseImages={isMainAdmin ? handleCleanDatabaseImages : undefined}
         onCreateCourseClick={handleCreateCourseClick}
         onEditCourseClick={handleEditCourseClick}
         onOpenCoursePage={(courseId) => {

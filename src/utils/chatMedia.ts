@@ -245,6 +245,18 @@ export const readDocumentFile = (
   maxBytes = 620 * 1024
 ): Promise<ChatAttachment> => {
   return new Promise((resolve, reject) => {
+    const lowerName = (file.name || '').toLowerCase();
+    const isImageFile =
+      (file.type && file.type.toLowerCase().startsWith('image/')) ||
+      /\.(png|jpe?g|webp|gif|bmp|svg|avif|ico|heic|heif)$/i.test(lowerName);
+    if (isImageFile) {
+      reject(
+        new Error(
+          'इमेज डेटाबेसमा अपलोड गर्न मिल्दैन। कृपया Blogger image URL (https://blogger.googleusercontent.com/...) लिंक पठाउनुहोस्।'
+        )
+      );
+      return;
+    }
     if (file.size > maxBytes) {
       reject(
         new Error(

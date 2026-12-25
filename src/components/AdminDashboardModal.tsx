@@ -87,6 +87,7 @@ interface AdminDashboardModalProps {
   // Site Settings config
   siteSettings: SiteSettingsConfig;
   onSaveSiteSettings: (newSettings: SiteSettingsConfig) => Promise<void>;
+  onCleanDatabaseImages?: () => Promise<{ cleanedDocs: number; clearedFields: number }>;
   // Course management actions
   onCreateCourseClick: () => void;
   onEditCourseClick: (course: Course) => void;
@@ -142,6 +143,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
   onSaveFaqs,
   siteSettings,
   onSaveSiteSettings,
+  onCleanDatabaseImages,
   onCreateCourseClick,
   onEditCourseClick,
   onOpenCoursePage,
@@ -367,6 +369,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
   const [certificateSealText, setCertificateSealText] = useState(siteSettings.certificateSealText || 'OFFICIAL VERIFIED CERTIFICATE • HAMROLMS');
 
   const [isSavingSiteSettings, setIsSavingSiteSettings] = useState(false);
+  const [isCleaningDbImages, setIsCleaningDbImages] = useState(false);
 
   // Load payment & WhatsApp fields for the active scope ('global' or specific courseId)
   const loadPaymentScopeFields = useCallback((scopeId: string) => {
@@ -2342,6 +2345,31 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                     )}
                   </div>
                 </div>
+                {onCleanDatabaseImages && (
+                  <div className="mt-4 pt-3.5 border-t border-slate-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                    <div className="text-[11px] text-slate-600 leading-snug">
+                      <span className="font-bold text-slate-800 block">Remove Database Base64 / Non-Blogger Images</span>
+                      Firestore मा पहिले सेभ भएका सबै base64/गैर-Blogger इमेज एक क्लिकमै हटाएर Blogger URL मात्र राख्नुहोस्।
+                    </div>
+                    <button
+                      type="button"
+                      disabled={isCleaningDbImages}
+                      onClick={async () => {
+                        setIsCleaningDbImages(true);
+                        try {
+                          await onCleanDatabaseImages();
+                        } catch (err: any) {
+                          showToast(err?.message || 'Database इमेज सफा गर्न सकिएन।', 'error');
+                        } finally {
+                          setIsCleaningDbImages(false);
+                        }
+                      }}
+                      className="shrink-0 bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white font-bold px-3.5 py-2 rounded-xl text-xs cursor-pointer transition shadow-sm"
+                    >
+                      {isCleaningDbImages ? 'Cleaning...' : 'Clean Database Images'}
+                    </button>
+                  </div>
+                )}
               </div>
 
               {/* Website Text & Banners */}
