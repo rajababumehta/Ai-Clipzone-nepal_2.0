@@ -113,7 +113,7 @@ import { buildPublicInstructors, resolveCourseInstructor } from './data/instruct
 import { copyCourseLinkToClipboard, getCourseSharePath } from './utils/courseLink';
 import { findCourseBySlug, parsePathnameToRoute } from './utils/seoRouting';
 import { showNativeNotification, isNotificationSupported } from './utils/notifications';
-import { getDirectPdfViewerUrl, getDirectPdfDownloadUrl } from './pdfUtils';
+import { getDirectPdfViewerUrl, getDirectPdfDownloadUrl, extractDriveFileId } from './pdfUtils';
 import { estimateJsonByteSize } from './utils/chatMedia';
 import {
   BLOGGER_URL_PLACEHOLDER,
@@ -235,18 +235,41 @@ function checkIsAppMode(): boolean {
   return Boolean(isStandaloneDisplay || isIOSStandalone || isAndroidAppReferrer || isUrlAppFlag || isAndroidWebView || isNativeAndroidBridge);
 }
 
+function getVideoRawUrl(video: any): string {
+  if (!video || typeof video !== 'object') return '';
+  return String(video.videoUrl || video.youtubeUrl || video.url || '').trim();
+}
+
+function getPdfRawUrl(pdf: any): string {
+  if (!pdf || typeof pdf !== 'object') return '';
+  return String(pdf.pdfUrl || pdf.url || '').trim();
+}
+
 function getYouTubeIdGlobal(url: string): string {
   if (!url) return '';
-  const regExp = /^.*(youtu.be\/|v\/|u\/\w\/|embed\/|watch\?v=|\&v=)([^#\&\?]*).*/;
-  const match = url.match(regExp);
-  return (match && match[2].length === 11) ? match[2] : '';
+  const trimmed = url.trim();
+  if (/^[a-zA-Z0-9_-]{11}$/.test(trimmed)) return trimmed;
+  const match = trimmed.match(
+    /(?:youtu\.be\/|youtube(?:-nocookie)?\.com\/(?:embed\/|v\/|shorts\/|live\/|watch\?.*v=|watch\?v=)|[?&]v=)([a-zA-Z0-9_-]{11})/i
+  );
+  return match && match[1] ? match[1] : '';
 }
 
 function getSecureYouTubeEmbedUrl(url: string, autoplay: boolean = false): string {
-  const ytId = getYouTubeIdGlobal(url);
-  if (!ytId) return url;
-  const origin = typeof window !== 'undefined' ? window.location.origin : '';
-  return `https://www.youtube-nocookie.com/embed/${ytId}?rel=0&controls=1&fs=1&enablejsapi=1&playsinline=1${origin ? `&origin=${encodeURIComponent(origin)}` : ''}&autoplay=${autoplay ? 1 : 0}`;
+  const trimmed = String(url || '').trim();
+  if (!trimmed) return '';
+  const ytId = getYouTubeIdGlobal(trimmed);
+  if (ytId) {
+    const origin = typeof window !== 'undefined' ? window.location.origin : '';
+    return `https://www.youtube-nocookie.com/embed/${ytId}?rel=0&controls=1&fs=1&enablejsapi=1&playsinline=1${origin ? `&origin=${encodeURIComponent(origin)}` : ''}&autoplay=${autoplay ? 1 : 0}`;
+  }
+  if (/drive\.google\.com|docs\.google\.com/i.test(trimmed)) {
+    const driveId = extractDriveFileId(trimmed);
+    if (driveId) {
+      return `https://drive.google.com/file/d/${driveId}/preview`;
+    }
+  }
+  return trimmed;
 }
 
 export function isCourseFree(course?: Partial<Course> | null): boolean {
@@ -4858,6 +4881,86 @@ export default function App() {
     setFullscreenVideo(payload);
   };
 
+  const handleOpenCourseVideo = async (
+    course: Course,
+    idx: number,
+    playlist: Array<{ title: string; duration: string; videoUrl: string; chapterTitle?: string }>
+  ) => {
+    const currentVideo = playlist[idx] || playlist[0];
+    let rawUrl = getVideoRawUrl(currentVideo);
+    let resolvedCourse = course;
+    let resolvedPlaylist = playlist;
+
+    if (!rawUrl && course?.id) {
+      showToast('Loading video...', 'info');
+      const fetched = await getCourseDetailCached(course.id, true);
+      if (fetched && Array.isArray(fetched.videos) && fetched.videos.length > 0) {
+        const clean = sanitizeCourseRecord(fetched, 0);
+        setCourses((prev) => {
+          const next = prev.map((c) => (c.id === clean.id ? { ...c, videos: clean.videos, pdfs: clean.pdfs } : c));
+          try { localStorage.setItem('clipzone_dynamic_courses', JSON.stringify(next)); } catch {}
+          return next;
+        });
+        resolvedCourse = clean;
+        resolvedPlaylist = clean.videos;
+        rawUrl = getVideoRawUrl(clean.videos[idx] || clean.videos.find((v) => v.title === currentVideo?.title) || clean.videos[0]);
+      }
+    }
+
+    if (!rawUrl) {
+      showToast('यो भिडियोको लिंक भेटिएन। कृपया Admin/Teacher लाई जाँच्न भन्नुहोस्।', 'error');
+      return;
+    }
+
+    const securePlayUrl = getSecureYouTubeEmbedUrl(rawUrl, true);
+    openVideoInFullscreen({
+      courseTitle: resolvedCourse.title,
+      title: (resolvedPlaylist[idx] || currentVideo)?.title || resolvedCourse.title,
+      videoUrl: securePlayUrl,
+      idx,
+      playlist: resolvedPlaylist.map((v) => ({
+        title: v.title,
+        duration: v.duration || '',
+        videoUrl: getVideoRawUrl(v),
+      })),
+      courseId: resolvedCourse.id,
+    });
+  };
+
+  const handleOpenCoursePdf = async (course: Course, pdf: any, pidx: number) => {
+    let rawUrl = getPdfRawUrl(pdf);
+    let resolvedPdf = pdf;
+
+    if (!rawUrl && course?.id) {
+      showToast('Loading PDF...', 'info');
+      const fetched = await getCourseDetailCached(course.id, true);
+      if (fetched && Array.isArray(fetched.pdfs) && fetched.pdfs.length > 0) {
+        const clean = sanitizeCourseRecord(fetched, 0);
+        setCourses((prev) => {
+          const next = prev.map((c) => (c.id === clean.id ? { ...c, videos: clean.videos, pdfs: clean.pdfs } : c));
+          try { localStorage.setItem('clipzone_dynamic_courses', JSON.stringify(next)); } catch {}
+          return next;
+        });
+        resolvedPdf = clean.pdfs[pidx] || clean.pdfs.find((p) => p.title === pdf?.title) || clean.pdfs[0];
+        rawUrl = getPdfRawUrl(resolvedPdf);
+      }
+    }
+
+    if (!rawUrl) {
+      showToast('यो PDF को लिंक भेटिएन। कृपया Admin/Teacher लाई जाँच्न भन्नुहोस्।', 'error');
+      return;
+    }
+
+    setSelectedPdfForView({
+      title: resolvedPdf?.title || pdf?.title || 'PDF Document',
+      pdfUrl: rawUrl,
+      chapterTitle: resolvedPdf?.chapterTitle || pdf?.chapterTitle,
+      fileSize: resolvedPdf?.fileSize || pdf?.fileSize,
+      courseTitle: course.title,
+    });
+    showToast(`Opening Full Screen PDF: ${resolvedPdf?.title || pdf?.title || 'PDF'}`, 'info');
+  };
+
   useEffect(() => {
     if (!fullscreenVideo) {
       unlockMobileOrientation();
@@ -5508,87 +5611,113 @@ export default function App() {
   }, [currentView, isAdminActivated, subAdminSession?.status]);
 
   // Enrolled course detail hydration: wait for CDN catalog first, reuse localStorage cache (0 reads),
-  // and fetch from Firestore ONLY when the student actually opens Classroom (or a missing hidden course there).
+  // and fetch from Firestore ONLY when the student/admin actually opens Classroom (or a missing hidden course there).
+  const mediaHydrationCheckedRef = useRef<Set<string>>(new Set());
   const activeCourseIdsKey = useMemo(() => [...activeCourseIds].sort().join('|'), [activeCourseIds]);
+  const classroomHydrationIdsKey = useMemo(() => {
+    const idSet = new Set<string>(activeCourseIds);
+    if (selectedClassroomCourseId) idSet.add(selectedClassroomCourseId);
+    if (isSubAdmin && subAdminSession) {
+      for (const sid of getSubAdminCourseIds(subAdminSession)) {
+        if (sid) idSet.add(sid);
+      }
+    }
+    return Array.from(idSet).filter((id) => id && id !== 'course-all').sort().join('|');
+  }, [activeCourseIds, selectedClassroomCourseId, isSubAdmin, subAdminSession]);
+
   useEffect(() => {
-    if (!activeCourseIdsKey) return;
+    if (!classroomHydrationIdsKey) return;
     if (!hasLoadedCoursesRef.current) return;
-    const ids = activeCourseIdsKey.split('|').filter((id) => id && id !== 'course-all');
+    const ids = classroomHydrationIdsKey.split('|').filter(Boolean);
     if (ids.length === 0) return;
 
     const localHydrated: Course[] = [];
     const needsRemoteFetch: string[] = [];
+    const now = Date.now();
+    const EMPTY_MEDIA_RETRY_COOLDOWN_MS = 10 * 60 * 1000;
 
     for (const id of ids) {
       const existing = courses.find((c) => c.id === id);
-      const hasVideoMeta = existing && Array.isArray(existing.videos) && existing.videos.length > 0;
-      const hasVideoUrls = existing && Array.isArray(existing.videos) && existing.videos.some((v: any) => v && (v.videoUrl || v.youtubeUrl || v.url));
-      const hasPdfMeta = existing && Array.isArray(existing.pdfs) && existing.pdfs.length > 0;
-      const hasPdfUrls = existing && Array.isArray(existing.pdfs) && existing.pdfs.some((p: any) => p && (p.pdfUrl || p.url));
-      const needsMediaUrls = Boolean((hasVideoMeta && !hasVideoUrls) || (hasPdfMeta && !hasPdfUrls));
+      const hasVideoMeta = Boolean(existing && Array.isArray(existing.videos) && existing.videos.length > 0);
+      const hasVideoUrls = Boolean(existing && Array.isArray(existing.videos) && existing.videos.some((v: any) => Boolean(getVideoRawUrl(v))));
+      const hasPdfMeta = Boolean(existing && Array.isArray(existing.pdfs) && existing.pdfs.length > 0);
+      const hasPdfUrls = Boolean(existing && Array.isArray(existing.pdfs) && existing.pdfs.some((p: any) => Boolean(getPdfRawUrl(p))));
+      const hasBothEmpty = Boolean(existing && (!existing.videos || existing.videos.length === 0) && (!existing.pdfs || existing.pdfs.length === 0));
+      const needsMissingUrls = Boolean((hasVideoMeta && !hasVideoUrls) || (hasPdfMeta && !hasPdfUrls));
 
-      if (!existing || (currentView === 'classroom' && needsMediaUrls)) {
+      const checkedKey = `clipzone_course_media_checked_at:${id}`;
+      const lastCheckedAt = (() => {
+        try { return Number(localStorage.getItem(checkedKey) || 0); } catch { return 0; }
+      })();
+      const shouldCheckEmpty =
+        hasBothEmpty &&
+        !mediaHydrationCheckedRef.current.has(id) &&
+        now - lastCheckedAt > EMPTY_MEDIA_RETRY_COOLDOWN_MS;
+
+      if (!existing || (currentView === 'classroom' && (needsMissingUrls || shouldCheckEmpty))) {
         const cachedCourse = readCachedCourseDetailFromStorage(id);
         if (cachedCourse) {
-          const cachedHasVideoUrls = Array.isArray(cachedCourse.videos) && cachedCourse.videos.some((v: any) => v && (v.videoUrl || v.youtubeUrl || v.url));
-          const cachedHasPdfUrls = Array.isArray(cachedCourse.pdfs) && cachedCourse.pdfs.some((p: any) => p && (p.pdfUrl || p.url));
+          const cachedHasVideoUrls = Array.isArray(cachedCourse.videos) && cachedCourse.videos.some((v: any) => Boolean(getVideoRawUrl(v)));
+          const cachedHasPdfUrls = Array.isArray(cachedCourse.pdfs) && cachedCourse.pdfs.some((p: any) => Boolean(getPdfRawUrl(p)));
           if (!existing || cachedHasVideoUrls || cachedHasPdfUrls) {
             localHydrated.push(cachedCourse);
             continue;
           }
         }
         if (currentView === 'classroom' && !isFirestoreQuotaCooldownActive()) {
+          mediaHydrationCheckedRef.current.add(id);
+          try { localStorage.setItem(checkedKey, String(now)); } catch {}
           needsRemoteFetch.push(id);
         }
       }
     }
 
-    if (localHydrated.length > 0) {
-      setCourses((prev) => {
-        const next = [...prev];
-        for (const raw of localHydrated) {
-          const idx = next.findIndex((c) => c.id === raw.id);
-          const clean = sanitizeCourseRecord(raw, idx >= 0 ? idx : next.length);
-          if (idx >= 0) next[idx] = clean;
-          else next.push(clean);
+    const mergeCourseMediaPreservingMeta = (prevList: Course[], incoming: Course[]): Course[] => {
+      const next = [...prevList];
+      for (const raw of incoming) {
+        const idx = next.findIndex((c) => c.id === raw.id);
+        const clean = sanitizeCourseRecord(raw, idx >= 0 ? idx : next.length);
+        if (idx >= 0) {
+          const existing = next[idx];
+          const incomingHasMedia =
+            (Array.isArray(clean.videos) && clean.videos.some((v: any) => Boolean(getVideoRawUrl(v)))) ||
+            (Array.isArray(clean.pdfs) && clean.pdfs.some((p: any) => Boolean(getPdfRawUrl(p))));
+          const existingHasMedia =
+            (Array.isArray(existing.videos) && existing.videos.some((v: any) => Boolean(getVideoRawUrl(v)))) ||
+            (Array.isArray(existing.pdfs) && existing.pdfs.some((p: any) => Boolean(getPdfRawUrl(p))));
+          next[idx] = {
+            ...existing,
+            ...clean,
+            ...(existingHasMedia && !incomingHasMedia ? { videos: existing.videos, pdfs: existing.pdfs } : {}),
+          };
+        } else {
+          next.push(clean);
         }
-        next.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-        try {
-          localStorage.setItem('clipzone_dynamic_courses', JSON.stringify(next));
-        } catch {}
-        return next;
-      });
+      }
+      next.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+      try {
+        localStorage.setItem('clipzone_dynamic_courses', JSON.stringify(next));
+      } catch {}
+      return next;
+    };
+
+    if (localHydrated.length > 0) {
+      setCourses((prev) => mergeCourseMediaPreservingMeta(prev, localHydrated));
     }
 
     if (needsRemoteFetch.length === 0) return;
 
     let cancelled = false;
-    Promise.all(needsRemoteFetch.map((id) => getCourseDetailCached(id))).then((fetched) => {
+    Promise.all(needsRemoteFetch.map((id) => getCourseDetailCached(id, true))).then((fetched) => {
       if (cancelled) return;
       const valid = fetched.filter((c): c is Course => Boolean(c && c.id));
       if (valid.length === 0) return;
-      setCourses((prev) => {
-        const next = [...prev];
-        for (const raw of valid) {
-          const idx = next.findIndex((c) => c.id === raw.id);
-          const clean = sanitizeCourseRecord(raw, idx >= 0 ? idx : next.length);
-          if (idx >= 0) {
-            next[idx] = clean;
-          } else {
-            next.push(clean);
-          }
-        }
-        next.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-        try {
-          localStorage.setItem('clipzone_dynamic_courses', JSON.stringify(next));
-        } catch {}
-        return next;
-      });
+      setCourses((prev) => mergeCourseMediaPreservingMeta(prev, valid));
     });
     return () => {
       cancelled = true;
     };
-  }, [activeCourseIdsKey, currentView, courses.length, sanitizeCourseRecord]);
+  }, [classroomHydrationIdsKey, currentView, courses.length, sanitizeCourseRecord]);
 
   // 1. One-time TTL-cached unread count for Main Admin (persisted 6h cooldown — 0 reads on dashboard reopen/refresh)
   const lastAdminUnreadCheckRef = useRef<number>(0);
@@ -7952,15 +8081,7 @@ export default function App() {
                                     key={idx}
                                     whileHover={{ scale: 1.005, x: 2 }}
                                     onClick={() => {
-                                      const securePlayUrl = getSecureYouTubeEmbedUrl(video.videoUrl, true);
-                                      openVideoInFullscreen({
-                                        courseTitle: currentClassroomCourse.title,
-                                        title: video.title,
-                                        videoUrl: securePlayUrl,
-                                        idx: idx,
-                                        playlist: activePlaylist,
-                                        courseId: currentClassroomCourse.id,
-                                      });
+                                      void handleOpenCourseVideo(currentClassroomCourse, idx, activePlaylist);
                                     }}
                                     className="group bg-zinc-950/80 hover:bg-zinc-900 border border-zinc-800/80 hover:border-blue-500/40 rounded-2xl p-3 cursor-pointer transition-all duration-150 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-left shadow-md"
                                   >
@@ -8170,14 +8291,7 @@ export default function App() {
                                       key={pidx}
                                       whileHover={{ scale: 1.005, x: 2 }}
                                       onClick={() => {
-                                        setSelectedPdfForView({
-                                          title: pdf.title,
-                                          pdfUrl: pdf.pdfUrl,
-                                          chapterTitle: pdf.chapterTitle,
-                                          fileSize: pdf.fileSize,
-                                          courseTitle: currentClassroomCourse.title
-                                        });
-                                        showToast(`Opening Full Screen PDF: ${pdf.title}`, 'info');
+                                        void handleOpenCoursePdf(currentClassroomCourse, pdf, pidx);
                                       }}
                                       className="bg-zinc-950/80 hover:bg-zinc-900 border border-zinc-800/80 hover:border-blue-500/40 rounded-2xl p-3.5 sm:p-4 cursor-pointer transition-all duration-150 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-left shadow-md"
                                     >
@@ -9016,17 +9130,7 @@ export default function App() {
                           const list = selectedCourse.videos && selectedCourse.videos.length > 0 
                             ? selectedCourse.videos 
                             : [{ title: 'Introductory Lecture & Overview', duration: '12:15', videoUrl: '' }];
-                          const currentLecture = list[currentVideoIndex] || list[0];
-                          const securePlayUrl = getSecureYouTubeEmbedUrl(currentLecture.videoUrl, true);
-
-                          openVideoInFullscreen({
-                            courseTitle: selectedCourse.title,
-                            title: currentLecture.title,
-                            videoUrl: securePlayUrl,
-                            idx: currentVideoIndex,
-                            playlist: list,
-                            courseId: selectedCourse.id,
-                          });
+                          void handleOpenCourseVideo(selectedCourse, currentVideoIndex, list);
                         }}
                         className="bg-purple-600 hover:bg-purple-700 text-white text-[10px] font-black uppercase tracking-wider px-3.5 py-2.5 rounded-xl transition flex items-center gap-1.5 shadow-md cursor-pointer"
                       >
@@ -9219,13 +9323,7 @@ export default function App() {
                                 <button
                                   type="button"
                                   onClick={() => {
-                                    setSelectedPdfForView({
-                                      title: pdf.title,
-                                      pdfUrl: pdf.pdfUrl,
-                                      chapterTitle: pdf.chapterTitle,
-                                      fileSize: pdf.fileSize,
-                                      courseTitle: selectedCourse.title
-                                    });
+                                    void handleOpenCoursePdf(selectedCourse, pdf, pidx);
                                   }}
                                   className="w-full bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold py-2 px-3 rounded-lg transition flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
                                 >

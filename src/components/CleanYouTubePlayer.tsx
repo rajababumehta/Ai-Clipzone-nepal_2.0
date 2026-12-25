@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { extractDriveFileId } from '../pdfUtils';
 
 interface CleanYouTubePlayerProps {
   videoUrl: string;
@@ -12,8 +13,25 @@ interface CleanYouTubePlayerProps {
 
 function extractYouTubeId(url: string): string {
   if (!url) return '';
-  const match = url.match(/^.*(youtu\.be\/|v\/|u\/\w\/|embed\/|watch\?v=|&v=)([^#&?]*).*/);
-  return match && match[2].length === 11 ? match[2] : '';
+  const trimmed = url.trim();
+  if (/^[a-zA-Z0-9_-]{11}$/.test(trimmed)) return trimmed;
+  const match = trimmed.match(
+    /(?:youtu\.be\/|youtube(?:-nocookie)?\.com\/(?:embed\/|v\/|shorts\/|live\/|watch\?.*v=|watch\?v=)|[?&]v=)([a-zA-Z0-9_-]{11})/i
+  );
+  return match && match[1] ? match[1] : '';
+}
+
+function normalizeNonYouTubeVideoUrl(url: string): string {
+  if (!url) return '';
+  const trimmed = url.trim();
+  if (!trimmed) return '';
+  if (/drive\.google\.com|docs\.google\.com/i.test(trimmed)) {
+    const driveId = extractDriveFileId(trimmed);
+    if (driveId) {
+      return `https://drive.google.com/file/d/${driveId}/preview`;
+    }
+  }
+  return trimmed;
 }
 
 export const CleanYouTubePlayer: React.FC<CleanYouTubePlayerProps> = ({
@@ -25,6 +43,7 @@ export const CleanYouTubePlayer: React.FC<CleanYouTubePlayerProps> = ({
   iframeId,
 }) => {
   const ytId = useMemo(() => extractYouTubeId(videoUrl), [videoUrl]);
+  const fallbackSrc = useMemo(() => (ytId ? '' : normalizeNonYouTubeVideoUrl(videoUrl)), [ytId, videoUrl]);
   const [copyBlockedMsg, setCopyBlockedMsg] = useState(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -42,7 +61,7 @@ export const CleanYouTubePlayer: React.FC<CleanYouTubePlayerProps> = ({
   };
 
   const embedSrc = useMemo(() => {
-    if (!ytId) return videoUrl;
+    if (!ytId) return fallbackSrc;
     const origin = typeof window !== 'undefined' ? window.location.origin : '';
     const params = new URLSearchParams({
       rel: '0',
@@ -56,18 +75,28 @@ export const CleanYouTubePlayer: React.FC<CleanYouTubePlayerProps> = ({
       params.set('origin', origin);
     }
     return `https://www.youtube-nocookie.com/embed/${ytId}?${params.toString()}`;
-  }, [ytId, videoUrl, autoplay]);
+  }, [ytId, fallbackSrc, autoplay]);
 
-  // Non-YouTube fallback (e.g. Google Drive embeds, direct video embeds)
+  if (!embedSrc) {
+    return (
+      <div className={variant === 'fullscreen' ? 'w-full h-full absolute inset-0 bg-black flex flex-col items-center justify-center text-center px-6 gap-2' : 'w-full h-full bg-black flex flex-col items-center justify-center text-center px-6 gap-2'}>
+        <p className="text-sm font-bold text-slate-200">भिडियो लिंक भेटिएन।</p>
+        <p className="text-xs text-slate-400">कृपया Admin/Teacher लाई यो भिडियोको YouTube वा Google Drive लिंक जाँच्न भन्नुहोस्।</p>
+      </div>
+    );
+  }
+
+  // Non-YouTube fallback (e.g. Google Drive /preview embeds, direct video embeds)
   if (!ytId) {
     return (
       <iframe
+        key={fallbackSrc}
         id={iframeId}
-        src={videoUrl}
-        className={variant === 'fullscreen' ? 'w-full h-full absolute inset-0 border-0' : 'w-full h-full border-0'}
-        allow="accelerometer; autoplay; encrypted-media; gyroscope; picture-in-picture"
+        src={fallbackSrc}
+        className={variant === 'fullscreen' ? 'w-full h-full absolute inset-0 border-0 bg-black' : 'w-full h-full border-0 bg-black'}
+        allow="accelerometer; autoplay; encrypted-media; gyroscope; picture-in-picture; fullscreen"
+        referrerPolicy="strict-origin-when-cross-origin"
         allowFullScreen
-        sandbox="allow-scripts allow-same-origin allow-presentation"
         title={title}
       />
     );
@@ -102,6 +131,7 @@ export const CleanYouTubePlayer: React.FC<CleanYouTubePlayerProps> = ({
         )}
         <div className="relative flex-1 min-h-0 w-full flex items-center justify-center bg-black">
           <iframe
+            key={embedSrc}
             id={iframeId}
             src={embedSrc}
             title={title}
@@ -124,6 +154,7 @@ export const CleanYouTubePlayer: React.FC<CleanYouTubePlayerProps> = ({
     >
       <div className="relative flex-1 min-h-0 w-full bg-black">
         <iframe
+          key={embedSrc}
           id={iframeId}
           src={embedSrc}
           title={title}

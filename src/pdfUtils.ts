@@ -24,7 +24,7 @@ export function extractDriveFileId(url: string): string | null {
     return openMatch[1];
   }
 
-  // Pattern 4: Bare file ID (length >= 20, alphanumeric with hyphens/underscores)
+  // Pattern 4: /uc?export=...&id=FILE_ID (already matched by Pattern 2), handle bare file ID
   if (/^[a-zA-Z0-9_-]{25,}$/.test(trimmed)) {
     return trimmed;
   }
@@ -46,14 +46,22 @@ export function getDirectPdfViewerUrl(url: string): string {
     return `https://drive.google.com/file/d/${driveId}/preview`;
   }
 
+  // Handle Google Docs / Slides / Sheets share links directly via /preview
+  const googleDocMatch = trimmed.match(
+    /^https?:\/\/docs\.google\.com\/(document|presentation|spreadsheets)\/d\/([a-zA-Z0-9_-]+)/i
+  );
+  if (googleDocMatch && googleDocMatch[1] && googleDocMatch[2]) {
+    return `https://docs.google.com/${googleDocMatch[1].toLowerCase()}/d/${googleDocMatch[2]}/preview`;
+  }
+
   // If already a Google Docs viewer or Drive preview
   if (trimmed.includes('/preview') || trimmed.includes('docs.google.com/viewer')) {
     return trimmed;
   }
 
-  // If it's a web URL, wrap in Google Docs Viewer for seamless cross-origin preview
+  // If it's a web URL, wrap direct .pdf links (including with query params) in Google Docs Viewer
   if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
-    if (trimmed.toLowerCase().endsWith('.pdf')) {
+    if (/\.pdf(?:[?#]|$)/i.test(trimmed)) {
       return `https://docs.google.com/viewer?url=${encodeURIComponent(trimmed)}&embedded=true`;
     }
     return trimmed;

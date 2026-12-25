@@ -255,12 +255,27 @@ export async function getCourseDetailCached(
         const snap = await getDoc(doc(db, 'courses', cleanId));
         if (!snap.exists()) return null;
         const data = { ...(snap.data() as Course), id: snap.id };
+        const hasUrls = Boolean(
+          (Array.isArray(data.videos) && data.videos.some((v: any) => v && (v.videoUrl || v.youtubeUrl || v.url))) ||
+            (Array.isArray(data.pdfs) && data.pdfs.some((p: any) => p && (p.pdfUrl || p.url)))
+        );
         try {
           if (typeof localStorage !== 'undefined') {
-            localStorage.setItem(
-              `${COURSE_DETAIL_STORAGE_PREFIX}${cleanId}`,
-              JSON.stringify({ course: data, cachedAt: Date.now() })
-            );
+            const storageKey = `${COURSE_DETAIL_STORAGE_PREFIX}${cleanId}`;
+            const prevRaw = localStorage.getItem(storageKey);
+            let prevHasUrls = false;
+            if (prevRaw) {
+              try {
+                const prevParsed = JSON.parse(prevRaw)?.course;
+                prevHasUrls = Boolean(
+                  (Array.isArray(prevParsed?.videos) && prevParsed.videos.some((v: any) => v && (v.videoUrl || v.youtubeUrl || v.url))) ||
+                    (Array.isArray(prevParsed?.pdfs) && prevParsed.pdfs.some((p: any) => p && (p.pdfUrl || p.url)))
+                );
+              } catch {}
+            }
+            if (hasUrls || !prevHasUrls) {
+              localStorage.setItem(storageKey, JSON.stringify({ course: data, cachedAt: Date.now() }));
+            }
           }
         } catch {}
         return data;

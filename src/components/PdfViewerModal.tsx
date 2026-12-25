@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { X, BookOpen } from 'lucide-react';
 import { getDirectPdfViewerUrl } from '../pdfUtils';
@@ -40,9 +40,21 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
     courseTitle: courseTitle
   } : null);
 
-  if (!isOpen || !activePdf) return null;
+  const directViewerUrl = activePdf ? getDirectPdfViewerUrl(activePdf.pdfUrl) : '';
 
-  const directViewerUrl = getDirectPdfViewerUrl(activePdf.pdfUrl);
+  useEffect(() => {
+    if (!isOpen || !directViewerUrl) {
+      setIsLoading(false);
+      return;
+    }
+    setIsLoading(true);
+    const timer = setTimeout(() => {
+      setIsLoading(false);
+    }, 6000);
+    return () => clearTimeout(timer);
+  }, [isOpen, directViewerUrl]);
+
+  if (!isOpen || !activePdf) return null;
 
   return (
     <AnimatePresence>
@@ -91,20 +103,33 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
 
           {/* PDF Viewer Body with Iframe */}
           <div className="relative flex-1 w-full bg-slate-950 overflow-hidden flex flex-col">
-            {isLoading && (
-              <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-slate-950 text-slate-300 gap-3">
-                <div className="w-10 h-10 border-3 border-purple-500/30 border-t-purple-500 rounded-full animate-spin" />
-                <p className="text-xs font-bold text-slate-400">Loading PDF document...</p>
+            {!directViewerUrl ? (
+              <div className="flex-1 flex flex-col items-center justify-center bg-slate-950 text-slate-300 gap-2 px-6 text-center">
+                <BookOpen className="w-8 h-8 text-slate-500" />
+                <p className="text-sm font-bold text-slate-200">PDF लिंक भेटिएन।</p>
+                <p className="text-xs text-slate-400">कृपया Admin/Teacher लाई यो PDF को Google Drive लिंक जाँच्न भन्नुहोस्।</p>
               </div>
-            )}
+            ) : (
+              <>
+                {isLoading && (
+                  <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-slate-950 text-slate-300 gap-3 pointer-events-none">
+                    <div className="w-10 h-10 border-3 border-purple-500/30 border-t-purple-500 rounded-full animate-spin" />
+                    <p className="text-xs font-bold text-slate-400">Loading PDF document...</p>
+                  </div>
+                )}
 
-            <iframe
-              src={directViewerUrl}
-              className="w-full h-full border-0 bg-white"
-              title={activePdf.title}
-              sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
-              onLoad={() => setIsLoading(false)}
-            />
+                <iframe
+                  key={directViewerUrl}
+                  src={directViewerUrl}
+                  className="w-full h-full border-0 bg-white"
+                  title={activePdf.title}
+                  allow="autoplay; fullscreen"
+                  referrerPolicy="strict-origin-when-cross-origin"
+                  allowFullScreen
+                  onLoad={() => setIsLoading(false)}
+                />
+              </>
+            )}
           </div>
 
           {/* Bottom Footer Info */}
