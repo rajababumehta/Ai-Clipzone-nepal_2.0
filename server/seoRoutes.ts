@@ -33,7 +33,7 @@ export function mountSeoRoutes(app: Express): void {
       const origin = resolvePublicOrigin(req);
       const xml = await generateSitemapXml(origin);
       res.setHeader('Content-Type', 'application/xml; charset=utf-8');
-      res.setHeader('Cache-Control', 'public, max-age=1800, s-maxage=3600, stale-while-revalidate=86400');
+      res.setHeader('Cache-Control', 'public, max-age=1800, s-maxage=21600, stale-while-revalidate=86400');
       res.status(200).send(xml);
     } catch {
       const fallbackOrigin = resolvePublicOrigin(req);
@@ -55,7 +55,7 @@ export function mountSeoRoutes(app: Express): void {
     const isFull = req.path.includes('llms-full.txt');
     const txt = await sharedGenerateLlmsDocument(origin, isFull);
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-    res.setHeader('Cache-Control', 'public, max-age=1800, s-maxage=3600, stale-while-revalidate=86400');
+    res.setHeader('Cache-Control', 'public, max-age=1800, s-maxage=21600, stale-while-revalidate=86400');
     res.status(200).send(txt);
   });
 }

@@ -210,7 +210,7 @@ export function markFirestoreQuotaExceeded(cooldownMs = 10 * 60 * 1000): void {
   }
 }
 
-const PUBLIC_CATALOG_CLIENT_TTL_MS = 60 * 60 * 1000;
+const PUBLIC_CATALOG_CLIENT_TTL_MS = 6 * 60 * 60 * 1000;
 const PUBLIC_CATALOG_STORAGE_KEY = 'hamrolms_public_catalog_cache_v2';
 const LEGACY_PUBLIC_CATALOG_STORAGE_KEY = 'hamrolms_public_catalog_cache_v1';
 let cachedPublicCatalogData: Record<string, any> | null = null;

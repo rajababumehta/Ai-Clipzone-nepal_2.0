@@ -5634,7 +5634,7 @@ export default function App() {
     const localHydrated: Course[] = [];
     const needsRemoteFetch: string[] = [];
     const now = Date.now();
-    const EMPTY_MEDIA_RETRY_COOLDOWN_MS = 10 * 60 * 1000;
+    const EMPTY_MEDIA_RETRY_COOLDOWN_MS = 6 * 60 * 60 * 1000;
 
     for (const id of ids) {
       const existing = courses.find((c) => c.id === id);
@@ -5708,7 +5708,7 @@ export default function App() {
     if (needsRemoteFetch.length === 0) return;
 
     let cancelled = false;
-    Promise.all(needsRemoteFetch.map((id) => getCourseDetailCached(id, true))).then((fetched) => {
+    Promise.all(needsRemoteFetch.map((id) => getCourseDetailCached(id, false))).then((fetched) => {
       if (cancelled) return;
       const valid = fetched.filter((c): c is Course => Boolean(c && c.id));
       if (valid.length === 0) return;
@@ -5865,7 +5865,7 @@ export default function App() {
     try {
       storedAt = Number(localStorage.getItem('clipzone_student_unread_checked_at') || 0);
     } catch {}
-    if (Date.now() - Math.max(lastStudentUnreadCheckRef.current, storedAt) < 2 * 60 * 60 * 1000) {
+    if (Date.now() - Math.max(lastStudentUnreadCheckRef.current, storedAt) < 6 * 60 * 60 * 1000) {
       return;
     }
 

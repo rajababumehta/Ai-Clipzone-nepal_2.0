@@ -1425,9 +1425,6 @@ export async function fetchPublicCatalogSnapshot(opts = {}) {
                   { fieldPath: 'certificateStampUrl' },
                   { fieldPath: 'certificateSealText' },
                   { fieldPath: 'learn' },
-                  { fieldPath: 'videos' },
-                  { fieldPath: 'pdfs' },
-                  { fieldPath: 'paymentConfig' },
                   { fieldPath: 'image' },
                   { fieldPath: 'isHidden' },
                   { fieldPath: 'hidden' },
@@ -1480,6 +1477,23 @@ export async function fetchPublicCatalogSnapshot(opts = {}) {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             structuredQuery: {
+              select: {
+                fields: [
+                  { fieldPath: 'id' },
+                  { fieldPath: 'courseId' },
+                  { fieldPath: 'courseTitle' },
+                  { fieldPath: 'title' },
+                  { fieldPath: 'description' },
+                  { fieldPath: 'scheduledDate' },
+                  { fieldPath: 'scheduledTime' },
+                  { fieldPath: 'durationMinutes' },
+                  { fieldPath: 'status' },
+                  { fieldPath: 'hostName' },
+                  { fieldPath: 'createdByRole' },
+                  { fieldPath: 'createdAt' },
+                  { fieldPath: 'updatedAt' },
+                ],
+              },
               from: [{ collectionId: 'live_sessions' }],
               limit: 20,
             },
