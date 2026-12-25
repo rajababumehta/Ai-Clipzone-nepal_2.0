@@ -1114,6 +1114,8 @@ function sanitizePublicSubAdminRecord(item) {
       ? compactMediaField(rawAvatar, `/api/media/subadmin/${encodeURIComponent(safeId)}`)
       : undefined,
     ...(compactPaymentConfig ? { paymentConfig: compactPaymentConfig } : {}),
+    ...(typeof item.createdAt === 'number' ? { createdAt: item.createdAt } : {}),
+    ...(typeof item.updatedAt === 'number' ? { updatedAt: item.updatedAt } : {}),
     status: 'active',
   };
 }
@@ -1152,7 +1154,11 @@ function normalizeCompactPaymentConfig(pc, courseId) {
   if (typeof pc.qrImageUrl === 'string' && pc.qrImageUrl.trim()) {
     out.qrImageUrl = compactMediaField(pc.qrImageUrl, `/api/media/course-qr/${encodeURIComponent(courseId)}`);
   }
-  return Object.keys(out).length > 0 ? out : undefined;
+  const hasPayload = Object.keys(out).length > 0;
+  if (typeof pc.updatedAt === 'number' && Number.isFinite(pc.updatedAt)) {
+    out.updatedAt = pc.updatedAt;
+  }
+  return hasPayload ? out : undefined;
 }
 
 function normalizeServerCourseRecord(c, idx = 0) {
@@ -1626,7 +1632,7 @@ export async function fetchPublicCatalogSnapshot(opts = {}) {
             Date.now() - localSnap.updatedAt < 60_000 &&
             (maxSubUpdateMs === 0 || maxSubUpdateMs <= localSnap.updatedAt)
         );
-        if (!isFreshSubSync) {
+        if (forceFresh || !isFreshSubSync) {
           const liveSubs = [];
           for (const row of subAdminsJson) {
             if (!row?.document?.fields) continue;

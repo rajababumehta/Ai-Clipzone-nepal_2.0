@@ -115,6 +115,23 @@ function toSanitizedPublicSubAdmin(item: any) {
         : deriveServerSubAdminProfileId(item.code || rawId || item.name)) ||
       rawId
   );
+  let cleanPaymentConfig: Record<string, any> | undefined;
+  if (item.paymentConfig && typeof item.paymentConfig === 'object') {
+    const pc = item.paymentConfig as Record<string, any>;
+    const out: Record<string, any> = {};
+    for (const k of ['esewaId', 'accountName', 'whatsappNumber', 'bankName', 'bankAccountNo', 'bankBranch', 'paymentInstruction']) {
+      if (typeof pc[k] === 'string' && pc[k].trim()) out[k] = pc[k].trim();
+    }
+    if (typeof pc.qrImageUrl === 'string' && pc.qrImageUrl.trim() && !/^\s*data:image\//i.test(pc.qrImageUrl)) {
+      out.qrImageUrl = pc.qrImageUrl.trim();
+    }
+    if (typeof pc.updatedAt === 'number' && Number.isFinite(pc.updatedAt)) {
+      out.updatedAt = pc.updatedAt;
+    }
+    if (Object.keys(out).some((k) => k !== 'updatedAt')) {
+      cleanPaymentConfig = out;
+    }
+  }
   return {
     id: safeId,
     publicProfileId: safeId,
@@ -124,6 +141,8 @@ function toSanitizedPublicSubAdmin(item: any) {
     courseIds,
     courseTitles,
     ...(item.avatarUrl ? { avatarUrl: String(item.avatarUrl) } : {}),
+    ...(cleanPaymentConfig ? { paymentConfig: cleanPaymentConfig } : {}),
+    ...(typeof item.updatedAt === 'number' ? { updatedAt: item.updatedAt } : {}),
     status: 'active' as const,
   };
 }

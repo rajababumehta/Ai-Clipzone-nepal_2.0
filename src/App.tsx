@@ -914,11 +914,29 @@ export default function App() {
     }
 
     if (srv.paymentQr && typeof srv.paymentQr === 'object') {
-      const cleanedPay = normalizeLegacyContactDeep(srv.paymentQr as PaymentQrConfig);
-      setPaymentConfig(prev => ({ ...prev, ...cleanedPay }));
+      const toEpochMs = (val: unknown): number => {
+        if (typeof val === 'number' && Number.isFinite(val)) return val;
+        if (typeof val === 'string' && val.trim()) {
+          const parsed = Date.parse(val);
+          if (Number.isFinite(parsed)) return parsed;
+        }
+        return 0;
+      };
+      let localSavedPay: Partial<PaymentQrConfig> | null = null;
       try {
-        localStorage.setItem('clipzone_payment_config', JSON.stringify(cleanedPay));
+        const rawPay = localStorage.getItem('clipzone_payment_config');
+        if (rawPay) localSavedPay = JSON.parse(rawPay);
       } catch {}
+      const srvPayUpdatedMs = toEpochMs((srv.paymentQr as any).updatedAt);
+      const localPayUpdatedMs = toEpochMs(localSavedPay?.updatedAt);
+      const keepNewerLocalPay = Boolean(localSavedPay && localPayUpdatedMs > 0 && localPayUpdatedMs > srvPayUpdatedMs);
+      if (!keepNewerLocalPay) {
+        const cleanedPay = normalizeLegacyContactDeep(srv.paymentQr as PaymentQrConfig);
+        setPaymentConfig(prev => ({ ...prev, ...cleanedPay }));
+        try {
+          localStorage.setItem('clipzone_payment_config', JSON.stringify(cleanedPay));
+        } catch {}
+      }
     }
 
     if (Array.isArray(srv.faqs) && srv.faqs.length > 0) {
@@ -971,9 +989,36 @@ export default function App() {
     }
 
     if (Array.isArray(srv.subAdmins) && srv.subAdmins.length > 0) {
-      setActiveSubAdmins(srv.subAdmins as SubAdminPublicProfile[]);
+      const toEpochMs = (val: unknown): number => {
+        if (typeof val === 'number' && Number.isFinite(val)) return val;
+        if (typeof val === 'string' && val.trim()) {
+          const parsed = Date.parse(val);
+          if (Number.isFinite(parsed)) return parsed;
+        }
+        return 0;
+      };
+      let localSubs: SubAdminPublicProfile[] = [];
       try {
-        localStorage.setItem('clipzone_public_sub_admins_cache', JSON.stringify(srv.subAdmins));
+        const rawSubs = localStorage.getItem('clipzone_public_sub_admins_cache');
+        if (rawSubs) {
+          const parsed = JSON.parse(rawSubs);
+          if (Array.isArray(parsed)) localSubs = parsed;
+        }
+      } catch {}
+      const localById = new Map(localSubs.map((s) => [String(s?.id || ''), s]));
+      const mergedSubs = (srv.subAdmins as SubAdminPublicProfile[]).map((srvSub) => {
+        const localSub = localById.get(String(srvSub?.id || ''));
+        if (!localSub) return srvSub;
+        const localMs = Math.max(toEpochMs(localSub.updatedAt), toEpochMs(localSub.paymentConfig?.updatedAt));
+        const srvMs = Math.max(toEpochMs(srvSub.updatedAt), toEpochMs(srvSub.paymentConfig?.updatedAt));
+        if (localMs > 0 && localMs > srvMs) {
+          return localSub;
+        }
+        return srvSub;
+      });
+      setActiveSubAdmins(mergedSubs);
+      try {
+        localStorage.setItem('clipzone_public_sub_admins_cache', JSON.stringify(mergedSubs));
       } catch {}
     }
 
@@ -3474,15 +3519,32 @@ export default function App() {
       showToast(qrErr, 'error');
       throw new Error(qrErr);
     }
-    const safeConfig: PaymentQrConfig = {
-      ...newConfig,
+    const allowedPaymentKeys: Array<keyof PaymentQrConfig> = [
+      'esewaId', 'accountName', 'bankName', 'bankAccountNo', 'bankBranch',
+      'whatsappNumber', 'qrImageUrl', 'paymentInstruction', 'updatedAt',
+    ];
+    const pickedPay: Record<string, any> = {};
+    for (const key of allowedPaymentKeys) {
+      if ((newConfig as any)[key] !== undefined) {
+        pickedPay[key] = (newConfig as any)[key];
+      }
+    }
+    const safeConfig: PaymentQrConfig = cleanUndefined({
+      ...pickedPay,
+      esewaId: String(pickedPay.esewaId ?? ''),
+      accountName: String(pickedPay.accountName ?? ''),
+      whatsappNumber: String(pickedPay.whatsappNumber ?? ''),
       qrImageUrl: sanitizeImageUrlForFirestore(newConfig.qrImageUrl),
-    };
-    setPaymentConfig(safeConfig);
-    localStorage.setItem('clipzone_payment_config', JSON.stringify(safeConfig));
+      updatedAt: Date.now(),
+    }) as PaymentQrConfig;
     try {
       await setDoc(doc(db, 'system', 'payment_qr'), safeConfig);
+      setPaymentConfig(safeConfig);
+      try {
+        localStorage.setItem('clipzone_payment_config', JSON.stringify(safeConfig));
+      } catch {}
       invalidatePublicCatalogCaches();
+      void getPublicCatalogCached({ timeoutMs: 8000, forceRefresh: true }).catch(() => {});
     } catch (err) {
       console.error('Error saving payment config to Firestore:', err);
       handleFirestoreError(err, OperationType.WRITE, 'system/payment_qr');
@@ -3562,7 +3624,9 @@ export default function App() {
       setActiveSubAdmins((prev) => {
         const pub = toSubAdminPublicProfile(updatedSubAccount);
         const exists = prev.some((s) => s.id === profileId);
-        return exists ? prev.map((s) => (s.id === profileId ? pub : s)) : [...prev, pub];
+        const next = exists ? prev.map((s) => (s.id === profileId ? pub : s)) : [...prev, pub];
+        try { localStorage.setItem('clipzone_public_sub_admins_cache', JSON.stringify(next)); } catch {}
+        return next;
       });
       if (subAdminSession && subAdminSession.code === targetSubAdmin.code) {
         setSubAdminSession(updatedSubAccount);
@@ -3570,6 +3634,7 @@ export default function App() {
       }
       invalidatePublicSubAdminsCache();
       invalidatePublicCatalogCaches();
+      void getPublicCatalogCached({ timeoutMs: 8000, forceRefresh: true }).catch(() => {});
     } catch (err) {
       console.error('Error saving sub-admin payment config:', err);
       handleFirestoreError(err, OperationType.WRITE, `sub_admins/${targetSubAdmin.code}`);

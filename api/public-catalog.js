@@ -12,6 +12,10 @@ function sanitizeSubAdminItem(item) {
     : item.courseTitle
     ? [String(item.courseTitle)]
     : [];
+  const cleanPaymentConfig =
+    item.paymentConfig && typeof item.paymentConfig === 'object'
+      ? item.paymentConfig
+      : undefined;
   return {
     id: String(item.publicProfileId || item.id || ''),
     name: String(item.name).trim(),
@@ -20,6 +24,8 @@ function sanitizeSubAdminItem(item) {
     courseIds,
     courseTitles,
     ...(item.avatarUrl ? { avatarUrl: String(item.avatarUrl) } : {}),
+    ...(cleanPaymentConfig ? { paymentConfig: cleanPaymentConfig } : {}),
+    ...(typeof item.updatedAt === 'number' ? { updatedAt: item.updatedAt } : {}),
     status: 'active',
   };
 }
