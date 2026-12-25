@@ -1205,6 +1205,21 @@ function normalizeServerCourseRecord(c, idx = 0) {
     includeCertificate: c?.includeCertificate !== false,
     includeLive: Boolean(c?.includeLive),
     ...(c?.registrationCloseDate ? { registrationCloseDate: String(c.registrationCloseDate).trim() } : {}),
+    ...(typeof c?.certificateTitle === 'string' ? { certificateTitle: c.certificateTitle } : {}),
+    ...(typeof c?.certificateSubtitle === 'string' ? { certificateSubtitle: c.certificateSubtitle } : {}),
+    ...(typeof c?.certificateInstituteName === 'string' ? { certificateInstituteName: c.certificateInstituteName } : {}),
+    ...(typeof c?.certificateCourseTitle === 'string' ? { certificateCourseTitle: c.certificateCourseTitle } : {}),
+    ...(typeof c?.certificateDescription === 'string' ? { certificateDescription: c.certificateDescription } : {}),
+    ...(typeof c?.certificateTheme === 'string' ? { certificateTheme: c.certificateTheme } : {}),
+    ...(typeof c?.certificateLogoUrl === 'string' ? { certificateLogoUrl: c.certificateLogoUrl } : {}),
+    ...(typeof c?.certificateDirectorName === 'string' ? { certificateDirectorName: c.certificateDirectorName } : {}),
+    ...(typeof c?.certificateDirectorTitle === 'string' ? { certificateDirectorTitle: c.certificateDirectorTitle } : {}),
+    ...(typeof c?.certificateDirectorSignatureUrl === 'string' ? { certificateDirectorSignatureUrl: c.certificateDirectorSignatureUrl } : {}),
+    ...(typeof c?.certificateCeoName === 'string' ? { certificateCeoName: c.certificateCeoName } : {}),
+    ...(typeof c?.certificateCeoTitle === 'string' ? { certificateCeoTitle: c.certificateCeoTitle } : {}),
+    ...(typeof c?.certificateCeoSignatureUrl === 'string' ? { certificateCeoSignatureUrl: c.certificateCeoSignatureUrl } : {}),
+    ...(typeof c?.certificateStampUrl === 'string' ? { certificateStampUrl: c.certificateStampUrl } : {}),
+    ...(typeof c?.certificateSealText === 'string' ? { certificateSealText: c.certificateSealText } : {}),
     learn: Array.isArray(c?.learn) ? c.learn.map(String) : [],
     ...(compactVideos ? { videos: compactVideos } : {}),
     ...(compactPdfs ? { pdfs: compactPdfs } : {}),
@@ -1388,6 +1403,21 @@ export async function fetchPublicCatalogSnapshot(opts = {}) {
                   { fieldPath: 'includeCertificate' },
                   { fieldPath: 'includeLive' },
                   { fieldPath: 'registrationCloseDate' },
+                  { fieldPath: 'certificateTitle' },
+                  { fieldPath: 'certificateSubtitle' },
+                  { fieldPath: 'certificateInstituteName' },
+                  { fieldPath: 'certificateCourseTitle' },
+                  { fieldPath: 'certificateDescription' },
+                  { fieldPath: 'certificateTheme' },
+                  { fieldPath: 'certificateLogoUrl' },
+                  { fieldPath: 'certificateDirectorName' },
+                  { fieldPath: 'certificateDirectorTitle' },
+                  { fieldPath: 'certificateDirectorSignatureUrl' },
+                  { fieldPath: 'certificateCeoName' },
+                  { fieldPath: 'certificateCeoTitle' },
+                  { fieldPath: 'certificateCeoSignatureUrl' },
+                  { fieldPath: 'certificateStampUrl' },
+                  { fieldPath: 'certificateSealText' },
                   { fieldPath: 'learn' },
                   { fieldPath: 'videos' },
                   { fieldPath: 'pdfs' },
@@ -1469,7 +1499,7 @@ export async function fetchPublicCatalogSnapshot(opts = {}) {
           Date.now() - localSnap.updatedAt < 60_000 &&
           (!Number.isFinite(siteSettingsUpdateMs) || siteSettingsUpdateMs <= localSnap.updatedAt)
       );
-      if (!isFreshSiteSync && siteSettingsJson?.fields) {
+      if ((forceFresh || !isFreshSiteSync) && siteSettingsJson?.fields) {
         rawSiteSettings = normalizeLegacyContactDeep(fromFirestoreDoc(siteSettingsJson));
         registerSiteSettingsMediaAssets(nextMediaReg, rawSiteSettings);
       }

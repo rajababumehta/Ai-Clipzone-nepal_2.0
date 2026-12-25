@@ -930,25 +930,44 @@ export default function App() {
     }
 
     if (srv.siteSettings && typeof srv.siteSettings === 'object') {
-      const data = normalizeLegacyContactDeep(srv.siteSettings as SiteSettingsConfig);
-      const cleanedLogo = cleanLegacyLogoUrl(data.instituteLogoUrl);
-      const cleaned: SiteSettingsConfig = {
-        ...data,
-        instituteName: normalizeLegacyBrandText(data.instituteName) || DEFAULT_SITE_SETTINGS.instituteName,
-        siteTitle: normalizeLegacyBrandText(data.siteTitle) || DEFAULT_SITE_SETTINGS.siteTitle,
-        siteTagline: normalizeLegacyBrandText(data.siteTagline) || DEFAULT_SITE_SETTINGS.siteTagline,
-        certificateInstituteName: normalizeLegacyBrandText(data.certificateInstituteName) || DEFAULT_SITE_SETTINGS.certificateInstituteName,
-        certificateCeoName: normalizeLegacyBrandText(data.certificateCeoName) || DEFAULT_SITE_SETTINGS.certificateCeoName,
-        certificateCeoTitle: normalizeLegacyBrandText(data.certificateCeoTitle) || DEFAULT_SITE_SETTINGS.certificateCeoTitle,
-        certificateSealText: normalizeLegacyBrandText(data.certificateSealText) || DEFAULT_SITE_SETTINGS.certificateSealText,
-        supportEmail: (data.supportEmail === 'ai.clipzone.edu@gmail.com' || data.supportEmail === 'support@hamrolms.com') ? DEFAULT_SITE_SETTINGS.supportEmail : data.supportEmail,
-        instituteLogoUrl: cleanedLogo || DEFAULT_SITE_SETTINGS.instituteLogoUrl || '',
-        certificateLogoUrl: cleanLegacyLogoUrl(data.certificateLogoUrl),
+      const toEpochMs = (val: unknown): number => {
+        if (typeof val === 'number' && Number.isFinite(val)) return val;
+        if (typeof val === 'string' && val.trim()) {
+          const parsed = Date.parse(val);
+          if (Number.isFinite(parsed)) return parsed;
+        }
+        return 0;
       };
-      setSiteSettings(prev => ({ ...prev, ...cleaned }));
+      let localSavedSettings: Partial<SiteSettingsConfig> | null = null;
       try {
-        localStorage.setItem('clipzone_site_settings', JSON.stringify(cleaned));
+        const rawLocal = localStorage.getItem('clipzone_site_settings');
+        if (rawLocal) localSavedSettings = JSON.parse(rawLocal);
       } catch {}
+      const srvUpdatedMs = toEpochMs((srv.siteSettings as any).updatedAt);
+      const localUpdatedMs = toEpochMs(localSavedSettings?.updatedAt);
+      const keepNewerLocal = Boolean(localSavedSettings && localUpdatedMs > 0 && localUpdatedMs > srvUpdatedMs);
+
+      if (!keepNewerLocal) {
+        const data = normalizeLegacyContactDeep(srv.siteSettings as SiteSettingsConfig);
+        const cleanedLogo = cleanLegacyLogoUrl(data.instituteLogoUrl);
+        const cleaned: SiteSettingsConfig = {
+          ...data,
+          instituteName: normalizeLegacyBrandText(data.instituteName) || DEFAULT_SITE_SETTINGS.instituteName,
+          siteTitle: normalizeLegacyBrandText(data.siteTitle) || DEFAULT_SITE_SETTINGS.siteTitle,
+          siteTagline: normalizeLegacyBrandText(data.siteTagline) || DEFAULT_SITE_SETTINGS.siteTagline,
+          certificateInstituteName: normalizeLegacyBrandText(data.certificateInstituteName) || DEFAULT_SITE_SETTINGS.certificateInstituteName,
+          certificateCeoName: normalizeLegacyBrandText(data.certificateCeoName) || DEFAULT_SITE_SETTINGS.certificateCeoName,
+          certificateCeoTitle: normalizeLegacyBrandText(data.certificateCeoTitle) || DEFAULT_SITE_SETTINGS.certificateCeoTitle,
+          certificateSealText: normalizeLegacyBrandText(data.certificateSealText) || DEFAULT_SITE_SETTINGS.certificateSealText,
+          supportEmail: (data.supportEmail === 'ai.clipzone.edu@gmail.com' || data.supportEmail === 'support@hamrolms.com') ? DEFAULT_SITE_SETTINGS.supportEmail : data.supportEmail,
+          instituteLogoUrl: cleanedLogo || DEFAULT_SITE_SETTINGS.instituteLogoUrl || '',
+          certificateLogoUrl: cleanLegacyLogoUrl(data.certificateLogoUrl),
+        };
+        setSiteSettings(prev => ({ ...prev, ...cleaned }));
+        try {
+          localStorage.setItem('clipzone_site_settings', JSON.stringify(cleaned));
+        } catch {}
+      }
     }
 
     if (Array.isArray(srv.subAdmins) && srv.subAdmins.length > 0) {
@@ -999,17 +1018,53 @@ export default function App() {
             ((Array.isArray(c.videos) && c.videos.some((v: any) => v && (v.videoUrl || v.youtubeUrl || v.url))) ||
               (Array.isArray(c.pdfs) && c.pdfs.some((p: any) => p && (p.pdfUrl || p.url))))
         );
+      const toEpochMs = (val: unknown): number => {
+        if (typeof val === 'number' && Number.isFinite(val)) return val;
+        if (typeof val === 'string' && val.trim()) {
+          const parsed = Date.parse(val);
+          if (Number.isFinite(parsed)) return parsed;
+        }
+        return 0;
+      };
+      const certFieldKeys: Array<keyof Course> = [
+        'certificateTitle',
+        'certificateSubtitle',
+        'certificateInstituteName',
+        'certificateCourseTitle',
+        'certificateDescription',
+        'certificateTheme',
+        'certificateLogoUrl',
+        'certificateDirectorName',
+        'certificateDirectorTitle',
+        'certificateDirectorSignatureUrl',
+        'certificateCeoName',
+        'certificateCeoTitle',
+        'certificateCeoSignatureUrl',
+        'certificateStampUrl',
+        'certificateSealText',
+      ];
       const merged = sanitized.map((c: Course) => {
         const existing = prevById.get(c.id);
-        if (existing && hasMediaUrls(existing) && !hasMediaUrls(c)) {
-          return {
-            ...c,
-            videos: existing.videos,
-            pdfs: existing.pdfs,
-            ...(existing.isHidden !== undefined ? { isHidden: existing.isHidden } : {}),
-          };
+        if (!existing) return c;
+        const existingUpdatedMs = toEpochMs((existing as any).updatedAt);
+        const srvUpdatedMs = toEpochMs((c as any).updatedAt);
+        const keepNewerLocalCert = existingUpdatedMs > 0 && existingUpdatedMs > srvUpdatedMs;
+        const mergedCourse: Course = {
+          ...c,
+          ...(hasMediaUrls(existing) && !hasMediaUrls(c) ? { videos: existing.videos, pdfs: existing.pdfs } : {}),
+          ...(existing.isHidden !== undefined ? { isHidden: existing.isHidden } : {}),
+        };
+        for (const key of certFieldKeys) {
+          if (keepNewerLocalCert && existing[key] !== undefined) {
+            (mergedCourse as any)[key] = existing[key];
+          } else if (mergedCourse[key] === undefined && existing[key] !== undefined) {
+            (mergedCourse as any)[key] = existing[key];
+          }
         }
-        return c;
+        if (keepNewerLocalCert) {
+          (mergedCourse as any).updatedAt = (existing as any).updatedAt;
+        }
+        return mergedCourse;
       });
       // Keep hidden/admin-loaded courses AND (during fallback/quota mode) keep ALL previously cached real courses!
       for (const existing of prevClean) {
@@ -3563,26 +3618,44 @@ export default function App() {
         throw new Error(errMsg);
       }
     }
+    const allowedSiteKeys: Array<keyof SiteSettingsConfig> = [
+      'siteTitle', 'siteTagline', 'instituteName', 'instituteLogoUrl',
+      'noticeBannerText', 'showNoticeBanner', 'supportEmail', 'supportPhone', 'contactPhone',
+      'certificateTitle', 'certificateSubtitle', 'certificateInstituteName',
+      'certificateLogoUrl', 'certificateDescription', 'certificateDirectorName',
+      'certificateDirectorTitle', 'certificateDirectorSignatureUrl',
+      'certificateCeoName', 'certificateCeoTitle', 'certificateCeoSignatureUrl',
+      'certificateTheme', 'certificateStampUrl', 'certificateSealText',
+      'apkDownloadUrl', 'androidPackageName', 'androidSha256Fingerprints', 'updatedAt',
+    ];
+    const pickedSettings: Record<string, any> = {};
+    for (const key of allowedSiteKeys) {
+      if ((newSettings as any)[key] !== undefined) {
+        pickedSettings[key] = (newSettings as any)[key];
+      }
+    }
     const cleanedSettings = cleanUndefined({
-      ...newSettings,
+      ...pickedSettings,
       instituteLogoUrl: sanitizeImageUrlForFirestore(newSettings.instituteLogoUrl),
       certificateLogoUrl: sanitizeImageUrlForFirestore(newSettings.certificateLogoUrl),
       certificateDirectorSignatureUrl: sanitizeImageUrlForFirestore(newSettings.certificateDirectorSignatureUrl),
       certificateCeoSignatureUrl: sanitizeImageUrlForFirestore(newSettings.certificateCeoSignatureUrl),
       certificateStampUrl: sanitizeImageUrlForFirestore(newSettings.certificateStampUrl),
-    });
+      updatedAt: Date.now(),
+    }) as SiteSettingsConfig;
     if (estimateJsonByteSize(cleanedSettings) > 950 * 1024) {
       throw new Error('⚠️ Total site settings exceed Firebase 1MB document limit.');
     }
-    setSiteSettings(cleanedSettings);
-    try {
-      localStorage.setItem('clipzone_site_settings', JSON.stringify(cleanedSettings));
-    } catch (storageErr) {
-      console.warn('Could not cache site settings to localStorage:', storageErr);
-    }
     try {
       await setDoc(doc(db, 'system', 'site_settings'), cleanedSettings);
+      setSiteSettings(cleanedSettings);
+      try {
+        localStorage.setItem('clipzone_site_settings', JSON.stringify(cleanedSettings));
+      } catch (storageErr) {
+        console.warn('Could not cache site settings to localStorage:', storageErr);
+      }
       invalidatePublicCatalogCaches();
+      void getPublicCatalogCached({ timeoutMs: 8000, forceRefresh: true }).catch(() => {});
     } catch (err) {
       console.error('Error saving site settings to Firestore:', err);
       handleFirestoreError(err, OperationType.WRITE, 'system/site_settings');
@@ -3777,39 +3850,39 @@ export default function App() {
       ...(safeCourse.certificateStampUrl !== undefined
         ? { certificateStampUrl: sanitizeImageUrlForFirestore(safeCourse.certificateStampUrl) }
         : {}),
+      updatedAt: Date.now(),
     };
     const cleaned = cleanUndefined(sanitizedCourse);
     if (estimateJsonByteSize(cleaned) > 950 * 1024) {
       throw new Error('⚠️ Course data exceeds Firebase 1MB limit.');
     }
-    setCourses(prev => {
-      const index = prev.findIndex(c => c.id === safeCourse.id);
-      let updatedList: Course[];
-      if (index >= 0) {
-        updatedList = [...prev];
-        updatedList[index] = safeCourse;
-      } else {
-        updatedList = [...prev, safeCourse];
-      }
-      try {
-        localStorage.setItem('clipzone_dynamic_courses', JSON.stringify(updatedList));
-      } catch (storageErr) {
-        console.warn('Could not cache dynamic courses to localStorage:', storageErr);
-      }
-      return updatedList;
-    });
-
-    if (selectedCourse && selectedCourse.id === safeCourse.id) {
-      setSelectedCourse(safeCourse);
-    }
-    if (enrollCourse && enrollCourse.id === safeCourse.id) {
-      setEnrollCourse(safeCourse);
-    }
-
     try {
       await setDoc(doc(db, 'courses', safeCourse.id), cleaned, { merge: true });
-      invalidateCourseDetailCache(safeCourse.id);
+      setCourses(prev => {
+        const index = prev.findIndex(c => c.id === cleaned.id);
+        let updatedList: Course[];
+        if (index >= 0) {
+          updatedList = [...prev];
+          updatedList[index] = cleaned;
+        } else {
+          updatedList = [...prev, cleaned];
+        }
+        try {
+          localStorage.setItem('clipzone_dynamic_courses', JSON.stringify(updatedList));
+        } catch (storageErr) {
+          console.warn('Could not cache dynamic courses to localStorage:', storageErr);
+        }
+        return updatedList;
+      });
+      if (selectedCourse && selectedCourse.id === cleaned.id) {
+        setSelectedCourse(cleaned);
+      }
+      if (enrollCourse && enrollCourse.id === cleaned.id) {
+        setEnrollCourse(cleaned);
+      }
+      invalidateCourseDetailCache(cleaned.id);
       invalidatePublicCatalogCaches();
+      void getPublicCatalogCached({ timeoutMs: 8000, forceRefresh: true }).catch(() => {});
     } catch (err) {
       console.error('Error saving updated course to Firestore:', err);
       handleFirestoreError(err, OperationType.UPDATE, `courses/${updatedCourse.id}`);

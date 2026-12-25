@@ -440,22 +440,24 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
     setShowNoticeBanner(siteSettings.showNoticeBanner !== false);
     setSupportPhone(normalizeLegacyContactText(siteSettings.supportPhone || '9816689232'));
     setSupportEmail(siteSettings.supportEmail || 'support.hamrolms@gmail.com');
-    setCertificateTitle(siteSettings.certificateTitle || 'CERTIFICATE');
-    setCertificateSubtitle(siteSettings.certificateSubtitle || 'OF ACHIEVEMENT');
-    setCertificateInstituteName(siteSettings.certificateInstituteName || 'HAMROLMS');
-    setCertificateLogoUrl(cleanLegacyLogoUrl(siteSettings.certificateLogoUrl));
-    setCertificateDescription(siteSettings.certificateDescription || '');
-    setCertificateDirectorName(siteSettings.certificateDirectorName || 'Director');
-    setCertificateDirectorTitle(siteSettings.certificateDirectorTitle || 'Program Director');
-    setCertificateDirectorSignatureUrl(siteSettings.certificateDirectorSignatureUrl || '');
-    setCertificateCeoName(siteSettings.certificateCeoName || 'Founder/CEO (HamroLms)');
-    setCertificateCeoTitle(siteSettings.certificateCeoTitle || 'Founder & CEO');
-    setCertificateCeoSignatureUrl(siteSettings.certificateCeoSignatureUrl || '');
-    setCertificateTheme((siteSettings.certificateTheme as any) || 'blue');
-    setCertificateStampUrl(siteSettings.certificateStampUrl || '');
-    setCertificateSealText(siteSettings.certificateSealText || 'OFFICIAL VERIFIED CERTIFICATE • HAMROLMS');
+    if (selectedCertScope === 'global') {
+      setCertificateTitle(siteSettings.certificateTitle || 'CERTIFICATE');
+      setCertificateSubtitle(siteSettings.certificateSubtitle || 'OF ACHIEVEMENT');
+      setCertificateInstituteName(siteSettings.certificateInstituteName || 'HAMROLMS');
+      setCertificateLogoUrl(cleanLegacyLogoUrl(siteSettings.certificateLogoUrl));
+      setCertificateDescription(siteSettings.certificateDescription || '');
+      setCertificateDirectorName(siteSettings.certificateDirectorName || 'Director');
+      setCertificateDirectorTitle(siteSettings.certificateDirectorTitle || 'Program Director');
+      setCertificateDirectorSignatureUrl(siteSettings.certificateDirectorSignatureUrl || '');
+      setCertificateCeoName(siteSettings.certificateCeoName || 'Founder/CEO (HamroLms)');
+      setCertificateCeoTitle(siteSettings.certificateCeoTitle || 'Founder & CEO');
+      setCertificateCeoSignatureUrl(siteSettings.certificateCeoSignatureUrl || '');
+      setCertificateTheme((siteSettings.certificateTheme as any) || 'blue');
+      setCertificateStampUrl(siteSettings.certificateStampUrl || '');
+      setCertificateSealText(siteSettings.certificateSealText || 'OFFICIAL VERIFIED CERTIFICATE • HAMROLMS');
+    }
     setApkDownloadUrl(siteSettings.apkDownloadUrl || '');
-  }, [siteSettings]);
+  }, [siteSettings, selectedCertScope]);
 
   // Render QR Canvas Preview dynamically in the QR Settings Tab
   useEffect(() => {
@@ -735,7 +737,8 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
           certificateCeoSignatureUrl: certificateCeoSignatureUrl.trim(),
           certificateTheme: certificateTheme || undefined,
           certificateStampUrl: certificateStampUrl.trim(),
-          certificateSealText: certificateSealText.trim() || undefined
+          certificateSealText: certificateSealText.trim() || undefined,
+          updatedAt: Date.now()
         };
         await onSaveCourse(updatedCourse);
         showToast(`Certificate settings saved for "${targetCourse.title}"! 📜🎉`, 'success');
