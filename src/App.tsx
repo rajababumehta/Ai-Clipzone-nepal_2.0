@@ -839,6 +839,8 @@ export default function App() {
   const [formLearnText, setFormLearnText] = useState(''); // newline-separated
   const [formVideos, setFormVideos] = useState<{ title: string; duration: string; videoUrl: string; chapterTitle?: string }[]>([]);
   const [formPdfs, setFormPdfs] = useState<CoursePdf[]>([]);
+  const [isHydratingEditMedia, setIsHydratingEditMedia] = useState(false);
+  const editMediaLoadedRef = useRef(true);
   const [selectedPdfForView, setSelectedPdfForView] = useState<{
     title: string;
     pdfUrl: string;
@@ -1117,9 +1119,18 @@ export default function App() {
         const existingUpdatedMs = toEpochMs((existing as any).updatedAt);
         const srvUpdatedMs = toEpochMs((c as any).updatedAt);
         const keepNewerLocalCert = existingUpdatedMs > 0 && existingUpdatedMs > srvUpdatedMs;
+        const existingHasAnyVideos = Array.isArray(existing.videos) && existing.videos.length > 0;
+        const existingHasAnyPdfs = Array.isArray(existing.pdfs) && existing.pdfs.length > 0;
+        const srvHasAnyVideos = Array.isArray(c.videos) && c.videos.length > 0;
+        const srvHasAnyPdfs = Array.isArray(c.pdfs) && c.pdfs.length > 0;
         const mergedCourse: Course = {
           ...c,
-          ...(hasMediaUrls(existing) && !hasMediaUrls(c) ? { videos: existing.videos, pdfs: existing.pdfs } : {}),
+          ...(hasMediaUrls(existing) && !hasMediaUrls(c)
+            ? { videos: existing.videos, pdfs: existing.pdfs }
+            : {
+                ...(existingHasAnyVideos && !srvHasAnyVideos ? { videos: existing.videos } : {}),
+                ...(existingHasAnyPdfs && !srvHasAnyPdfs ? { pdfs: existing.pdfs } : {}),
+              }),
           ...(existing.isHidden !== undefined ? { isHidden: existing.isHidden } : {}),
         };
         for (const key of certFieldKeys) {
@@ -3893,7 +3904,10 @@ export default function App() {
   };
 
   // ADMIN & SCOPED SUB-ADMIN DIRECT COURSE UPDATE HANDLER
-  const handleSaveCourseDirect = async (updatedCourse: Course) => {
+  const handleSaveCourseDirect = async (
+    updatedCourse: Course,
+    options?: { allowReplaceVideos?: boolean; allowReplacePdfs?: boolean }
+  ) => {
     if (!canEditCourse(updatedCourse.id)) {
       const msg = 'तपाईंलाई केवल आफ्नो तोकिएको कोर्ष मात्र सम्पादन गर्ने अनुमति छ।';
       showToast(msg, 'error');
@@ -3923,7 +3937,17 @@ export default function App() {
           includeLive: existingCourse?.includeLive,
           includeCertificate: existingCourse?.includeCertificate,
         } as Course);
-    const sanitizedCourse: Course = {
+
+    const incomingHasVideoUrls = Array.isArray(safeCourse.videos) && safeCourse.videos.some((v) => Boolean(getVideoRawUrl(v)));
+    const incomingHasPdfUrls = Array.isArray(safeCourse.pdfs) && safeCourse.pdfs.some((p) => Boolean(getPdfRawUrl(p)));
+    const existingHasVideoUrls = Array.isArray(existingCourse?.videos) && existingCourse!.videos.some((v) => Boolean(getVideoRawUrl(v)));
+    const existingHasPdfUrls = Array.isArray(existingCourse?.pdfs) && existingCourse!.pdfs.some((p) => Boolean(getPdfRawUrl(p)));
+
+    // Data-loss protection: never accidentally wipe Firestore videos/pdfs during metadata/certificate saves
+    const shouldPersistVideos = Boolean(options?.allowReplaceVideos || incomingHasVideoUrls);
+    const shouldPersistPdfs = Boolean(options?.allowReplacePdfs || incomingHasPdfUrls);
+
+    const stateCourse: Course = {
       ...safeCourse,
       image: sanitizeImageUrlForFirestore(safeCourse.image),
       ...(safeCourse.certificateLogoUrl !== undefined
@@ -3938,22 +3962,45 @@ export default function App() {
       ...(safeCourse.certificateStampUrl !== undefined
         ? { certificateStampUrl: sanitizeImageUrlForFirestore(safeCourse.certificateStampUrl) }
         : {}),
+      videos: shouldPersistVideos
+        ? (Array.isArray(safeCourse.videos) ? safeCourse.videos : [])
+        : (existingHasVideoUrls ? existingCourse!.videos : (Array.isArray(safeCourse.videos) ? safeCourse.videos : [])),
+      pdfs: shouldPersistPdfs
+        ? (Array.isArray(safeCourse.pdfs) ? safeCourse.pdfs : [])
+        : (existingHasPdfUrls ? existingCourse!.pdfs : (Array.isArray(safeCourse.pdfs) ? safeCourse.pdfs : [])),
       updatedAt: Date.now(),
     };
-    const cleaned = cleanUndefined(sanitizedCourse);
-    if (estimateJsonByteSize(cleaned) > 950 * 1024) {
+
+    const firestorePayload: Record<string, any> = cleanUndefined({ ...stateCourse });
+    if (!shouldPersistVideos) {
+      if (existingHasVideoUrls && existingCourse?.videos) {
+        firestorePayload.videos = existingCourse.videos;
+      } else {
+        delete firestorePayload.videos;
+      }
+    }
+    if (!shouldPersistPdfs) {
+      if (existingHasPdfUrls && existingCourse?.pdfs) {
+        firestorePayload.pdfs = existingCourse.pdfs;
+      } else {
+        delete firestorePayload.pdfs;
+      }
+    }
+
+    const cleanedState = cleanUndefined(stateCourse);
+    if (estimateJsonByteSize(firestorePayload) > 950 * 1024) {
       throw new Error('⚠️ Course data exceeds Firebase 1MB limit.');
     }
     try {
-      await setDoc(doc(db, 'courses', safeCourse.id), cleaned, { merge: true });
+      await setDoc(doc(db, 'courses', safeCourse.id), firestorePayload, { merge: true });
       setCourses(prev => {
-        const index = prev.findIndex(c => c.id === cleaned.id);
+        const index = prev.findIndex(c => c.id === cleanedState.id);
         let updatedList: Course[];
         if (index >= 0) {
           updatedList = [...prev];
-          updatedList[index] = cleaned;
+          updatedList[index] = cleanedState;
         } else {
-          updatedList = [...prev, cleaned];
+          updatedList = [...prev, cleanedState];
         }
         try {
           localStorage.setItem('clipzone_dynamic_courses', JSON.stringify(updatedList));
@@ -3962,13 +4009,26 @@ export default function App() {
         }
         return updatedList;
       });
-      if (selectedCourse && selectedCourse.id === cleaned.id) {
-        setSelectedCourse(cleaned);
+      if (selectedCourse && selectedCourse.id === cleanedState.id) {
+        setSelectedCourse(cleanedState);
       }
-      if (enrollCourse && enrollCourse.id === cleaned.id) {
-        setEnrollCourse(cleaned);
+      if (enrollCourse && enrollCourse.id === cleanedState.id) {
+        setEnrollCourse(cleanedState);
       }
-      invalidateCourseDetailCache(cleaned.id);
+      mediaHydrationCheckedRef.current.delete(cleanedState.id);
+      try {
+        localStorage.removeItem(`clipzone_course_media_checked_at:${cleanedState.id}`);
+        if (shouldPersistVideos || shouldPersistPdfs || existingHasVideoUrls || existingHasPdfUrls) {
+          localStorage.setItem(
+            `hamrolms_course_detail_v1:${cleanedState.id}`,
+            JSON.stringify({ course: cleanedState, cachedAt: Date.now() })
+          );
+        } else {
+          invalidateCourseDetailCache(cleanedState.id);
+        }
+      } catch {
+        invalidateCourseDetailCache(cleanedState.id);
+      }
       invalidatePublicCatalogCaches();
       void getPublicCatalogCached({ timeoutMs: 8000, forceRefresh: true }).catch(() => {});
     } catch (err) {
@@ -3989,22 +4049,33 @@ export default function App() {
       showToast('कृपया भिडियोको शीर्षक (Title) र Link भर्नुहोस्।', 'error');
       return;
     }
-    const existingVideos = Array.isArray(course.videos) ? course.videos : [];
-    const nextVideo: CourseVideo = {
-      title,
-      duration: directVideoDuration.trim() || '10:00',
-      videoUrl,
-      ...(directVideoChapter.trim() ? { chapterTitle: directVideoChapter.trim() } : {}),
-    };
-    const nextVideos = [...existingVideos, nextVideo];
 
     setIsSavingDirectMedia(true);
     try {
-      await handleSaveCourseDirect({
-        ...course,
-        videos: nextVideos,
-        updatedAt: Date.now(),
-      });
+      let existingVideos = Array.isArray(course.videos) ? course.videos : [];
+      const hasLocalVideoUrls = existingVideos.some((v) => Boolean(getVideoRawUrl(v)));
+      if (!hasLocalVideoUrls) {
+        const live = await getCourseDetailCached(course.id, true);
+        if (live && Array.isArray(live.videos) && live.videos.length > 0) {
+          existingVideos = live.videos;
+        }
+      }
+      const nextVideo: CourseVideo = {
+        title,
+        duration: directVideoDuration.trim() || '10:00',
+        videoUrl,
+        ...(directVideoChapter.trim() ? { chapterTitle: directVideoChapter.trim() } : {}),
+      };
+      const nextVideos = [...existingVideos, nextVideo];
+
+      await handleSaveCourseDirect(
+        {
+          ...course,
+          videos: nextVideos,
+          updatedAt: Date.now(),
+        },
+        { allowReplaceVideos: true }
+      );
       setDirectVideoTitle('');
       setDirectVideoDuration('10:00');
       setDirectVideoUrl('');
@@ -4023,16 +4094,25 @@ export default function App() {
       showToast('तपाईंलाई केवल आफ्नो तोकिएको कोर्षबाट मात्र भिडियो हटाउने अनुमति छ।', 'error');
       return;
     }
-    const existingVideos = Array.isArray(course.videos) ? course.videos : [];
-    const nextVideos = existingVideos.filter((_, idx) => idx !== videoIdx);
-
     setIsSavingDirectMedia(true);
     try {
-      await handleSaveCourseDirect({
-        ...course,
-        videos: nextVideos,
-        updatedAt: Date.now(),
-      });
+      let existingVideos = Array.isArray(course.videos) ? course.videos : [];
+      if (!existingVideos.some((v) => Boolean(getVideoRawUrl(v)))) {
+        const live = await getCourseDetailCached(course.id, true);
+        if (live && Array.isArray(live.videos) && live.videos.length > 0) {
+          existingVideos = live.videos;
+        }
+      }
+      const nextVideos = existingVideos.filter((_, idx) => idx !== videoIdx);
+
+      await handleSaveCourseDirect(
+        {
+          ...course,
+          videos: nextVideos,
+          updatedAt: Date.now(),
+        },
+        { allowReplaceVideos: true }
+      );
       setConfirmRemoveVideoIdx(null);
       showToast('🗑️ भिडियो कोर्ष पेजबाट हटाइयो!', 'success');
     } catch (err) {
@@ -4055,22 +4135,33 @@ export default function App() {
       showToast('कृपया PDF को शीर्षक (Title) र Link भर्नुहोस्।', 'error');
       return;
     }
-    const existingPdfs = Array.isArray(course.pdfs) ? course.pdfs : [];
-    const nextPdf: CoursePdf = {
-      title,
-      pdfUrl,
-      ...(directPdfChapter.trim() ? { chapterTitle: directPdfChapter.trim() } : {}),
-      fileSize: directPdfFileSize.trim() || 'PDF Document',
-    };
-    const nextPdfs = [...existingPdfs, nextPdf];
 
     setIsSavingDirectMedia(true);
     try {
-      await handleSaveCourseDirect({
-        ...course,
-        pdfs: nextPdfs,
-        updatedAt: Date.now(),
-      });
+      let existingPdfs = Array.isArray(course.pdfs) ? course.pdfs : [];
+      const hasLocalPdfUrls = existingPdfs.some((p) => Boolean(getPdfRawUrl(p)));
+      if (!hasLocalPdfUrls) {
+        const live = await getCourseDetailCached(course.id, true);
+        if (live && Array.isArray(live.pdfs) && live.pdfs.length > 0) {
+          existingPdfs = live.pdfs;
+        }
+      }
+      const nextPdf: CoursePdf = {
+        title,
+        pdfUrl,
+        ...(directPdfChapter.trim() ? { chapterTitle: directPdfChapter.trim() } : {}),
+        fileSize: directPdfFileSize.trim() || 'PDF Document',
+      };
+      const nextPdfs = [...existingPdfs, nextPdf];
+
+      await handleSaveCourseDirect(
+        {
+          ...course,
+          pdfs: nextPdfs,
+          updatedAt: Date.now(),
+        },
+        { allowReplacePdfs: true }
+      );
       setDirectPdfTitle('');
       setDirectPdfUrl('');
       setDirectPdfFileSize('');
@@ -4089,16 +4180,25 @@ export default function App() {
       showToast('तपाईंलाई केवल आफ्नो तोकिएको कोर्षबाट मात्र PDF हटाउने अनुमति छ।', 'error');
       return;
     }
-    const existingPdfs = Array.isArray(course.pdfs) ? course.pdfs : [];
-    const nextPdfs = existingPdfs.filter((_, idx) => idx !== pdfIdx);
-
     setIsSavingDirectMedia(true);
     try {
-      await handleSaveCourseDirect({
-        ...course,
-        pdfs: nextPdfs,
-        updatedAt: Date.now(),
-      });
+      let existingPdfs = Array.isArray(course.pdfs) ? course.pdfs : [];
+      if (!existingPdfs.some((p) => Boolean(getPdfRawUrl(p)))) {
+        const live = await getCourseDetailCached(course.id, true);
+        if (live && Array.isArray(live.pdfs) && live.pdfs.length > 0) {
+          existingPdfs = live.pdfs;
+        }
+      }
+      const nextPdfs = existingPdfs.filter((_, idx) => idx !== pdfIdx);
+
+      await handleSaveCourseDirect(
+        {
+          ...course,
+          pdfs: nextPdfs,
+          updatedAt: Date.now(),
+        },
+        { allowReplacePdfs: true }
+      );
       setConfirmRemovePdfIdx(null);
       showToast('🗑️ PDF नोट कोर्ष पेजबाट हटाइयो!', 'success');
     } catch (err) {
@@ -5634,7 +5734,7 @@ export default function App() {
     const localHydrated: Course[] = [];
     const needsRemoteFetch: string[] = [];
     const now = Date.now();
-    const EMPTY_MEDIA_RETRY_COOLDOWN_MS = 6 * 60 * 60 * 1000;
+    const EMPTY_MEDIA_RETRY_COOLDOWN_MS = 60 * 1000;
 
     for (const id of ids) {
       const existing = courses.find((c) => c.id === id);
@@ -6027,23 +6127,68 @@ export default function App() {
       return;
     }
     const freeCourse = isCourseFree(course);
-    setEditingCourse(course);
-    setFormId(course.id);
-    setFormTitle(course.title);
+    const cachedDetail = readCachedCourseDetailFromStorage(course.id);
+    const baseCourse: Course =
+      cachedDetail &&
+      ((Array.isArray(cachedDetail.videos) && cachedDetail.videos.some((v) => Boolean(getVideoRawUrl(v)))) ||
+        (Array.isArray(cachedDetail.pdfs) && cachedDetail.pdfs.some((p) => Boolean(getPdfRawUrl(p))))) &&
+      !(Array.isArray(course.videos) && course.videos.some((v) => Boolean(getVideoRawUrl(v))))
+        ? { ...course, videos: cachedDetail.videos, pdfs: cachedDetail.pdfs }
+        : course;
+
+    setEditingCourse(baseCourse);
+    setFormId(baseCourse.id);
+    setFormTitle(baseCourse.title);
     setFormIsFree(freeCourse);
-    setFormPrice(freeCourse ? 'FREE' : course.price);
-    setFormAmount(freeCourse ? 0 : course.amount);
-    setFormMessage(course.message || `I want to buy ${course.title}`);
-    setFormImage(course.image);
-    setFormIsPopular(!!course.isPopular);
-    setFormPopularText(course.popularText || '🔥 MOST POPULAR - BEST SELLER');
-    setFormIncludeLive(Boolean(course.includeLive));
-    setFormIncludeCertificate(course.includeCertificate !== false);
-    setFormRegistrationCloseDate(course.registrationCloseDate || '');
-    setFormLearnText(course.learn.join('\n'));
-    setFormVideos(course.videos || []);
-    setFormPdfs(course.pdfs && Array.isArray(course.pdfs) ? [...course.pdfs] : []);
+    setFormPrice(freeCourse ? 'FREE' : baseCourse.price);
+    setFormAmount(freeCourse ? 0 : baseCourse.amount);
+    setFormMessage(baseCourse.message || `I want to buy ${baseCourse.title}`);
+    setFormImage(baseCourse.image);
+    setFormIsPopular(!!baseCourse.isPopular);
+    setFormPopularText(baseCourse.popularText || '🔥 MOST POPULAR - BEST SELLER');
+    setFormIncludeLive(Boolean(baseCourse.includeLive));
+    setFormIncludeCertificate(baseCourse.includeCertificate !== false);
+    setFormRegistrationCloseDate(baseCourse.registrationCloseDate || '');
+    setFormLearnText(baseCourse.learn.join('\n'));
+    setFormVideos(baseCourse.videos || []);
+    setFormPdfs(baseCourse.pdfs && Array.isArray(baseCourse.pdfs) ? [...baseCourse.pdfs] : []);
     setShowCourseFormModal(true);
+
+    const hasRealMedia =
+      (Array.isArray(baseCourse.videos) && baseCourse.videos.some((v) => Boolean(getVideoRawUrl(v)))) ||
+      (Array.isArray(baseCourse.pdfs) && baseCourse.pdfs.some((p) => Boolean(getPdfRawUrl(p))));
+
+    if (hasRealMedia) {
+      editMediaLoadedRef.current = true;
+      setIsHydratingEditMedia(false);
+    } else {
+      editMediaLoadedRef.current = false;
+      setIsHydratingEditMedia(true);
+      void getCourseDetailCached(baseCourse.id, true)
+        .then((live) => {
+          if (live && live.id === baseCourse.id) {
+            if (Array.isArray(live.videos)) setFormVideos(live.videos);
+            if (Array.isArray(live.pdfs)) setFormPdfs([...live.pdfs]);
+            setEditingCourse((prev) =>
+              prev && prev.id === live.id
+                ? { ...prev, videos: live.videos || [], pdfs: live.pdfs || [] }
+                : prev
+            );
+            setCourses((prev) =>
+              prev.map((c) =>
+                c.id === live.id
+                  ? { ...c, videos: live.videos || c.videos || [], pdfs: live.pdfs || c.pdfs || [] }
+                  : c
+              )
+            );
+            editMediaLoadedRef.current = true;
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          setIsHydratingEditMedia(false);
+        });
+    }
   };
 
   // Trigger Create Course Form (MAIN ADMIN ONLY)
@@ -6052,6 +6197,8 @@ export default function App() {
       showToast('केवल Main Admin ले मात्र नयाँ कोर्ष थप्न सक्छ।', 'error');
       return;
     }
+    editMediaLoadedRef.current = true;
+    setIsHydratingEditMedia(false);
     setEditingCourse(null);
     setFormId('');
     setFormTitle('');
@@ -6129,8 +6276,9 @@ export default function App() {
 
     const currentOrder = editingCourse && typeof editingCourse.order === 'number' ? editingCourse.order : courses.length;
 
+    const { paymentConfig: _dropPayment, ...editingWithoutPayment } = editingCourse || ({} as Course);
     const updatedCourse: Course = {
-      ...(editingCourse || {}),
+      ...(editingWithoutPayment || {}),
       id: finalId,
       title: formTitle,
       price: resolvedPrice,
@@ -6147,13 +6295,20 @@ export default function App() {
       registrationCloseDate: formRegistrationCloseDate.trim() || undefined,
       order: currentOrder,
       videos: formVideos,
-      pdfs: formPdfs
+      pdfs: formPdfs,
+      updatedAt: Date.now(),
     };
 
     const cleanedCourse = cleanUndefined(updatedCourse);
+    const firestorePayload: Record<string, any> = { ...cleanedCourse };
+    // Safety guard: never wipe Firestore videos/pdfs if editing an existing course whose media failed to load
+    if (editingCourse && !editMediaLoadedRef.current) {
+      if (!formVideos.some((v) => Boolean(getVideoRawUrl(v)))) delete firestorePayload.videos;
+      if (!formPdfs.some((p) => Boolean(getPdfRawUrl(p)))) delete firestorePayload.pdfs;
+    }
 
     try {
-      await setDoc(doc(db, 'courses', finalId), cleanedCourse);
+      await setDoc(doc(db, 'courses', finalId), firestorePayload, { merge: true });
       
       setCourses(prev => {
         const index = prev.findIndex(c => c.id === finalId);
@@ -6172,12 +6327,24 @@ export default function App() {
       });
 
       try {
+        localStorage.removeItem(`clipzone_course_media_checked_at:${finalId}`);
+        if (editMediaLoadedRef.current || formVideos.length > 0 || formPdfs.length > 0) {
+          localStorage.setItem(
+            `hamrolms_course_detail_v1:${finalId}`,
+            JSON.stringify({ course: cleanedCourse, cachedAt: Date.now() })
+          );
+        }
+      } catch {}
+
+      try {
         await setDoc(doc(db, 'system', 'config'), { courses_seeded: true }, { merge: true });
       } catch (e) {
         console.warn('Config set error:', e);
       }
 
+      mediaHydrationCheckedRef.current.delete(finalId);
       invalidatePublicCatalogCaches();
+      void getPublicCatalogCached({ timeoutMs: 8000, forceRefresh: true }).catch(() => {});
       showToast(editingCourse ? 'Course updated successfully!' : 'New course added successfully!', 'success');
       setShowCourseFormModal(false);
       setEditingCourse(null);
@@ -10822,9 +10989,14 @@ export default function App() {
                 <div className="pt-4 flex gap-3">
                   <button
                     type="submit"
-                    className="flex-1 bg-blue-600 hover:bg-blue-500 text-white font-bold py-3.5 px-4 rounded-xl text-sm shadow-lg shadow-blue-500/20 transition cursor-pointer text-center active:scale-98"
+                    disabled={isHydratingEditMedia}
+                    className="flex-1 bg-blue-600 hover:bg-blue-500 disabled:opacity-60 text-white font-bold py-3.5 px-4 rounded-xl text-sm shadow-lg shadow-blue-500/20 transition cursor-pointer text-center active:scale-98"
                   >
-                    {editingCourse ? '💾 Save Changes' : '🚀 Publish Course'}
+                    {isHydratingEditMedia
+                      ? '⏳ Loading existing videos...'
+                      : editingCourse
+                      ? '💾 Save Changes'
+                      : '🚀 Publish Course'}
                   </button>
                   <button
                     type="button"
