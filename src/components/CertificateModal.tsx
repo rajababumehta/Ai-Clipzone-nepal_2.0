@@ -4,6 +4,11 @@ import { X, CheckCircle, Share2, ShieldCheck, Award, Download, Loader2 } from 'l
 import { toPng } from 'html-to-image';
 import html2canvas from 'html2canvas';
 import { Course } from '../types';
+import {
+  DEFAULT_CERTIFICATE_LOGO_URL,
+  DEFAULT_CERTIFICATE_DIRECTOR_SIGNATURE_URL,
+  DEFAULT_CERTIFICATE_CEO_SIGNATURE_URL,
+} from '../data';
 
 interface CertificateModalProps {
   studentName: string;
@@ -237,11 +242,14 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
   const containerRef = useRef<HTMLDivElement>(null);
   const [scale, setScale] = useState(1);
 
+  const effectiveLogoUrl = (logoUrl && logoUrl.trim()) || DEFAULT_CERTIFICATE_LOGO_URL;
+  const effectiveDirectorSigUrl =
+    (directorSignatureUrl && directorSignatureUrl.trim()) || DEFAULT_CERTIFICATE_DIRECTOR_SIGNATURE_URL;
+  const effectiveCeoSigUrl =
+    (ceoSignatureUrl && ceoSignatureUrl.trim()) || DEFAULT_CERTIFICATE_CEO_SIGNATURE_URL;
+
   const [embeddedFontsCss, setEmbeddedFontsCss] = useState<string>('');
-  const [embeddedLogo, setEmbeddedLogo] = useState<string>(() => {
-    if (logoUrl && logoUrl.startsWith('data:image/')) return logoUrl;
-    return logoUrl?.trim() || '';
-  });
+  const [embeddedLogo, setEmbeddedLogo] = useState<string>(() => effectiveLogoUrl);
 
   useEffect(() => {
     let active = true;
@@ -267,15 +275,15 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
   }, []);
 
   const [processedDirectorSig, setProcessedDirectorSig] = useState<ProcessedSignature>(() => ({
-    src: directorSignatureUrl?.trim() || '',
+    src: effectiveDirectorSigUrl,
   }));
   const [processedCeoSig, setProcessedCeoSig] = useState<ProcessedSignature>(() => ({
-    src: ceoSignatureUrl?.trim() || '',
+    src: effectiveCeoSigUrl,
   }));
 
   useEffect(() => {
     let active = true;
-    const raw = directorSignatureUrl?.trim() || '';
+    const raw = effectiveDirectorSigUrl;
     if (!raw) {
       setProcessedDirectorSig({ src: '' });
       return;
@@ -287,11 +295,11 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
     return () => {
       active = false;
     };
-  }, [directorSignatureUrl]);
+  }, [effectiveDirectorSigUrl]);
 
   useEffect(() => {
     let active = true;
-    const raw = ceoSignatureUrl?.trim() || '';
+    const raw = effectiveCeoSigUrl;
     if (!raw) {
       setProcessedCeoSig({ src: '' });
       return;
@@ -303,10 +311,10 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
     return () => {
       active = false;
     };
-  }, [ceoSignatureUrl]);
+  }, [effectiveCeoSigUrl]);
 
   useEffect(() => {
-    const targetUrl = logoUrl && logoUrl.trim() ? logoUrl.trim() : '';
+    const targetUrl = effectiveLogoUrl;
     if (!targetUrl) {
       setEmbeddedLogo('');
       return;
@@ -317,6 +325,7 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
       return;
     }
 
+    setEmbeddedLogo(targetUrl);
     const img = new Image();
     if (targetUrl.startsWith('http')) {
       img.crossOrigin = 'anonymous';
@@ -339,10 +348,11 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
       }
     };
     img.onerror = () => {
-      setEmbeddedLogo('');
+      // Fall back to local bundled HamroLms logo if remote CDN fails
+      setEmbeddedLogo('/logo.webp');
     };
     img.src = targetUrl;
-  }, [logoUrl]);
+  }, [effectiveLogoUrl]);
 
   // Deterministic certificate verification ID reactive to selected course
   const certId = useMemo(() => {
@@ -580,10 +590,10 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
 
   const descriptionFontSize =
     resolvedDescription.length > 290
-      ? '13px'
+      ? '15px'
       : resolvedDescription.length > 230
-        ? '14px'
-        : '15.5px';
+        ? '16.5px'
+        : '18px';
 
   const courseTitleFontSize =
     cleanCourseTitle.length > 56
@@ -612,14 +622,8 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
     studentPhoto && (studentPhoto.startsWith('data:') || studentPhoto.startsWith('http'))
   );
 
-  // Only show custom uploaded image if admin uploaded something other than generic /logo.png or /logo.webp
-  const hasCustomAdminLogo = Boolean(
-    embeddedLogo &&
-      logoUrl &&
-      logoUrl.trim() &&
-      !logoUrl.trim().endsWith('/logo.png') &&
-      !logoUrl.trim().endsWith('/logo.webp')
-  );
+  // Always display the official HamroLms certificate logo image when available
+  const hasCustomAdminLogo = Boolean(embeddedLogo && embeddedLogo.trim());
 
   return (
     <AnimatePresence>
@@ -1227,8 +1231,9 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
                       fontSize: courseTitleFontSize,
                       color: '#051a40',
                       maxWidth: '550px',
+                      top: '-14px',
                     }}
-                    className="font-sans font-extrabold tracking-[0.04em] uppercase leading-tight whitespace-nowrap truncate px-2"
+                    className="relative font-sans font-extrabold tracking-[0.04em] uppercase leading-tight whitespace-nowrap truncate px-2"
                   >
                     {cleanCourseTitle}
                   </h3>
@@ -1239,7 +1244,7 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
                       color: '#0b2147',
                       maxWidth: '650px',
                     }}
-                    className="cert-font-playfair italic leading-[1.42] mt-2 px-3"
+                    className="cert-font-playfair italic leading-[1.38] mt-1 px-3"
                   >
                     {resolvedDescription}
                   </p>

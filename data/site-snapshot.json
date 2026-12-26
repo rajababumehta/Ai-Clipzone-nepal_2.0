@@ -18,7 +18,14 @@
         "NEB class 12 English full course by upahar rijal",
         "NEB class 12 economics full course by upahar rijal sir"
       ],
-      "avatarUrl": "",
+      "paymentConfig": {
+        "whatsappNumber": "+977 976-6653259",
+        "paymentInstruction": "📌 भुक्तानी निर्देशन: QR स्क्यान गरी वा eSewa ID मा रकम पठाएर स्क्रीनसट WhatsApp मा पठाउनुहोस्।",
+        "qrImageUrl": "https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEjOnvDipbb8BCg2PRDWYJN22nUnLDAOOwLsrwQ4cfcUzpHokIAHqZbYgRshLhqZo2fVSKrXUwmn8lYYxO2XInaiGRF7o45Sqr9LKzEFEVr9c7T3sZH35Hgm15I_iEXt3nkrwIALJIGNp0cTGc_5j5hmTv9ork6ZpB_zQ9Gl1ASJYhy35wYYJoiQZhMuR-mW/s1600/44101.jpg",
+        "updatedAt": 1798215757232
+      },
+      "createdAt": 0,
+      "updatedAt": 1798215757232,
       "status": "active"
     },
     {
@@ -31,7 +38,14 @@
         "NEB class 12 Math full course by  Kashish bhushal sir"
       ],
       "courseTitles": [],
-      "avatarUrl": "",
+      "paymentConfig": {
+        "whatsappNumber": "+977 976-6653259",
+        "paymentInstruction": "📌 भुक्तानी निर्देशन: QR स्क्यान गरी वा eSewa ID मा रकम पठाएर स्क्रीनसट WhatsApp मा पठाउनुहोस्।",
+        "qrImageUrl": "https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEjOnvDipbb8BCg2PRDWYJN22nUnLDAOOwLsrwQ4cfcUzpHokIAHqZbYgRshLhqZo2fVSKrXUwmn8lYYxO2XInaiGRF7o45Sqr9LKzEFEVr9c7T3sZH35Hgm15I_iEXt3nkrwIALJIGNp0cTGc_5j5hmTv9ork6ZpB_zQ9Gl1ASJYhy35wYYJoiQZhMuR-mW/s1600/44101.jpg",
+        "updatedAt": 1798215749673
+      },
+      "createdAt": 0,
+      "updatedAt": 1798215749674,
       "status": "active"
     },
     {
@@ -44,39 +58,8 @@
         "Ai,prompt engineering and cybersecurity course"
       ],
       "courseTitles": [],
-      "avatarUrl": "",
-      "status": "active"
-    },
-    {
-      "id": "subprof_e1sm12n8qvoj",
-      "publicProfileId": "subprof_e1sm12n8qvoj",
-      "name": "Ai",
-      "courseId": "Ai master class course by Ai clipzone",
-      "courseTitle": "Ai master class course  by HamroLms",
-      "courseIds": [],
-      "courseTitles": [],
-      "status": "active"
-    },
-    {
-      "id": "subprof_c9a094f87f569b5a",
-      "publicProfileId": "subprof_c9a094f87f569b5a",
-      "name": "Sub Instructor Test",
-      "courseId": "course-1",
-      "courseTitle": "",
-      "courseIds": [
-        "course-1"
-      ],
-      "courseTitles": [],
-      "status": "active"
-    },
-    {
-      "id": "subprof_f9c3b13a6d88c617",
-      "publicProfileId": "subprof_f9c3b13a6d88c617",
-      "name": "Ai Clipzone",
-      "courseId": "Ai master class course by Ai clipzone",
-      "courseTitle": "Ai master class course  by ai clipzone",
-      "courseIds": [],
-      "courseTitles": [],
+      "createdAt": 0,
+      "updatedAt": 1797940016324,
       "status": "active"
     },
     {
@@ -89,10 +72,50 @@
         "test-paid-course"
       ],
       "courseTitles": [],
+      "createdAt": 0,
+      "updatedAt": 1797847293719,
+      "status": "active"
+    },
+    {
+      "id": "subprof_e1sm12n8qvoj",
+      "publicProfileId": "subprof_e1sm12n8qvoj",
+      "name": "Ai",
+      "courseId": "Ai master class course by Ai clipzone",
+      "courseTitle": "Ai master class course  by HamroLms",
+      "courseIds": [],
+      "courseTitles": [],
+      "createdAt": 0,
+      "updatedAt": 1797601704613,
+      "status": "active"
+    },
+    {
+      "id": "subprof_c9a094f87f569b5a",
+      "publicProfileId": "subprof_c9a094f87f569b5a",
+      "name": "Sub Instructor Test",
+      "courseId": "course-1",
+      "courseTitle": "",
+      "courseIds": [
+        "course-1"
+      ],
+      "courseTitles": [],
+      "createdAt": 0,
+      "updatedAt": 1796694179983,
+      "status": "active"
+    },
+    {
+      "id": "subprof_f9c3b13a6d88c617",
+      "publicProfileId": "subprof_f9c3b13a6d88c617",
+      "name": "Ai Clipzone",
+      "courseId": "Ai master class course by Ai clipzone",
+      "courseTitle": "Ai master class course  by ai clipzone",
+      "courseIds": [],
+      "courseTitles": [],
+      "createdAt": 0,
+      "updatedAt": 1794912201167,
       "status": "active"
     }
   ],
-  "updatedAt": 1798078655460,
+  "updatedAt": 1798247467772,
   "courses": [
     {
       "id": "Class 12 social full course by upahar Rijal",
@@ -116,13 +139,6 @@
         "Pdf notes",
         "Only 499 ma final exam samm"
       ],
-      "videos": [],
-      "pdfs": [],
-      "paymentConfig": {
-        "esewaId": "9766653259",
-        "accountName": "Upahar Bishwokarma",
-        "whatsappNumber": "9766653259"
-      },
       "image": "https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEjfDgQjuddKHmdC9vMxhsvlxe2h2HdZpyORxSnUlsnpBrx7cVJJNDOdPRQ0vi3fz2bLO1TNSOMbnFziMv08cNmsGvAhGff8IMD-ONRXuKAKAk38THofQdE71TPjyXzstigWpzPkakbUa1zj3ZflIx_zThsLsYyEnga-JCri8zNs7pRLnifBmai3bG1bSyGH/s1080/43785.jpg",
       "updatedAt": 1798016778616
     },
@@ -148,14 +164,6 @@
         "Pdf notes",
         "Only 399 ma final exam samm"
       ],
-      "videos": [],
-      "pdfs": [],
-      "paymentConfig": {
-        "esewaId": "9766653259",
-        "accountName": "Upahar Bishwokarma",
-        "whatsappNumber": "9766653259",
-        "paymentInstruction": "Payment Instruction: Scan the QR code or transfer to the eSewa ID and send the payment screenshot on WhatsApp."
-      },
       "image": "https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEglGtnAQQcXG-s-FQRjhh663cahUfx_p8uUM0nu9nLu2CsEG68k6lC2wPMdFo229WAObZmlhHa7-gLk3hZm23rL-Pgi890ZOul9PnpWiuTJyyvxVME4Bd6aY9R6GrAZVeYkXNbbGGjwN3ST6fC2wpJ1ZtwRdhoSxUatncrcZc4idjzZI6WKC52-4KWQnK6i/s1672/43790.png",
       "updatedAt": 1798016780327
     },
@@ -175,20 +183,16 @@
       "instructorName": "Upahar Rijal sir",
       "includeCertificate": false,
       "includeLive": true,
+      "certificateLogoUrl": "",
+      "certificateDirectorSignatureUrl": "",
+      "certificateCeoSignatureUrl": "",
+      "certificateStampUrl": "",
       "learn": [
         "Daily live classes",
         "Recorded video",
         "Pdf notes",
         "Only rs399 ma final exam samm"
       ],
-      "videos": [],
-      "pdfs": [],
-      "paymentConfig": {
-        "esewaId": "9766653259",
-        "accountName": "Upahar Bishwokarma",
-        "whatsappNumber": "9766653259",
-        "paymentInstruction": "Payment Instruction: Scan the QR code or transfer to the eSewa ID and send the payment screenshot on WhatsApp."
-      },
       "image": "https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEhfQGPr65zmfqJ8EwWw37UnLk25kpUeMkUkYN8qPKLPoGuTwBtauTP9daeEMMmE3XioDmSwPWWW8YnZrvcmGofc0rPs-8nPPKrmCD-G9229MnSFZ5QPDBRPs_gEMyInHecjxnCLia-FLbT-_YNrMc0YyT4hXUwxA4gJXvW1ZzH1w6RVWdX5siJX-yMWd5hq/s1672/43788.png",
       "updatedAt": 1798016783313
     },
@@ -214,14 +218,6 @@
         "Pdf notes",
         "Only rs599 ma final exam samm"
       ],
-      "videos": [],
-      "pdfs": [],
-      "paymentConfig": {
-        "esewaId": "9766653259",
-        "accountName": "Upahar Bishwokarma",
-        "whatsappNumber": "9766653259",
-        "paymentInstruction": "Payment Instruction: Scan the QR code or transfer to the eSewa ID and send the payment screenshot on WhatsApp."
-      },
       "image": "https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEhY0_MPkN6etIe_g1Do73cAuB4qZBMVvDNcVuQjFnweA2syW8-icLPeLV3oQqSWTmSdbFvNjG4Q9NbLvrW-mC4iiTTR4hBZ0ksu9X49RTJ-iOoPCp5ETe05jVTjAFYNELhzajQ_Ysg_Av3wMclok9i159MBIyrcZAM93xGiWgm5SbAh2bng0RZKHJE-H6iU/s1672/43789.png",
       "updatedAt": 1798016785826
     },
@@ -248,14 +244,6 @@
         "Final exam focus",
         "Only rs999 ma final exam samm"
       ],
-      "videos": [],
-      "pdfs": [],
-      "paymentConfig": {
-        "esewaId": "9766653259",
-        "accountName": "Upahar Bishwokarma",
-        "whatsappNumber": "9766653259",
-        "paymentInstruction": "Payment Instruction: Scan the QR code or transfer to the eSewa ID and send the payment screenshot on WhatsApp."
-      },
       "image": "https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEhlBhq0ZPz5PfwxpkrJd3w2Jb2uDiqpdamkbEOGPOB407CY8Ae8q3fO5ypjofOe94faCrB2n3sehSpx_3TinWBIjWUcQWwOV9d8EBBCXG4juMl8zeYxsQ1tj8Cs4nLt1BluvuEn9yv-ks9nVTUIgJ3K_7ac9pRGN_Gwk4bRMU0pq7YMCkjnFaf2ATEDRjRQ/s1672/43791.png",
       "updatedAt": 1798016787838
     },
@@ -273,15 +261,28 @@
       "language": "English",
       "includeCertificate": true,
       "includeLive": false,
+      "certificateTitle": "CERTIFICATE",
+      "certificateSubtitle": "OF ACHIEVEMENT",
+      "certificateInstituteName": "HAMROLMS",
+      "certificateCourseTitle": "Ai, prompt engineering and cybersecurity",
+      "certificateDescription": "an advanced comprehensive training covering Artificial Intelligence models, Prompt Engineering techniques, Generative AI, threat detection, ethical Al usage, cybersecurity fundamentals, and secure digital infrastructure.",
+      "certificateTheme": "blue",
+      "certificateLogoUrl": "",
+      "certificateDirectorName": "Director",
+      "certificateDirectorTitle": "Program Director",
+      "certificateDirectorSignatureUrl": "https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEjors8pMY8qNkSqyCoYgAT8MsTzuT_4iMUI82VAS877aiIODaEea0M2d39YCCDqP4FMPe3vPxmqeLu8iAc6QG22oR9WTD3oddtZC67BR7trr-D6f2grVczy4gToGkmaojuAYASVoK4NvQs0dwcX2wyMx8JHUyASAQx8fIlvlJZEM_83SH-SX-1C09yC1gxH/s1600/43633.png",
+      "certificateCeoName": "Founder/CEO (HamroLms)",
+      "certificateCeoTitle": "Founder & CEO",
+      "certificateCeoSignatureUrl": "https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEh6Oh1D5zoWNNXErG89jKNA6H5C3oiWz82sYsXW4RuVpDBlYtVr34EYo7DBdMoZCBGy0_MIC-YD051WILXbYRzdDgMHitDFknimxr2_mOnhKvUK7bZqnf0yaYJDB-PwyxrrI_cDpHnJLkMpAWFdknuPwXe2mmQu7czF11Bf7ecioJsDfAbl2Z51p2ZALyL9/s1600/44041.png",
+      "certificateStampUrl": "",
+      "certificateSealText": "OFFICIAL VERIFIED CERTIFICATE • HAMROLMS",
       "learn": [
         "Free",
         "Certificate",
         "Recorded video( coming soon)",
         "Pdf notes"
       ],
-      "videos": [],
-      "pdfs": [],
-      "image": "",
+      "image": "https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEiM6wcwIJ_JpbG4snbp5GmIgk2NGNG2ygOv1aAaS_onujOb8zOcC9MdLq9Bwk4w2aAMqvrzvDbBkLCBrfLYASZZTbDo4Bq6V4Jg6gtS-bSa4hGiXmWp_nKp_TLQ5zoHkKdsliQUpm3QOB0Ll5p50suX3NmolNlacIkdO8GDIY6T2feEycORMP3Ui2p1mCYq/s1600/44056.png",
       "updatedAt": 1798016789871
     },
     {
@@ -304,38 +305,29 @@
       "instructorName": "Rajababu Mehta",
       "includeCertificate": true,
       "includeLive": false,
+      "registrationCloseDate": "2025-12-01",
+      "certificateTitle": "CERTIFICATE",
+      "certificateSubtitle": "OF ACHIEVEMENT",
+      "certificateInstituteName": "HAMROLMS",
+      "certificateCourseTitle": "AI Master Class Course by Hamro LMS",
+      "certificateTheme": "blue",
+      "certificateLogoUrl": "https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEjkjKubk73JVlPUIUQ24lp4iURHNx7CSfrgDObWRpkHXDB7dbbkb0kVYTtpBkEQQPV-5T5pJSXvcW4gWINlgoi9IqFMJlZzOFTmGfhLnigyKlu5UDvEFalwXOyCXG4XSl6K0TZAosgqNkhoAOaV2p_gNh936KEo42I3v7igF0KmqchSq9nsr82QU7VjN-Hu/s1600/30142.png",
+      "certificateDirectorName": "Director",
+      "certificateDirectorTitle": "Program Director",
+      "certificateDirectorSignatureUrl": "https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEjors8pMY8qNkSqyCoYgAT8MsTzuT_4iMUI82VAS877aiIODaEea0M2d39YCCDqP4FMPe3vPxmqeLu8iAc6QG22oR9WTD3oddtZC67BR7trr-D6f2grVczy4gToGkmaojuAYASVoK4NvQs0dwcX2wyMx8JHUyASAQx8fIlvlJZEM_83SH-SX-1C09yC1gxH/s1600/43633.png",
+      "certificateCeoName": "Founder/CEO (HamroLms)",
+      "certificateCeoTitle": "Founder & CEO",
+      "certificateCeoSignatureUrl": "https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEh6Oh1D5zoWNNXErG89jKNA6H5C3oiWz82sYsXW4RuVpDBlYtVr34EYo7DBdMoZCBGy0_MIC-YD051WILXbYRzdDgMHitDFknimxr2_mOnhKvUK7bZqnf0yaYJDB-PwyxrrI_cDpHnJLkMpAWFdknuPwXe2mmQu7czF11Bf7ecioJsDfAbl2Z51p2ZALyL9/s1600/44041.png",
+      "certificateStampUrl": "",
+      "certificateSealText": "OFFICIAL VERIFIED CERTIFICATE • HAMROLMS",
       "learn": [
         "30+ AI Tools Mastery",
         "AI Video & Image Generation",
         "AI Songs Creation",
         "Presentation & Website Design"
       ],
-      "videos": [
-        {
-          "title": "AI Master Class Full Course by HamroLms (2026 September 6)",
-          "duration": "3:07:37",
-          "chapterTitle": "Chapter 1: Course Introduction"
-        },
-        {
-          "title": "AI Master Class Full Course by HamroLms (2026 January)",
-          "duration": "3:11:13",
-          "chapterTitle": "Chapter 1: Course Introduction"
-        }
-      ],
-      "pdfs": [
-        {
-          "title": "Ai tools & promt technique pdf",
-          "fileSize": "PDF Document",
-          "chapterTitle": "Chapter 1: Course Notes"
-        },
-        {
-          "title": "Course about pdf ai tools ",
-          "fileSize": "PDF Document",
-          "chapterTitle": "Chapter 1: Course Notes"
-        }
-      ],
       "image": "https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEiMBjnyDK0lXwuSXOriM05OQPKeCOWsX3jnnrZUrQMK-RlYRTM91s3c-tpEwRCOzGlyUUS3c3fpqMmQRtMiVweJRI2x1W7IW_7rwTv5D5cDK4h_jHUKOG2chJQEMkJA2rEoH60zX9vsZZqJlB53bn7n9DYa2_cdL67FbtC3qjzbH1EQEbjJdaigkzFgL2Zn/s1685/37585.png",
-      "updatedAt": 1798016767729
+      "updatedAt": 1798246979701
     }
   ],
   "deletedCourseIds": [
@@ -345,40 +337,40 @@
   "hiddenCourseIds": [],
   "coursesSeeded": true,
   "siteSettings": {
-    "certificateDirectorSignatureUrl": "",
-    "certificateDirectorTitle": "Program Director",
-    "supportPhone": "9816689232",
-    "certificateDirectorName": "Director",
-    "siteTitle": "TOP AI COURSE NEPAL 🇳🇵",
-    "certificateCeoSignatureUrl": "",
-    "instituteName": "HamroLms",
-    "siteTagline": "Nepal's #1  AI  course  & Learning Platform",
-    "certificateTheme": "blue",
-    "supportEmail": "support.hamrolms@gmail.com",
-    "certificateCeoTitle": "Founder & CEO",
-    "certificateTitle": "CERTIFICATE",
-    "certificateStampUrl": "",
-    "noticeBannerText": "🎉 Celebrate Dashain & Chhath! 🪔",
-    "certificateSealText": "OFFICIAL VERIFIED CERTIFICATE • HAMROLMS",
-    "instituteLogoUrl": "",
-    "certificateLogoUrl": "",
-    "certificateInstituteName": "HAMROLMS",
-    "apkDownloadUrl": "",
-    "certificateDescription": "",
-    "updatedAt": 1795341925838,
     "certificateSubtitle": "OF ACHIEVEMENT",
+    "supportPhone": "9816689232",
+    "certificateInstituteName": "HAMROLMS",
+    "certificateDirectorSignatureUrl": "https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEjors8pMY8qNkSqyCoYgAT8MsTzuT_4iMUI82VAS877aiIODaEea0M2d39YCCDqP4FMPe3vPxmqeLu8iAc6QG22oR9WTD3oddtZC67BR7trr-D6f2grVczy4gToGkmaojuAYASVoK4NvQs0dwcX2wyMx8JHUyASAQx8fIlvlJZEM_83SH-SX-1C09yC1gxH/s1600/43633.png",
+    "certificateTheme": "blue",
+    "siteTitle": "TOP AI COURSE NEPAL 🇳🇵",
+    "apkDownloadUrl": "",
+    "supportEmail": "support.hamrolms@gmail.com",
+    "certificateSealText": "OFFICIAL VERIFIED CERTIFICATE • HAMROLMS",
+    "certificateStampUrl": "",
+    "certificateDirectorName": "Director",
+    "updatedAt": 1795341925838,
+    "certificateDescription": "",
+    "instituteName": "HamroLms",
+    "certificateDirectorTitle": "Program Director",
+    "certificateCeoTitle": "Founder & CEO",
+    "showNoticeBanner": false,
+    "certificateLogoUrl": "https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEjkjKubk73JVlPUIUQ24lp4iURHNx7CSfrgDObWRpkHXDB7dbbkb0kVYTtpBkEQQPV-5T5pJSXvcW4gWINlgoi9IqFMJlZzOFTmGfhLnigyKlu5UDvEFalwXOyCXG4XSl6K0TZAosgqNkhoAOaV2p_gNh936KEo42I3v7igF0KmqchSq9nsr82QU7VjN-Hu/s1600/30142.png",
+    "instituteLogoUrl": "",
+    "siteTagline": "Nepal's #1  AI  course  & Learning Platform",
     "certificateCeoName": "Founder/CEO (HamroLms)",
-    "showNoticeBanner": false
+    "certificateTitle": "CERTIFICATE",
+    "noticeBannerText": "🎉 Celebrate Dashain & Chhath! 🪔",
+    "certificateCeoSignatureUrl": "https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEh6Oh1D5zoWNNXErG89jKNA6H5C3oiWz82sYsXW4RuVpDBlYtVr34EYo7DBdMoZCBGy0_MIC-YD051WILXbYRzdDgMHitDFknimxr2_mOnhKvUK7bZqnf0yaYJDB-PwyxrrI_cDpHnJLkMpAWFdknuPwXe2mmQu7czF11Bf7ecioJsDfAbl2Z51p2ZALyL9/s1600/44041.png"
   },
   "paymentQr": {
-    "bankAccountNo": "",
-    "qrImageUrl": "",
-    "accountName": "Rajababu Mehta",
     "updatedAt": 1793537153484,
-    "esewaId": "9816689232",
-    "bankBranch": "",
+    "qrImageUrl": "",
     "bankName": "Esewa / Fonepay",
+    "bankBranch": "",
     "whatsappNumber": "9816689232",
+    "bankAccountNo": "",
+    "esewaId": "9816689232",
+    "accountName": "Rajababu Mehta",
     "paymentInstruction": "📌 भुक्तानी निर्देशन: QR स्क्यान गरी वा eSewa ID मा रकम पठाएर स्क्रीनसट WhatsApp मा पठाउनुहोस्।"
   },
   "faqs": [],

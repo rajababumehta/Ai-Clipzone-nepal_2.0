@@ -11,6 +11,15 @@ export const DEFAULT_PAYMENT_CONFIG: PaymentQrConfig = {
   paymentInstruction: "📌 Payment Instruction: Scan the QR code or send the amount to our eSewa ID, then send the payment screenshot on WhatsApp.",
 };
 
+// Official HamroLms certificate branding & signatures (from AI Master Class Course by Hamro LMS)
+// Bundled directly in the app so every certificate course shows them with 0 Firestore reads, even if daily quota is exhausted.
+export const DEFAULT_CERTIFICATE_LOGO_URL =
+  "https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEjkjKubk73JVlPUIUQ24lp4iURHNx7CSfrgDObWRpkHXDB7dbbkb0kVYTtpBkEQQPV-5T5pJSXvcW4gWINlgoi9IqFMJlZzOFTmGfhLnigyKlu5UDvEFalwXOyCXG4XSl6K0TZAosgqNkhoAOaV2p_gNh936KEo42I3v7igF0KmqchSq9nsr82QU7VjN-Hu/s1600/30142.png";
+export const DEFAULT_CERTIFICATE_DIRECTOR_SIGNATURE_URL =
+  "https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEjors8pMY8qNkSqyCoYgAT8MsTzuT_4iMUI82VAS877aiIODaEea0M2d39YCCDqP4FMPe3vPxmqeLu8iAc6QG22oR9WTD3oddtZC67BR7trr-D6f2grVczy4gToGkmaojuAYASVoK4NvQs0dwcX2wyMx8JHUyASAQx8fIlvlJZEM_83SH-SX-1C09yC1gxH/s1600/43633.png";
+export const DEFAULT_CERTIFICATE_CEO_SIGNATURE_URL =
+  "https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEh6Oh1D5zoWNNXErG89jKNA6H5C3oiWz82sYsXW4RuVpDBlYtVr34EYo7DBdMoZCBGy0_MIC-YD051WILXbYRzdDgMHitDFknimxr2_mOnhKvUK7bZqnf0yaYJDB-PwyxrrI_cDpHnJLkMpAWFdknuPwXe2mmQu7czF11Bf7ecioJsDfAbl2Z51p2ZALyL9/s1600/44041.png";
+
 export const cleanLegacyLogoUrl = (url?: string): string => {
   if (!url || typeof url !== 'string') return '/logo.webp';
   const trimmed = url.trim();
@@ -79,14 +88,14 @@ export const DEFAULT_SITE_SETTINGS: SiteSettingsConfig = {
   certificateTitle: "CERTIFICATE",
   certificateSubtitle: "OF ACHIEVEMENT",
   certificateInstituteName: "HAMROLMS",
-  certificateLogoUrl: "",
+  certificateLogoUrl: DEFAULT_CERTIFICATE_LOGO_URL,
   certificateDescription: "an advanced training in 30+ AI Tools covering AI Video Creation, AI Image Generation, AI Music & Song Creation, Graphic Design, Website Development, Professional Presentations, and other AI-powered digital skills.",
   certificateDirectorName: "Director",
   certificateDirectorTitle: "Program Director",
-  certificateDirectorSignatureUrl: "",
+  certificateDirectorSignatureUrl: DEFAULT_CERTIFICATE_DIRECTOR_SIGNATURE_URL,
   certificateCeoName: "Founder & CEO (HamroLms)",
   certificateCeoTitle: "Founder & CEO, HamroLms",
-  certificateCeoSignatureUrl: "",
+  certificateCeoSignatureUrl: DEFAULT_CERTIFICATE_CEO_SIGNATURE_URL,
   certificateTheme: "blue",
   certificateStampUrl: "",
   certificateSealText: "OFFICIAL VERIFIED CERTIFICATE • HAMROLMS",

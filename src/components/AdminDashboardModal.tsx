@@ -39,7 +39,16 @@ import {
 } from 'lucide-react';
 
 import { Course, CoursePaymentConfig, FAQItem, PaymentQrConfig, SiteSettingsConfig, PushNotificationItem, SubAdminAccount, SubAdminPublicProfile, LiveSession } from '../types';
-import { DEFAULT_PAYMENT_CONFIG, DEFAULT_SITE_SETTINGS, FAQS as INITIAL_DEFAULT_FAQS, cleanLegacyLogoUrl, normalizeLegacyContactText } from '../data';
+import {
+  DEFAULT_PAYMENT_CONFIG,
+  DEFAULT_SITE_SETTINGS,
+  DEFAULT_CERTIFICATE_LOGO_URL,
+  DEFAULT_CERTIFICATE_DIRECTOR_SIGNATURE_URL,
+  DEFAULT_CERTIFICATE_CEO_SIGNATURE_URL,
+  FAQS as INITIAL_DEFAULT_FAQS,
+  cleanLegacyLogoUrl,
+  normalizeLegacyContactText,
+} from '../data';
 import { AdminNotificationsTab } from './AdminNotificationsTab';
 import { AdminAskTab } from './AdminAskTab';
 import { AdminSubAdminsTab } from './AdminSubAdminsTab';
@@ -372,14 +381,22 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
   const [certificateTitle, setCertificateTitle] = useState(siteSettings.certificateTitle || 'CERTIFICATE');
   const [certificateSubtitle, setCertificateSubtitle] = useState(siteSettings.certificateSubtitle || 'OF ACHIEVEMENT');
   const [certificateInstituteName, setCertificateInstituteName] = useState(siteSettings.certificateInstituteName || 'HAMROLMS');
-  const [certificateLogoUrl, setCertificateLogoUrl] = useState(cleanLegacyLogoUrl(siteSettings.certificateLogoUrl));
+  const [certificateLogoUrl, setCertificateLogoUrl] = useState(
+    (siteSettings.certificateLogoUrl && siteSettings.certificateLogoUrl.trim()) || DEFAULT_CERTIFICATE_LOGO_URL
+  );
   const [certificateDescription, setCertificateDescription] = useState(siteSettings.certificateDescription || '');
   const [certificateDirectorName, setCertificateDirectorName] = useState(siteSettings.certificateDirectorName || 'Director');
   const [certificateDirectorTitle, setCertificateDirectorTitle] = useState(siteSettings.certificateDirectorTitle || 'Program Director');
-  const [certificateDirectorSignatureUrl, setCertificateDirectorSignatureUrl] = useState(siteSettings.certificateDirectorSignatureUrl || '');
+  const [certificateDirectorSignatureUrl, setCertificateDirectorSignatureUrl] = useState(
+    (siteSettings.certificateDirectorSignatureUrl && siteSettings.certificateDirectorSignatureUrl.trim()) ||
+      DEFAULT_CERTIFICATE_DIRECTOR_SIGNATURE_URL
+  );
   const [certificateCeoName, setCertificateCeoName] = useState(siteSettings.certificateCeoName || 'Founder/CEO (HamroLms)');
   const [certificateCeoTitle, setCertificateCeoTitle] = useState(siteSettings.certificateCeoTitle || 'Founder & CEO');
-  const [certificateCeoSignatureUrl, setCertificateCeoSignatureUrl] = useState(siteSettings.certificateCeoSignatureUrl || '');
+  const [certificateCeoSignatureUrl, setCertificateCeoSignatureUrl] = useState(
+    (siteSettings.certificateCeoSignatureUrl && siteSettings.certificateCeoSignatureUrl.trim()) ||
+      DEFAULT_CERTIFICATE_CEO_SIGNATURE_URL
+  );
   const [certificateTheme, setCertificateTheme] = useState<'blue' | 'cyber-purple' | 'emerald' | 'crimson' | 'gold'>((siteSettings.certificateTheme as any) || 'blue');
   const [certificateStampUrl, setCertificateStampUrl] = useState(siteSettings.certificateStampUrl || '');
   const [certificateSealText, setCertificateSealText] = useState(siteSettings.certificateSealText || 'OFFICIAL VERIFIED CERTIFICATE • HAMROLMS');
@@ -444,14 +461,22 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
       setCertificateTitle(siteSettings.certificateTitle || 'CERTIFICATE');
       setCertificateSubtitle(siteSettings.certificateSubtitle || 'OF ACHIEVEMENT');
       setCertificateInstituteName(siteSettings.certificateInstituteName || 'HAMROLMS');
-      setCertificateLogoUrl(cleanLegacyLogoUrl(siteSettings.certificateLogoUrl));
+      setCertificateLogoUrl(
+        (siteSettings.certificateLogoUrl && siteSettings.certificateLogoUrl.trim()) || DEFAULT_CERTIFICATE_LOGO_URL
+      );
       setCertificateDescription(siteSettings.certificateDescription || '');
       setCertificateDirectorName(siteSettings.certificateDirectorName || 'Director');
       setCertificateDirectorTitle(siteSettings.certificateDirectorTitle || 'Program Director');
-      setCertificateDirectorSignatureUrl(siteSettings.certificateDirectorSignatureUrl || '');
+      setCertificateDirectorSignatureUrl(
+        (siteSettings.certificateDirectorSignatureUrl && siteSettings.certificateDirectorSignatureUrl.trim()) ||
+          DEFAULT_CERTIFICATE_DIRECTOR_SIGNATURE_URL
+      );
       setCertificateCeoName(siteSettings.certificateCeoName || 'Founder/CEO (HamroLms)');
       setCertificateCeoTitle(siteSettings.certificateCeoTitle || 'Founder & CEO');
-      setCertificateCeoSignatureUrl(siteSettings.certificateCeoSignatureUrl || '');
+      setCertificateCeoSignatureUrl(
+        (siteSettings.certificateCeoSignatureUrl && siteSettings.certificateCeoSignatureUrl.trim()) ||
+          DEFAULT_CERTIFICATE_CEO_SIGNATURE_URL
+      );
       setCertificateTheme((siteSettings.certificateTheme as any) || 'blue');
       setCertificateStampUrl(siteSettings.certificateStampUrl || '');
       setCertificateSealText(siteSettings.certificateSealText || 'OFFICIAL VERIFIED CERTIFICATE • HAMROLMS');
@@ -643,14 +668,22 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
       setCertificateSubtitle(siteSettings.certificateSubtitle || 'OF ACHIEVEMENT');
       setCertificateInstituteName(siteSettings.certificateInstituteName || 'HAMROLMS');
       setCertCourseTitleOverride('');
-      setCertificateLogoUrl(siteSettings.certificateLogoUrl || '');
+      setCertificateLogoUrl(
+        (siteSettings.certificateLogoUrl && siteSettings.certificateLogoUrl.trim()) || DEFAULT_CERTIFICATE_LOGO_URL
+      );
       setCertificateDescription(siteSettings.certificateDescription || '');
       setCertificateDirectorName(siteSettings.certificateDirectorName || 'Director');
       setCertificateDirectorTitle(siteSettings.certificateDirectorTitle || 'Program Director');
-      setCertificateDirectorSignatureUrl(siteSettings.certificateDirectorSignatureUrl || '');
+      setCertificateDirectorSignatureUrl(
+        (siteSettings.certificateDirectorSignatureUrl && siteSettings.certificateDirectorSignatureUrl.trim()) ||
+          DEFAULT_CERTIFICATE_DIRECTOR_SIGNATURE_URL
+      );
       setCertificateCeoName(siteSettings.certificateCeoName || 'Founder/CEO (HamroLms)');
       setCertificateCeoTitle(siteSettings.certificateCeoTitle || 'Founder & CEO');
-      setCertificateCeoSignatureUrl(siteSettings.certificateCeoSignatureUrl || '');
+      setCertificateCeoSignatureUrl(
+        (siteSettings.certificateCeoSignatureUrl && siteSettings.certificateCeoSignatureUrl.trim()) ||
+          DEFAULT_CERTIFICATE_CEO_SIGNATURE_URL
+      );
       setCertificateTheme((siteSettings.certificateTheme as any) || 'blue');
       setCertificateStampUrl(siteSettings.certificateStampUrl || '');
       setCertificateSealText(siteSettings.certificateSealText || 'OFFICIAL VERIFIED CERTIFICATE • HAMROLMS');
@@ -661,14 +694,26 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
         setCertificateSubtitle(crs.certificateSubtitle || siteSettings.certificateSubtitle || 'OF ACHIEVEMENT');
         setCertificateInstituteName(crs.certificateInstituteName || siteSettings.certificateInstituteName || 'HAMROLMS');
         setCertCourseTitleOverride(crs.certificateCourseTitle || crs.title || '');
-        setCertificateLogoUrl(crs.certificateLogoUrl || siteSettings.certificateLogoUrl || '');
+        setCertificateLogoUrl(
+          (crs.certificateLogoUrl && crs.certificateLogoUrl.trim()) ||
+            (siteSettings.certificateLogoUrl && siteSettings.certificateLogoUrl.trim()) ||
+            DEFAULT_CERTIFICATE_LOGO_URL
+        );
         setCertificateDescription(crs.certificateDescription || siteSettings.certificateDescription || '');
         setCertificateDirectorName(crs.certificateDirectorName || siteSettings.certificateDirectorName || 'Director');
         setCertificateDirectorTitle(crs.certificateDirectorTitle || siteSettings.certificateDirectorTitle || 'Program Director');
-        setCertificateDirectorSignatureUrl(crs.certificateDirectorSignatureUrl || siteSettings.certificateDirectorSignatureUrl || '');
+        setCertificateDirectorSignatureUrl(
+          (crs.certificateDirectorSignatureUrl && crs.certificateDirectorSignatureUrl.trim()) ||
+            (siteSettings.certificateDirectorSignatureUrl && siteSettings.certificateDirectorSignatureUrl.trim()) ||
+            DEFAULT_CERTIFICATE_DIRECTOR_SIGNATURE_URL
+        );
         setCertificateCeoName(crs.certificateCeoName || siteSettings.certificateCeoName || 'Founder/CEO (HamroLms)');
         setCertificateCeoTitle(crs.certificateCeoTitle || siteSettings.certificateCeoTitle || 'Founder & CEO');
-        setCertificateCeoSignatureUrl(crs.certificateCeoSignatureUrl || siteSettings.certificateCeoSignatureUrl || '');
+        setCertificateCeoSignatureUrl(
+          (crs.certificateCeoSignatureUrl && crs.certificateCeoSignatureUrl.trim()) ||
+            (siteSettings.certificateCeoSignatureUrl && siteSettings.certificateCeoSignatureUrl.trim()) ||
+            DEFAULT_CERTIFICATE_CEO_SIGNATURE_URL
+        );
         setCertificateTheme((crs.certificateTheme as any) || (siteSettings.certificateTheme as any) || 'blue');
         setCertificateStampUrl(crs.certificateStampUrl || siteSettings.certificateStampUrl || '');
         setCertificateSealText(crs.certificateSealText || siteSettings.certificateSealText || 'OFFICIAL VERIFIED CERTIFICATE • HAMROLMS');
@@ -798,14 +843,22 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
       setCertificateSubtitle(siteSettings.certificateSubtitle || 'OF ACHIEVEMENT');
       setCertificateInstituteName(siteSettings.certificateInstituteName || 'HAMROLMS');
       setCertCourseTitleOverride(targetCourse.title);
-      setCertificateLogoUrl(siteSettings.certificateLogoUrl || '');
+      setCertificateLogoUrl(
+        (siteSettings.certificateLogoUrl && siteSettings.certificateLogoUrl.trim()) || DEFAULT_CERTIFICATE_LOGO_URL
+      );
       setCertificateDescription(siteSettings.certificateDescription || '');
       setCertificateDirectorName(siteSettings.certificateDirectorName || 'Director');
       setCertificateDirectorTitle(siteSettings.certificateDirectorTitle || 'Program Director');
-      setCertificateDirectorSignatureUrl(siteSettings.certificateDirectorSignatureUrl || '');
+      setCertificateDirectorSignatureUrl(
+        (siteSettings.certificateDirectorSignatureUrl && siteSettings.certificateDirectorSignatureUrl.trim()) ||
+          DEFAULT_CERTIFICATE_DIRECTOR_SIGNATURE_URL
+      );
       setCertificateCeoName(siteSettings.certificateCeoName || 'Founder/CEO (HamroLms)');
       setCertificateCeoTitle(siteSettings.certificateCeoTitle || 'Founder & CEO');
-      setCertificateCeoSignatureUrl(siteSettings.certificateCeoSignatureUrl || '');
+      setCertificateCeoSignatureUrl(
+        (siteSettings.certificateCeoSignatureUrl && siteSettings.certificateCeoSignatureUrl.trim()) ||
+          DEFAULT_CERTIFICATE_CEO_SIGNATURE_URL
+      );
       setCertificateTheme((siteSettings.certificateTheme as any) || 'blue');
       setCertificateStampUrl(siteSettings.certificateStampUrl || '');
       setCertificateSealText(siteSettings.certificateSealText || 'OFFICIAL VERIFIED CERTIFICATE • HAMROLMS');

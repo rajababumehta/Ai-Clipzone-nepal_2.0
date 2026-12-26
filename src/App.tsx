@@ -70,7 +70,19 @@ import {
   Key
 } from 'lucide-react';
 
-import { COURSES, TESTIMONIALS, FAQS, DEFAULT_PAYMENT_CONFIG, DEFAULT_SITE_SETTINGS, cleanLegacyLogoUrl, normalizeLegacyBrandText, normalizeLegacyContactDeep } from './data';
+import {
+  COURSES,
+  TESTIMONIALS,
+  FAQS,
+  DEFAULT_PAYMENT_CONFIG,
+  DEFAULT_SITE_SETTINGS,
+  DEFAULT_CERTIFICATE_LOGO_URL,
+  DEFAULT_CERTIFICATE_DIRECTOR_SIGNATURE_URL,
+  DEFAULT_CERTIFICATE_CEO_SIGNATURE_URL,
+  cleanLegacyLogoUrl,
+  normalizeLegacyBrandText,
+  normalizeLegacyContactDeep,
+} from './data';
 import { AI_MASTERCLASS_COURSE_ID, AI_MASTERCLASS_LEGACY_IDS, RESTORABLE_AI_MASTERCLASS_COURSE } from './data/restorableCourses';
 import { Course, ChatMessage, CourseVideo, CoursePdf, CoursePaymentConfig, PaymentQrConfig, SiteSettingsConfig, FAQItem, PushNotificationItem, SubAdminAccount, SubAdminPublicProfile, LiveSession, ActivationKey } from './types';
 import { collection, getDocs, doc, setDoc, deleteDoc, deleteField, updateDoc, query, where, getDoc, getDocFromCache, onSnapshot, arrayUnion, arrayRemove, writeBatch, limit, orderBy, serverTimestamp } from 'firebase/firestore';
@@ -494,7 +506,14 @@ export default function App() {
           certificateSealText: normalizeLegacyBrandText(parsed.certificateSealText) || DEFAULT_SITE_SETTINGS.certificateSealText,
           supportEmail: (parsed.supportEmail === 'ai.clipzone.edu@gmail.com' || parsed.supportEmail === 'support@hamrolms.com') ? DEFAULT_SITE_SETTINGS.supportEmail : parsed.supportEmail,
           instituteLogoUrl: cleanedLogo || DEFAULT_SITE_SETTINGS.instituteLogoUrl || '',
-          certificateLogoUrl: cleanLegacyLogoUrl(parsed.certificateLogoUrl),
+          certificateLogoUrl:
+            (parsed.certificateLogoUrl && String(parsed.certificateLogoUrl).trim()) || DEFAULT_CERTIFICATE_LOGO_URL,
+          certificateDirectorSignatureUrl:
+            (parsed.certificateDirectorSignatureUrl && String(parsed.certificateDirectorSignatureUrl).trim()) ||
+            DEFAULT_CERTIFICATE_DIRECTOR_SIGNATURE_URL,
+          certificateCeoSignatureUrl:
+            (parsed.certificateCeoSignatureUrl && String(parsed.certificateCeoSignatureUrl).trim()) ||
+            DEFAULT_CERTIFICATE_CEO_SIGNATURE_URL,
         };
         try { localStorage.setItem('clipzone_site_settings', JSON.stringify(cleaned)); } catch {}
         return cleaned;
@@ -589,6 +608,10 @@ export default function App() {
       return [];
     }
   });
+  const deletedCourseIdsRef = useRef<string[]>(deletedCourseIds);
+  useEffect(() => {
+    deletedCourseIdsRef.current = deletedCourseIds;
+  }, [deletedCourseIds]);
 
   // Custom Profile Avatar & Account Customizer States
   const [userAvatar, setUserAvatar] = useState<string>(() => {
@@ -1030,7 +1053,14 @@ export default function App() {
           certificateSealText: normalizeLegacyBrandText(data.certificateSealText) || DEFAULT_SITE_SETTINGS.certificateSealText,
           supportEmail: (data.supportEmail === 'ai.clipzone.edu@gmail.com' || data.supportEmail === 'support@hamrolms.com') ? DEFAULT_SITE_SETTINGS.supportEmail : data.supportEmail,
           instituteLogoUrl: cleanedLogo || DEFAULT_SITE_SETTINGS.instituteLogoUrl || '',
-          certificateLogoUrl: cleanLegacyLogoUrl(data.certificateLogoUrl),
+          certificateLogoUrl:
+            (data.certificateLogoUrl && String(data.certificateLogoUrl).trim()) || DEFAULT_CERTIFICATE_LOGO_URL,
+          certificateDirectorSignatureUrl:
+            (data.certificateDirectorSignatureUrl && String(data.certificateDirectorSignatureUrl).trim()) ||
+            DEFAULT_CERTIFICATE_DIRECTOR_SIGNATURE_URL,
+          certificateCeoSignatureUrl:
+            (data.certificateCeoSignatureUrl && String(data.certificateCeoSignatureUrl).trim()) ||
+            DEFAULT_CERTIFICATE_CEO_SIGNATURE_URL,
         };
         setSiteSettings(prev => ({ ...prev, ...cleaned }));
         try {
@@ -3716,6 +3746,7 @@ export default function App() {
         updatedAt: Date.now()
       });
       invalidatePublicCatalogCaches();
+      void getPublicCatalogCached({ timeoutMs: 8000, forceRefresh: true }).catch(() => {});
     } catch (err) {
       console.error('Error saving FAQs to Firestore:', err);
       handleFirestoreError(err, OperationType.WRITE, 'system/faqs');
@@ -5708,56 +5739,299 @@ export default function App() {
     }
   }, [isCourseActiveUser, currentView, canSubAdminAccessLive, isMainAdmin]);
 
-  // Live sessions: students use CDN-cached /api/public-catalog (0 client Firestore reads!).
-  // Only Admins/Sub-Admins attach a bounded realtime listener when Live view is open.
+  // Visibility-aware REAL-TIME sync hub for ALL Admin Panel changes:
+  // Keeps site_settings (incl. certificates & signatures), payment_qr, faqs, deletedCourseIds,
+  // sub_admin_profiles (incl. Sub-Admin Payment QR), courses (incl. YouTube videos & Drive PDFs),
+  // live_sessions, and notifications live in real time across all connected users while the tab is visible.
+  // Listeners detach cleanly when the tab is hidden to protect Firestore free-tier quota.
+  const [isTabVisible, setIsTabVisible] = useState<boolean>(() =>
+    typeof document === 'undefined' ? true : document.visibilityState !== 'hidden'
+  );
+  const liveSyncedCourseIdsRef = useRef<Set<string>>(new Set());
+
   useEffect(() => {
-    const isLiveViewOpen = currentView === 'live' || currentView === 'course-live';
-    if (!isLiveViewOpen) {
-      return;
-    }
+    if (typeof document === 'undefined') return;
+    const handleVisibility = () => {
+      setIsTabVisible(document.visibilityState !== 'hidden');
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => document.removeEventListener('visibilitychange', handleVisibility);
+  }, []);
 
-    const isAdminOrSub = Boolean(isAdminActivated || subAdminSession?.status === 'active');
-    if (!isAdminOrSub) {
-      if (liveSessions.length === 0) {
-        void getLiveSessionsCached().then((list) => {
-          if (list.length > 0) setLiveSessions(list);
-        });
+  useEffect(() => {
+    if (!isTabVisible || isFirestoreQuotaCooldownActive()) return;
+
+    const unsubscribers: Array<() => void> = [];
+    const onListenerError = (path: string) => (err: unknown) => {
+      if (isFirestoreQuotaError(err)) {
+        markFirestoreQuotaExceeded();
+        return;
       }
-      return;
-    }
+      reportFirestoreNonFatal(err, OperationType.GET, path);
+    };
 
-    if (isFirestoreQuotaCooldownActive()) {
-      void getLiveSessionsCached().then((list) => {
-        if (list.length > 0) setLiveSessions(list);
-      });
-      return;
-    }
-
-    const liveQuery = query(collection(db, 'live_sessions'), orderBy('createdAt', 'desc'), limit(10));
-    const unsubscribe = onSnapshot(liveQuery, (snapshot) => {
-      try {
-        const list: LiveSession[] = [];
-        snapshot.forEach((d) => {
-          const data = d.data() as LiveSession;
-          list.push({
+    // 1. Global Site Settings (title, tagline, logo, notice banner, contacts, APK URL, global certificate & signatures)
+    unsubscribers.push(
+      onSnapshot(
+        doc(db, 'system', 'site_settings'),
+        (snap) => {
+          if (!snap.exists()) return;
+          const data = normalizeLegacyContactDeep(snap.data() as SiteSettingsConfig);
+          const cleanedLogo = cleanLegacyLogoUrl(data.instituteLogoUrl);
+          const cleaned: SiteSettingsConfig = {
             ...data,
-            id: d.id
+            instituteName: normalizeLegacyBrandText(data.instituteName) || DEFAULT_SITE_SETTINGS.instituteName,
+            siteTitle: normalizeLegacyBrandText(data.siteTitle) || DEFAULT_SITE_SETTINGS.siteTitle,
+            siteTagline: normalizeLegacyBrandText(data.siteTagline) || DEFAULT_SITE_SETTINGS.siteTagline,
+            certificateInstituteName:
+              normalizeLegacyBrandText(data.certificateInstituteName) || DEFAULT_SITE_SETTINGS.certificateInstituteName,
+            certificateCeoName:
+              normalizeLegacyBrandText(data.certificateCeoName) || DEFAULT_SITE_SETTINGS.certificateCeoName,
+            certificateCeoTitle:
+              normalizeLegacyBrandText(data.certificateCeoTitle) || DEFAULT_SITE_SETTINGS.certificateCeoTitle,
+            certificateSealText:
+              normalizeLegacyBrandText(data.certificateSealText) || DEFAULT_SITE_SETTINGS.certificateSealText,
+            supportEmail:
+              data.supportEmail === 'ai.clipzone.edu@gmail.com' || data.supportEmail === 'support@hamrolms.com'
+                ? DEFAULT_SITE_SETTINGS.supportEmail
+                : data.supportEmail,
+            instituteLogoUrl: cleanedLogo || DEFAULT_SITE_SETTINGS.instituteLogoUrl || '',
+            certificateLogoUrl:
+              (data.certificateLogoUrl && String(data.certificateLogoUrl).trim()) || DEFAULT_CERTIFICATE_LOGO_URL,
+            certificateDirectorSignatureUrl:
+              (data.certificateDirectorSignatureUrl && String(data.certificateDirectorSignatureUrl).trim()) ||
+              DEFAULT_CERTIFICATE_DIRECTOR_SIGNATURE_URL,
+            certificateCeoSignatureUrl:
+              (data.certificateCeoSignatureUrl && String(data.certificateCeoSignatureUrl).trim()) ||
+              DEFAULT_CERTIFICATE_CEO_SIGNATURE_URL,
+          };
+          setSiteSettings((prev) => ({ ...prev, ...cleaned }));
+          try {
+            localStorage.setItem('clipzone_site_settings', JSON.stringify(cleaned));
+          } catch {}
+        },
+        onListenerError('system/site_settings')
+      )
+    );
+
+    // 2. Global Payment QR & Payment Details
+    unsubscribers.push(
+      onSnapshot(
+        doc(db, 'system', 'payment_qr'),
+        (snap) => {
+          if (!snap.exists()) return;
+          const cleanedPay = normalizeLegacyContactDeep(snap.data() as PaymentQrConfig);
+          setPaymentConfig((prev) => ({ ...prev, ...cleanedPay }));
+          try {
+            localStorage.setItem('clipzone_payment_config', JSON.stringify(cleanedPay));
+          } catch {}
+        },
+        onListenerError('system/payment_qr')
+      )
+    );
+
+    // 3. FAQs
+    unsubscribers.push(
+      onSnapshot(
+        doc(db, 'system', 'faqs'),
+        (snap) => {
+          if (!snap.exists()) return;
+          const items = snap.data()?.items;
+          if (!Array.isArray(items)) return;
+          const cleanedFaqs = normalizeLegacyContactDeep(items as FAQItem[]);
+          setFaqs(cleanedFaqs);
+          try {
+            localStorage.setItem('clipzone_faqs_config', JSON.stringify(cleanedFaqs));
+          } catch {}
+        },
+        onListenerError('system/faqs')
+      )
+    );
+
+    // 4. Deleted Course IDs (authoritative live blacklist for deletions & restorations)
+    unsubscribers.push(
+      onSnapshot(
+        doc(db, 'system', 'config'),
+        (snap) => {
+          if (!snap.exists()) return;
+          const rawDeleted = snap.data()?.deletedCourseIds;
+          if (!Array.isArray(rawDeleted)) return;
+          const nextDeleted = rawDeleted.map(String).filter(Boolean);
+          deletedCourseIdsRef.current = nextDeleted;
+          setDeletedCourseIds(nextDeleted);
+          try {
+            localStorage.setItem('clipzone_deleted_course_ids', JSON.stringify(nextDeleted));
+          } catch {}
+        },
+        onListenerError('system/config')
+      )
+    );
+
+    // 5. Active Sub-Admin Public Profiles (including Sub-Admin Payment QR, assigned courses, avatars, active status)
+    unsubscribers.push(
+      onSnapshot(
+        query(collection(db, 'sub_admin_profiles'), where('status', '==', 'active'), limit(50)),
+        (snapshot) => {
+          const list: SubAdminPublicProfile[] = [];
+          snapshot.forEach((d) => {
+            const data = d.data() || {};
+            if (data.status !== 'active' || !data.name) return;
+            const courseIds = Array.isArray(data.courseIds)
+              ? data.courseIds.map(String).filter(Boolean)
+              : data.courseId
+              ? [String(data.courseId)]
+              : [];
+            const courseTitles = Array.isArray(data.courseTitles)
+              ? data.courseTitles.map(String).filter(Boolean)
+              : data.courseTitle
+              ? [String(data.courseTitle)]
+              : [];
+            const id = data.publicProfileId ? String(data.publicProfileId) : d.id;
+            list.push({
+              id,
+              name: String(data.name),
+              courseId: String(data.courseId || courseIds[0] || ''),
+              courseTitle: String(data.courseTitle || courseTitles[0] || ''),
+              courseIds,
+              courseTitles,
+              avatarUrl: data.avatarUrl ? String(data.avatarUrl) : undefined,
+              ...(data.paymentConfig && typeof data.paymentConfig === 'object'
+                ? { paymentConfig: data.paymentConfig }
+                : {}),
+              status: 'active',
+              activeUid: data.activeUid ? String(data.activeUid) : undefined,
+              updatedAt: typeof data.updatedAt === 'number' ? data.updatedAt : undefined,
+            });
           });
-        });
-        setLiveSessions(list);
-      } catch (e) {
-        console.warn('Live sessions parse error:', e);
-      }
-    }, (err) => {
-      if (isFirestoreQuotaError(err)) markFirestoreQuotaExceeded();
-      console.warn('Live sessions listener error:', err);
-    });
+          setActiveSubAdmins(list);
+          try {
+            localStorage.setItem('clipzone_public_sub_admins_cache', JSON.stringify(list));
+          } catch {}
+        },
+        onListenerError('sub_admin_profiles')
+      )
+    );
 
-    return () => unsubscribe();
-  }, [currentView, isAdminActivated, subAdminSession?.status]);
+    // 6. Courses (all metadata, price/FREE, order, hidden flag, certificates, YouTube videos & Drive PDFs)
+    unsubscribers.push(
+      onSnapshot(
+        query(collection(db, 'courses'), limit(50)),
+        (snapshot) => {
+          const deletedSet = new Set(deletedCourseIdsRef.current);
+          const isLegacyDeleted = (c: any) => {
+            const cid = String(c?.id || '').trim().toLowerCase();
+            const cslug = String(c?.slug || '').trim().toLowerCase();
+            const ctitle = String(c?.title || '').trim().toLowerCase();
+            return (
+              cid === 'youtube-blueprint-course-by-al-clipzone' ||
+              cid === 'youtube-blueprint-course-by-hamrolms' ||
+              cslug === 'youtube-blueprint-course-by-al-clipzone' ||
+              cslug === 'youtube-blueprint-course-by-hamrolms' ||
+              (ctitle.includes('youtube blueprint') &&
+                (ctitle.includes('ai clipzone') || ctitle.includes('al clipzone') || ctitle.includes('hamrolms')))
+            );
+          };
 
-  // Real-time single-document listener for the actively viewed Classroom course or Course Player modal.
-  // Ensures videos/PDFs added or removed by Admin/Sub-Admin appear immediately for students with minimal reads.
+          const liveCourses: Course[] = [];
+          const nextIdSet = new Set<string>();
+          snapshot.forEach((docSnap) => {
+            const raw = docSnap.data() as Course;
+            const courseId = docSnap.id || raw.id;
+            if (!courseId || deletedSet.has(courseId) || isLegacyDeleted({ ...raw, id: courseId })) return;
+            const clean = sanitizeCourseRecord({ ...raw, id: courseId }, liveCourses.length);
+            const normalized: Course = {
+              ...clean,
+              order: typeof raw.order === 'number' ? raw.order : liveCourses.length,
+              videos: Array.isArray(raw.videos) ? raw.videos : [],
+              pdfs: Array.isArray(raw.pdfs) ? raw.pdfs : [],
+            };
+            liveCourses.push(normalized);
+            nextIdSet.add(normalized.id);
+          });
+
+          liveCourses.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+          liveSyncedCourseIdsRef.current = nextIdSet;
+
+          setCourses(liveCourses);
+          hasLoadedCoursesRef.current = true;
+          setCoursesLoadError(null);
+          setIsCoursesLoading(false);
+
+          try {
+            localStorage.setItem('clipzone_dynamic_courses', JSON.stringify(liveCourses));
+            if (liveCourses.length > 0) {
+              localStorage.setItem('hamrolms_courses_backup_v1', JSON.stringify(liveCourses));
+            }
+            localStorage.setItem('clipzone_courses_initialized', 'true');
+            const nowTs = Date.now();
+            for (const c of liveCourses) {
+              if (
+                (Array.isArray(c.videos) && c.videos.length > 0) ||
+                (Array.isArray(c.pdfs) && c.pdfs.length > 0)
+              ) {
+                localStorage.setItem(
+                  `hamrolms_course_detail_v1:${c.id}`,
+                  JSON.stringify({ course: c, cachedAt: nowTs })
+                );
+              }
+              localStorage.setItem(`clipzone_course_media_checked_at:${c.id}`, String(nowTs));
+            }
+          } catch {}
+
+          const liveById = new Map(liveCourses.map((c) => [c.id, c]));
+          setSelectedCourse((prev) => (prev ? liveById.get(prev.id) || null : prev));
+          setEnrollCourse((prev) => (prev ? liveById.get(prev.id) || null : prev));
+        },
+        onListenerError('courses')
+      )
+    );
+
+    // 7. Live Sessions (real-time for BOTH students and admins)
+    unsubscribers.push(
+      onSnapshot(
+        query(collection(db, 'live_sessions'), orderBy('createdAt', 'desc'), limit(15)),
+        (snapshot) => {
+          const list: LiveSession[] = [];
+          snapshot.forEach((d) => {
+            list.push({ ...(d.data() as LiveSession), id: d.id });
+          });
+          setLiveSessions(list);
+        },
+        onListenerError('live_sessions')
+      )
+    );
+
+    // 8. Broadcast Notifications / Announcements
+    unsubscribers.push(
+      onSnapshot(
+        query(collection(db, 'notifications'), orderBy('createdAt', 'desc'), limit(20)),
+        (snapshot) => {
+          const list: PushNotificationItem[] = snapshot.docs
+            .map((d) => ({ ...(d.data() as PushNotificationItem), id: d.id }))
+            .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+          setRawNotifications(list);
+          try {
+            localStorage.setItem(
+              'clipzone_notifications_cache_v1',
+              JSON.stringify({ items: list, cachedAt: Date.now() })
+            );
+          } catch {}
+        },
+        onListenerError('notifications')
+      )
+    );
+
+    return () => {
+      unsubscribers.forEach((unsub) => {
+        try {
+          unsub();
+        } catch {}
+      });
+    };
+  }, [isTabVisible, sanitizeCourseRecord]);
+
+  // Fallback single-document listener ONLY when an actively viewed Classroom/Modal course
+  // is outside the bounded 50-doc live courses listener above (0 extra reads for normal courses).
   const activeClassroomCourseId = useMemo(() => {
     if (currentView !== 'classroom') return '';
     const activeList = courses.filter((course) => {
@@ -5773,7 +6047,8 @@ export default function App() {
   const liveCourseWatchId = currentView === 'classroom' ? activeClassroomCourseId : (selectedCourse?.id || '');
 
   useEffect(() => {
-    if (!liveCourseWatchId || liveCourseWatchId === 'course-all') return;
+    if (!isTabVisible || !liveCourseWatchId || liveCourseWatchId === 'course-all') return;
+    if (liveSyncedCourseIdsRef.current.has(liveCourseWatchId)) return;
     if (isFirestoreQuotaCooldownActive()) return;
 
     const courseRef = doc(db, 'courses', liveCourseWatchId);
@@ -5846,7 +6121,7 @@ export default function App() {
     );
 
     return () => unsubscribe();
-  }, [liveCourseWatchId, sanitizeCourseRecord]);
+  }, [isTabVisible, liveCourseWatchId, courses.length, sanitizeCourseRecord]);
 
   // Enrolled course detail hydration: wait for CDN catalog first, reuse localStorage cache (0 reads),
   // and fetch from Firestore ONLY when the student/admin actually opens Classroom (skipping liveCourseWatchId
@@ -5903,7 +6178,12 @@ export default function App() {
             continue;
           }
         }
-        if (currentView === 'classroom' && id !== liveCourseWatchId && !isFirestoreQuotaCooldownActive()) {
+        if (
+          currentView === 'classroom' &&
+          id !== liveCourseWatchId &&
+          !liveSyncedCourseIdsRef.current.has(id) &&
+          !isFirestoreQuotaCooldownActive()
+        ) {
           mediaHydrationCheckedRef.current.add(id);
           try { localStorage.setItem(checkedKey, String(now)); } catch {}
           needsRemoteFetch.push(id);
@@ -6599,6 +6879,7 @@ export default function App() {
 
       invalidatePublicCatalogCaches();
       invalidateAdminStatsCache();
+      void getPublicCatalogCached({ timeoutMs: 8000, forceRefresh: true }).catch(() => {});
       showToast('कोर्ष स्थायी रूपमा हटाइयो! (Course permanently deleted!)', 'success');
     } catch (err) {
       console.error('Failed to delete course:', err);
@@ -6665,6 +6946,7 @@ export default function App() {
       invalidateCourseDetailCache(AI_MASTERCLASS_COURSE_ID);
       invalidatePublicCatalogCaches();
       invalidateAdminStatsCache();
+      void getPublicCatalogCached({ timeoutMs: 8000, forceRefresh: true }).catch(() => {});
       showToast('AI Master Class Course by HamroLms सफलतापूर्वक Restore भयो! (Restored with videos & PDFs)', 'success');
     } catch (err) {
       console.error('Failed to restore AI Master Class course:', err);
@@ -6800,6 +7082,7 @@ export default function App() {
 
       invalidatePublicCatalogCaches();
       invalidateAdminStatsCache();
+      void getPublicCatalogCached({ timeoutMs: 8000, forceRefresh: true }).catch(() => {});
       showToast(`${courseIds.length} वटा कोर्षहरू सफलतापूर्वक हटाइयो! (${courseIds.length} courses deleted!)`, 'success');
     } catch (err) {
       console.error('Failed to batch delete courses:', err);
@@ -11268,16 +11551,25 @@ export default function App() {
 
         const effectiveCourseTitle = targetedCourse?.certificateCourseTitle || targetedCourse?.title || certificateCourseTitle || 'AI CONTENT CREATION & DIGITAL DESIGN MASTERCLASS';
         const effectiveInstituteName = targetedCourse?.certificateInstituteName || siteSettings.certificateInstituteName || siteSettings.instituteName || 'HAMROLMS';
-        const effectiveLogoUrl = targetedCourse?.certificateLogoUrl || siteSettings.certificateLogoUrl || siteSettings.instituteLogoUrl;
+        const effectiveLogoUrl =
+          (targetedCourse?.certificateLogoUrl && targetedCourse.certificateLogoUrl.trim()) ||
+          (siteSettings.certificateLogoUrl && siteSettings.certificateLogoUrl.trim()) ||
+          DEFAULT_CERTIFICATE_LOGO_URL;
         const effectiveCertTitle = targetedCourse?.certificateTitle || siteSettings.certificateTitle || 'CERTIFICATE';
         const effectiveCertSubtitle = targetedCourse?.certificateSubtitle || siteSettings.certificateSubtitle || 'OF ACHIEVEMENT';
         const effectiveDescription = targetedCourse?.certificateDescription || siteSettings.certificateDescription;
         const effectiveDirectorName = targetedCourse?.certificateDirectorName || siteSettings.certificateDirectorName || 'Director';
         const effectiveDirectorTitle = targetedCourse?.certificateDirectorTitle || siteSettings.certificateDirectorTitle || 'Course Director';
-        const effectiveDirectorSig = targetedCourse?.certificateDirectorSignatureUrl || siteSettings.certificateDirectorSignatureUrl;
+        const effectiveDirectorSig =
+          (targetedCourse?.certificateDirectorSignatureUrl && targetedCourse.certificateDirectorSignatureUrl.trim()) ||
+          (siteSettings.certificateDirectorSignatureUrl && siteSettings.certificateDirectorSignatureUrl.trim()) ||
+          DEFAULT_CERTIFICATE_DIRECTOR_SIGNATURE_URL;
         const effectiveCeoName = targetedCourse?.certificateCeoName || siteSettings.certificateCeoName || 'Founder/CEO (HamroLms)';
         const effectiveCeoTitle = targetedCourse?.certificateCeoTitle || siteSettings.certificateCeoTitle || 'Founder & CEO';
-        const effectiveCeoSig = targetedCourse?.certificateCeoSignatureUrl || siteSettings.certificateCeoSignatureUrl;
+        const effectiveCeoSig =
+          (targetedCourse?.certificateCeoSignatureUrl && targetedCourse.certificateCeoSignatureUrl.trim()) ||
+          (siteSettings.certificateCeoSignatureUrl && siteSettings.certificateCeoSignatureUrl.trim()) ||
+          DEFAULT_CERTIFICATE_CEO_SIGNATURE_URL;
         const effectiveTheme = targetedCourse?.certificateTheme || siteSettings.certificateTheme || 'blue';
         const effectiveStampUrl = targetedCourse?.certificateStampUrl || siteSettings.certificateStampUrl;
         const effectiveSealText = targetedCourse?.certificateSealText || siteSettings.certificateSealText || 'OFFICIAL VERIFIED CERTIFICATE • HAMROLMS';
