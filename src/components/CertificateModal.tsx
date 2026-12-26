@@ -1243,8 +1243,9 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
                       fontSize: descriptionFontSize,
                       color: '#0b2147',
                       maxWidth: '650px',
+                      top: '-8px',
                     }}
-                    className="cert-font-playfair italic leading-[1.38] mt-1 px-3"
+                    className="relative cert-font-playfair italic leading-[1.38] mt-1 px-3"
                   >
                     {resolvedDescription}
                   </p>
