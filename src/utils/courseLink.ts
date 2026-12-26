@@ -26,49 +26,6 @@ export function getCourseEnrollUrl(course: Partial<Course>): string {
 }
 
 /**
- * Returns an Android Chrome Intent URL when running on Android so TWA/WebView
- * breaks out into external Google Chrome (with fallback to default browser).
- * On iOS/desktop returns the plain HTTPS URL.
- */
-export function getChromeExternalUrl(rawUrl: string): string {
-  if (typeof navigator === 'undefined') return rawUrl;
-  const ua = (navigator.userAgent || '').toLowerCase();
-  const isAndroid = ua.includes('android');
-  if (!isAndroid) return rawUrl;
-
-  const match = rawUrl.match(/^(https?):\/\/(.+)$/i);
-  if (!match) return rawUrl;
-  const scheme = match[1].toLowerCase();
-  const hostAndPath = match[2];
-  return `intent://${hostAndPath}#Intent;scheme=${scheme};package=com.android.chrome;S.browser_fallback_url=${encodeURIComponent(rawUrl)};end`;
-}
-
-/**
- * Launches the course enrollment & payment page in external Chrome from the mobile app.
- */
-export function openCourseEnrollInChrome(course: Partial<Course>): string {
-  const enrollUrl = getCourseEnrollUrl(course);
-  const targetUrl = getChromeExternalUrl(enrollUrl);
-  try {
-    if (typeof document !== 'undefined') {
-      const anchor = document.createElement('a');
-      anchor.href = targetUrl;
-      if (targetUrl.startsWith('http')) {
-        anchor.target = '_blank';
-        anchor.rel = 'noopener noreferrer';
-      }
-      anchor.style.display = 'none';
-      document.body.appendChild(anchor);
-      anchor.click();
-      document.body.removeChild(anchor);
-    }
-  } catch {
-    // Callers also display the handoff UI with manual "Open in Chrome" link
-  }
-  return enrollUrl;
-}
-
-/**
  * Copies plain text using Clipboard API with a textarea fallback for older WebViews.
  * Zero network or Firestore reads.
  */

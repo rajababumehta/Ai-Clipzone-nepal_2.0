@@ -7,7 +7,6 @@ import {
   Check,
   Copy,
   CreditCard,
-  ExternalLink,
   KeyRound,
   Link2,
   Mail,
@@ -24,9 +23,7 @@ import {
   isCourseRegistrationClosed,
 } from '../utils/courseRegistration';
 import {
-  copyCourseLinkToClipboard,
   copyTextToClipboard,
-  getChromeExternalUrl,
   getCourseEnrollUrl,
 } from '../utils/courseLink';
 
@@ -88,7 +85,6 @@ export const CourseEnrollPage: React.FC<CourseEnrollPageProps> = ({
   };
 
   const enrollPageUrl = getCourseEnrollUrl(course);
-  const chromeExternalUrl = getChromeExternalUrl(enrollPageUrl);
 
   const isFreeCourse = Boolean(
     course.isFree ||
@@ -161,18 +157,6 @@ export const CourseEnrollPage: React.FC<CourseEnrollPageProps> = ({
 
   const buildWhatsappUrl = () =>
     `https://wa.me/${whatsappNumber}?text=${encodeURIComponent(buildWhatsappMessage())}`;
-
-  const buildDirectInquiryWhatsappUrl = () => {
-    const lines = [
-      `नमस्ते! म यो कोर्स Enroll & Payment गर्न चाहन्छु:`,
-      `Course: ${course.title}`,
-      `Price: ${course.price}`,
-      ...(fullName.trim() ? [`Full Name: ${fullName.trim()}`] : []),
-      ...(phone.trim() ? [`Phone: ${phone.trim()}`] : []),
-      `Payment Details / Screenshot पठाइसकेपछि कृपया Activation Code दिनुहोस्।`,
-    ];
-    return `https://wa.me/${whatsappNumber}?text=${encodeURIComponent(lines.join('\n'))}`;
-  };
 
   const launchWhatsappUrl = (url: string) => {
     const anchor = document.createElement('a');
@@ -321,135 +305,77 @@ export const CourseEnrollPage: React.FC<CourseEnrollPageProps> = ({
               {course.title}
             </span>
             <span className={`text-sm font-bold tabular-nums whitespace-nowrap shrink-0 ${isRegistrationClosed ? 'text-rose-400' : 'text-emerald-400'}`}>
-              {isRegistrationClosed ? 'Closed' : isFreeCourse ? 'FREE' : course.price}
+              {isRegistrationClosed ? 'Closed' : isFreeCourse ? 'FREE' : isAppMode ? 'Code Required' : course.price}
             </span>
           </div>
 
-          <button
-            type="button"
-            onClick={async () => {
-              const copied = await copyCourseLinkToClipboard(course);
-              if (copied) {
-                setLinkCopied(true);
-                showToast('Course link copied! यो कोर्सको लिंक कपी भयो।', 'success');
-                setTimeout(() => setLinkCopied(false), 1800);
-              } else {
-                showToast('लिंक कपी गर्न सकिएन।', 'error');
-              }
-            }}
-            aria-label="Copy course link"
-            title="Copy course link"
-            className={`min-h-[44px] min-w-[44px] rounded-xl border flex items-center justify-center transition cursor-pointer shrink-0 active:scale-95 ${
-              linkCopied
-                ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-400'
-                : 'bg-zinc-950 border-zinc-800/90 hover:border-zinc-700 hover:bg-zinc-900 text-zinc-200'
-            }`}
-          >
-            {linkCopied ? <Check className="w-4 h-4" /> : <Link2 className="w-4 h-4" />}
-          </button>
+          {!(isAppMode && !isFreeCourse) && (
+            <button
+              type="button"
+              onClick={async () => {
+                const ok = await copyTextToClipboard(enrollPageUrl);
+                if (ok) {
+                  setLinkCopied(true);
+                  showToast('Payment link copied! यो कोर्सको payment लिंक कपी भयो।', 'success');
+                  setTimeout(() => setLinkCopied(false), 1800);
+                } else {
+                  showToast('लिंक कपी गर्न सकिएन।', 'error');
+                }
+              }}
+              aria-label="Copy payment link"
+              title="Copy payment link"
+              className={`min-h-[44px] min-w-[44px] rounded-xl border flex items-center justify-center transition cursor-pointer shrink-0 active:scale-95 ${
+                linkCopied
+                  ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-400'
+                  : 'bg-zinc-950 border-zinc-800/90 hover:border-zinc-700 hover:bg-zinc-900 text-zinc-200'
+              }`}
+            >
+              {linkCopied ? <Check className="w-4 h-4" /> : <Link2 className="w-4 h-4" />}
+            </button>
+          )}
         </div>
 
         {isAppMode && !isFreeCourse ? (
-          <div className="flex-1 flex flex-col items-center justify-center py-6">
-            <div className="w-full rounded-3xl bg-zinc-950/95 border border-zinc-800 px-5 sm:px-6 py-7 text-center space-y-5 shadow-2xl">
-              {/* Course Summary */}
-              <div className="flex items-center gap-3.5 text-left rounded-2xl bg-zinc-900/90 border border-zinc-800 p-3.5">
-                {course.image && (
-                  <img
-                    src={course.image}
-                    alt={course.title}
-                    referrerPolicy="no-referrer"
-                    className="w-16 h-16 rounded-xl object-cover shrink-0 border border-zinc-700"
-                  />
-                )}
-                <div className="min-w-0 flex-1">
-                  <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-400">
-                    Course Enrollment
-                  </p>
-                  <h3 className="text-sm sm:text-base font-black text-white leading-snug line-clamp-2">
-                    {course.title}
-                  </h3>
-                  <p className="text-sm font-extrabold text-emerald-400 mt-0.5 tabular-nums">
-                    {course.price}
-                  </p>
-                </div>
+          <div className="flex-1 flex flex-col items-center justify-center py-8">
+            <div className="w-full rounded-3xl bg-zinc-950/95 border border-zinc-800 px-6 py-9 text-center space-y-5 shadow-2xl">
+              <div className="w-16 h-16 mx-auto rounded-2xl bg-blue-500/15 border border-blue-500/35 text-blue-400 flex items-center justify-center">
+                <KeyRound className="w-8 h-8" />
               </div>
 
               <div className="space-y-2">
-                <h2 className="text-xl sm:text-2xl font-black text-white tracking-tight">
-                  Payment का लागि Chrome खोल्नुहोस्
+                <h2 className="text-2xl font-black text-white tracking-tight">
+                  Activate Your Course
                 </h2>
                 <p className="text-sm text-zinc-300 leading-relaxed">
-                  कोर्सको पूरा details हेर्न र QR / eSewa / Bank बाट payment गर्न तलको बटन थिचेर <strong className="text-white">Google Chrome</strong> खोल्नुहोस्। भुक्तानी पछि screenshot <strong className="text-emerald-400">WhatsApp</strong> मा पठाएर Activation Code लिनुहोस्।
+                  Already enrolled in this course? Enter your activation code to unlock lessons, PDFs, and study resources inside the app.
+                </p>
+                <p className="text-xs text-zinc-400">
+                  पहिल्यै भर्ना हुनुभएको छ भने तलको बटन थिचेर आफ्नो Activation Code राखी कोर्स खोल्नुहोस्।
                 </p>
               </div>
 
-              <div className="rounded-xl bg-zinc-900/80 border border-zinc-800 px-4 py-3 text-left flex items-start gap-2.5 text-xs text-zinc-400">
+              <div className="rounded-xl bg-zinc-900/90 border border-zinc-800 px-4 py-3 text-left flex items-start gap-2.5 text-xs text-zinc-400">
                 <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
                 <span>
-                  Paid course enrollment & payment happens safely in your browser (Chrome). After payment, send the screenshot on WhatsApp to unlock the course inside this app.
+                  This app does not process in-app purchases or external checkout links for paid courses. Only authorized access codes for existing enrollments are accepted here.
                 </span>
               </div>
 
-              <div className="flex flex-col gap-3 pt-1">
-                <a
-                  href={chromeExternalUrl}
-                  target={chromeExternalUrl.startsWith('http') ? '_blank' : undefined}
-                  rel={chromeExternalUrl.startsWith('http') ? 'noopener noreferrer' : undefined}
-                  onClick={() =>
-                    showToast('Opening Google Chrome for course details & payment...', 'info')
-                  }
-                  className="w-full min-h-[50px] rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-zinc-950 font-black text-sm flex items-center justify-center gap-2 transition cursor-pointer shadow-lg shadow-emerald-500/25 active:scale-[0.98]"
-                >
-                  <ExternalLink className="w-4 h-4 shrink-0" />
-                  <span>Open Payment Page in Chrome</span>
-                </a>
-
-                <div className="grid grid-cols-2 gap-2.5">
-                  <a
-                    href={buildDirectInquiryWhatsappUrl()}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="min-h-[46px] rounded-xl border border-emerald-500/60 bg-emerald-950/20 hover:bg-emerald-950/40 text-emerald-300 font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 transition active:scale-[0.98]"
-                  >
-                    <WhatsAppIcon className="w-4 h-4 shrink-0" />
-                    <span>WhatsApp</span>
-                  </a>
-
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      const ok = await copyTextToClipboard(enrollPageUrl);
-                      if (ok) {
-                        setLinkCopied(true);
-                        showToast('Payment link copied! Chrome मा paste गरी खोल्नुहोस्।', 'success');
-                        setTimeout(() => setLinkCopied(false), 1800);
-                      } else {
-                        showToast('Link copy गर्न सकिएन।', 'error');
-                      }
-                    }}
-                    className="min-h-[46px] rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-100 font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 transition cursor-pointer active:scale-[0.98]"
-                  >
-                    {linkCopied ? <Check className="w-4 h-4 text-emerald-400 shrink-0" /> : <Copy className="w-4 h-4 shrink-0" />}
-                    <span>{linkCopied ? 'Copied!' : 'Copy Link'}</span>
-                  </button>
-                </div>
-
+              <div className="flex flex-col gap-3 pt-2">
                 {onOpenActivationCode && (
                   <button
                     type="button"
                     onClick={onOpenActivationCode}
-                    className="w-full min-h-[46px] rounded-xl bg-blue-600/20 hover:bg-blue-600/30 border border-blue-500/40 text-blue-300 font-bold text-sm flex items-center justify-center gap-2 transition cursor-pointer active:scale-[0.98]"
+                    className="w-full min-h-[48px] rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-sm flex items-center justify-center gap-2 transition cursor-pointer shadow-lg shadow-blue-600/20 active:scale-[0.98]"
                   >
                     <KeyRound className="w-4 h-4 shrink-0" />
-                    <span>Already have a Code? Activate Course</span>
+                    <span>Enter Activation Code</span>
                   </button>
                 )}
-
                 <button
                   type="button"
                   onClick={onBack}
-                  className="w-full min-h-[44px] rounded-xl bg-zinc-900/70 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 font-semibold text-xs flex items-center justify-center gap-2 transition cursor-pointer active:scale-[0.98]"
+                  className="w-full min-h-[48px] rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-100 font-bold text-sm flex items-center justify-center gap-2 transition cursor-pointer active:scale-[0.98]"
                 >
                   <ArrowLeft className="w-4 h-4 shrink-0" />
                   <span>Back to Courses</span>
