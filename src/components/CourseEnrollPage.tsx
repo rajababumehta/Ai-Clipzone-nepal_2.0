@@ -7,12 +7,10 @@ import {
   Check,
   Copy,
   CreditCard,
-  ExternalLink,
   KeyRound,
   Link2,
   Mail,
   Phone,
-  ShieldCheck,
   User,
 } from 'lucide-react';
 import { collection, doc, setDoc } from 'firebase/firestore';
@@ -26,8 +24,6 @@ import {
 import {
   copyTextToClipboard,
   getCourseEnrollUrl,
-  getExternalBrowserTargets,
-  scheduleExternalBrowserFallback,
 } from '../utils/courseLink';
 
 interface CourseEnrollPageProps {
@@ -88,35 +84,6 @@ export const CourseEnrollPage: React.FC<CourseEnrollPageProps> = ({
   };
 
   const enrollPageUrl = getCourseEnrollUrl(course);
-  const browserTargets = getExternalBrowserTargets(enrollPageUrl);
-  const browserFallbackCleanupRef = useRef<(() => void) | null>(null);
-  const [browserLaunchBlocked, setBrowserLaunchBlocked] = useState(false);
-
-  useEffect(() => {
-    return () => {
-      browserFallbackCleanupRef.current?.();
-      browserFallbackCleanupRef.current = null;
-    };
-  }, []);
-
-  const handleOpenWebsiteInBrowser = () => {
-    browserFallbackCleanupRef.current?.();
-    if (browserTargets.isAndroid) {
-      browserFallbackCleanupRef.current = scheduleExternalBrowserFallback(
-        enrollPageUrl,
-        () => {
-          setBrowserLaunchBlocked(true);
-          showToast(
-            'App le Chrome block gareko xa — Link Copy garera browser ma paste garnuhos wa Firefox try garnuhos।',
-            'info'
-          );
-        }
-      );
-      showToast('Opening website in browser...', 'info');
-    } else {
-      showToast('Opening HamroLms website in browser for payment...', 'info');
-    }
-  };
 
   const isFreeCourse = Boolean(
     course.isFree ||
@@ -341,33 +308,35 @@ export const CourseEnrollPage: React.FC<CourseEnrollPageProps> = ({
             </span>
           </div>
 
-          <button
-            type="button"
-            onClick={async () => {
-              const ok = await copyTextToClipboard(enrollPageUrl);
-              if (ok) {
-                setLinkCopied(true);
-                showToast('Payment link copied! यो कोर्सको payment लिंक कपी भयो।', 'success');
-                setTimeout(() => setLinkCopied(false), 1800);
-              } else {
-                showToast('लिंक कपी गर्न सकिएन।', 'error');
-              }
-            }}
-            aria-label="Copy payment link"
-            title="Copy payment link"
-            className={`min-h-[44px] min-w-[44px] rounded-xl border flex items-center justify-center transition cursor-pointer shrink-0 active:scale-95 ${
-              linkCopied
-                ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-400'
-                : 'bg-zinc-950 border-zinc-800/90 hover:border-zinc-700 hover:bg-zinc-900 text-zinc-200'
-            }`}
-          >
-            {linkCopied ? <Check className="w-4 h-4" /> : <Link2 className="w-4 h-4" />}
-          </button>
+          {!(isAppMode && !isFreeCourse) && (
+            <button
+              type="button"
+              onClick={async () => {
+                const ok = await copyTextToClipboard(enrollPageUrl);
+                if (ok) {
+                  setLinkCopied(true);
+                  showToast('Payment link copied! यो कोर्सको payment लिंक कपी भयो।', 'success');
+                  setTimeout(() => setLinkCopied(false), 1800);
+                } else {
+                  showToast('लिंक कपी गर्न सकिएन।', 'error');
+                }
+              }}
+              aria-label="Copy payment link"
+              title="Copy payment link"
+              className={`min-h-[44px] min-w-[44px] rounded-xl border flex items-center justify-center transition cursor-pointer shrink-0 active:scale-95 ${
+                linkCopied
+                  ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-400'
+                  : 'bg-zinc-950 border-zinc-800/90 hover:border-zinc-700 hover:bg-zinc-900 text-zinc-200'
+              }`}
+            >
+              {linkCopied ? <Check className="w-4 h-4" /> : <Link2 className="w-4 h-4" />}
+            </button>
+          )}
         </div>
 
         {isAppMode && !isFreeCourse ? (
           <div className="flex-1 flex flex-col items-center justify-center py-6">
-            <div className="w-full rounded-3xl bg-zinc-950/95 border border-zinc-800 px-5 sm:px-6 py-7 text-center space-y-5 shadow-2xl">
+            <div className="w-full rounded-3xl bg-zinc-950/95 border border-zinc-800 px-5 sm:px-6 py-8 text-center space-y-5 shadow-2xl">
               {/* Course Summary */}
               <div className="flex items-center gap-3.5 text-left rounded-2xl bg-zinc-900/90 border border-zinc-800 p-3.5">
                 {course.image && (
@@ -379,116 +348,33 @@ export const CourseEnrollPage: React.FC<CourseEnrollPageProps> = ({
                   />
                 )}
                 <div className="min-w-0 flex-1">
-                  <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-400">
-                    Course Enrollment
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-blue-400">
+                    Course Access
                   </p>
                   <h3 className="text-sm sm:text-base font-black text-white leading-snug line-clamp-2">
                     {course.title}
                   </h3>
-                  <p className="text-sm font-extrabold text-emerald-400 mt-0.5 tabular-nums">
-                    {course.price}
-                  </p>
                 </div>
               </div>
 
               <div className="space-y-2">
                 <h2 className="text-xl sm:text-2xl font-black text-white tracking-tight">
-                  Website मा Payment पूरा गर्नुहोस्
+                  Activation Code Required
                 </h2>
                 <p className="text-sm text-zinc-300 leading-relaxed">
-                  यो कोर्सको payment पूरा गर्न तलको बटन थिचेर <strong className="text-white">Browser</strong> मा website खोल्नुहोस्। भुक्तानी पछि <strong className="text-emerald-400">WhatsApp</strong> मा screenshot पठाएर Activation Code लिनुहोस्।
+                  Enter your assigned Activation Code to unlock this course and start learning inside the app.
                 </p>
               </div>
 
               <div className="flex flex-col gap-3 pt-1">
-                <a
-                  href={browserTargets.chromeUrl}
-                  target={browserTargets.isAndroid ? undefined : '_blank'}
-                  rel={browserTargets.isAndroid ? undefined : 'noopener noreferrer'}
-                  onClick={handleOpenWebsiteInBrowser}
-                  className="w-full min-h-[50px] rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-zinc-950 font-black text-sm flex items-center justify-center gap-2 transition cursor-pointer shadow-lg shadow-emerald-500/25 active:scale-[0.98]"
-                >
-                  <ExternalLink className="w-4 h-4 shrink-0" />
-                  <span>Open Website in Browser &amp; Pay</span>
-                </a>
-
-                {browserTargets.isAndroid && (
-                  <div className="rounded-xl bg-zinc-900/70 border border-zinc-800 p-2.5 space-y-2">
-                    <p className="text-[11px] font-semibold text-zinc-400">
-                      Direct Browser छान्नुहोस्:
-                    </p>
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                      <a
-                        href={browserTargets.chromeUrl}
-                        onClick={() => showToast('Opening in Chrome...', 'info')}
-                        className="min-h-[38px] rounded-lg bg-zinc-950 hover:bg-zinc-800 border border-zinc-700 text-zinc-100 font-bold text-xs flex items-center justify-center gap-1.5 transition active:scale-[0.97]"
-                      >
-                        <span>Chrome</span>
-                      </a>
-                      <a
-                        href={browserTargets.firefoxSchemeUrl}
-                        onClick={() => showToast('Opening in Firefox...', 'info')}
-                        className="min-h-[38px] rounded-lg bg-zinc-950 hover:bg-zinc-800 border border-zinc-700 text-zinc-100 font-bold text-xs flex items-center justify-center gap-1.5 transition active:scale-[0.97]"
-                      >
-                        <span>Firefox</span>
-                      </a>
-                      <a
-                        href={browserTargets.anyBrowserUrl}
-                        onClick={() => showToast('Opening browser chooser...', 'info')}
-                        className="min-h-[38px] rounded-lg bg-zinc-950 hover:bg-zinc-800 border border-zinc-700 text-zinc-100 font-bold text-xs flex items-center justify-center gap-1.5 transition active:scale-[0.97]"
-                      >
-                        <span>Any Browser</span>
-                      </a>
-                      <a
-                        href={browserTargets.directUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        onClick={() => showToast('Opening link — menu (⋮) -> Open in Chrome', 'info')}
-                        className="min-h-[38px] rounded-lg bg-zinc-950 hover:bg-zinc-800 border border-zinc-700 text-zinc-100 font-bold text-xs flex items-center justify-center gap-1.5 transition active:scale-[0.97]"
-                      >
-                        <span>Standard Link</span>
-                      </a>
-                    </div>
-                  </div>
-                )}
-
-                {browserLaunchBlocked && (
-                  <div className="rounded-xl bg-amber-950/35 border border-amber-500/40 px-3.5 py-2.5 text-left text-[11px] text-amber-200 leading-relaxed space-y-1">
-                    <p className="font-bold text-amber-100">
-                      Browser auto-open भएन?
-                    </p>
-                    <p>
-                      Android TWA सुरक्षा नीतिका कारण same-domain (<span className="font-mono">{enrollPageUrl.replace(/^https?:\/\//, '').split('/')[0]}</span>) को लिंक भित्रै रोकिन्छ। कृपया तलको <strong className="text-white">Copy Website Payment Link</strong> थिचेर Chrome/Firefox मा paste गरी खोल्नुहोस्।
-                    </p>
-                  </div>
-                )}
-
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const ok = await copyTextToClipboard(enrollPageUrl);
-                    if (ok) {
-                      setLinkCopied(true);
-                      showToast('Website payment link copied! Browser मा paste गरी खोल्नुहोस्।', 'success');
-                      setTimeout(() => setLinkCopied(false), 1800);
-                    } else {
-                      showToast('Link copy गर्न सकिएन।', 'error');
-                    }
-                  }}
-                  className="w-full min-h-[46px] rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-100 font-bold text-sm flex items-center justify-center gap-2 transition cursor-pointer active:scale-[0.98]"
-                >
-                  {linkCopied ? <Check className="w-4 h-4 text-emerald-400 shrink-0" /> : <Copy className="w-4 h-4 shrink-0" />}
-                  <span>{linkCopied ? 'Link Copied!' : 'Copy Website Payment Link'}</span>
-                </button>
-
                 {onOpenActivationCode && (
                   <button
                     type="button"
                     onClick={onOpenActivationCode}
-                    className="w-full min-h-[46px] rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-sm flex items-center justify-center gap-2 transition cursor-pointer shadow-lg shadow-blue-600/20 active:scale-[0.98]"
+                    className="w-full min-h-[50px] rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-black text-sm flex items-center justify-center gap-2 transition cursor-pointer shadow-lg shadow-blue-600/25 active:scale-[0.98]"
                   >
                     <KeyRound className="w-4 h-4 shrink-0" />
-                    <span>Already have a Code? Activate Course</span>
+                    <span>Enter Activation Code</span>
                   </button>
                 )}
 

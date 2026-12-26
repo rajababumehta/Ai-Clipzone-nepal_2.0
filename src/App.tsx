@@ -122,7 +122,7 @@ import { CourseDetailView } from './components/CourseDetailView';
 import { CleanYouTubePlayer } from './components/CleanYouTubePlayer';
 import { LegalPagesView, LegalPageType } from './components/LegalPagesView';
 import { buildPublicInstructors, resolveCourseInstructor } from './data/instructors';
-import { copyCourseLinkToClipboard, getCourseEnrollPath, getCourseSharePath, openCourseEnrollInBrowser } from './utils/courseLink';
+import { copyCourseLinkToClipboard, getCourseEnrollPath, getCourseSharePath } from './utils/courseLink';
 import { findCourseBySlug, parsePathnameToRoute } from './utils/seoRouting';
 import { showNativeNotification, isNotificationSupported } from './utils/notifications';
 import { getDirectPdfViewerUrl, getDirectPdfDownloadUrl, isGoogleDrivePdfUrl } from './pdfUtils';
@@ -233,11 +233,7 @@ function checkIsAppMode(): boolean {
     window.matchMedia('(display-mode: fullscreen)').matches ||
     window.matchMedia('(display-mode: minimal-ui)').matches;
   const isIOSStandalone = (window.navigator as any).standalone === true;
-  const isExternalBrowserFlag =
-    window.location.search.includes('browser=1') ||
-    window.location.hash.includes('browser=1');
   const isAndroidAppReferrer =
-    !isExternalBrowserFlag &&
     typeof document !== 'undefined' &&
     document.referrer.includes('android-app://');
   const isUrlAppFlag = 
@@ -4662,11 +4658,19 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'auto' });
   }, []);
 
-  // Open dedicated website Payment & Enroll link (/courses/:slug?enroll=1); in mobile app mode, launches external browser directly
+  // Open dedicated website Payment & Enroll link (/courses/:slug?enroll=1); in mobile app mode, paid courses use Activation Code only
   const handleEnrollCourse = (course: Course) => {
     setSelectedCourse(null);
     setShowQrModal(false);
     setDetailCourse(null);
+
+    if (checkIsAppMode() && !isCourseFree(course)) {
+      setActivationCodeInput('');
+      setShowCodeInputModal(true);
+      showToast('Enter your activation code to unlock this course.', 'info');
+      return;
+    }
+
     setEnrollCourse(course);
     setCurrentView('enroll');
     try {
@@ -4676,10 +4680,6 @@ export default function App() {
         window.history.pushState({ view: 'enroll', courseId: course.id }, '', targetPath);
       }
     } catch {}
-    if (checkIsAppMode() && !isCourseFree(course)) {
-      openCourseEnrollInBrowser(course);
-      showToast('यो कोर्सको Payment का लागि Website browser मा खुल्दैछ।', 'info');
-    }
     window.scrollTo({ top: 0, behavior: 'auto' });
   };
 
@@ -9571,7 +9571,7 @@ export default function App() {
                             className="flex-1 font-black text-xs md:text-sm py-3.5 px-4 rounded-2xl transition duration-150 flex items-center justify-center gap-2 cursor-pointer shadow-lg active:scale-[0.99] font-sans bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 text-zinc-950 shadow-emerald-500/20"
                           >
                             <Zap className="w-4 h-4 text-zinc-950 fill-zinc-950" />
-                            Enroll & Activate Course
+                            {isRunningInAppMode && !isCourseFree(course) ? 'Activate Course' : 'Enroll & Activate Course'}
                           </button>
                         )}
 
@@ -10173,7 +10173,7 @@ export default function App() {
                     {isCourseFree(selectedCourse)
                       ? 'यो कोर्ष निःशुल्क (FREE) छ — नाम र फोन नम्बर भरेर सिधै Enroll गर्न सक्नुहुन्छ।'
                       : isRunningInAppMode
-                        ? 'Enroll थिच्दा website browser मा खुल्छ — त्यहाँबाट payment गरी screenshot WhatsApp मा पठाउनुहोस्।'
+                        ? 'Enter your Activation Code to unlock and access this course in the app.'
                         : 'Payment गरेपछि payment screenshot send our WhatsApp and get your course access'}
                   </span>
                 </div>
@@ -10192,7 +10192,7 @@ export default function App() {
                       {isCourseFree(selectedCourse)
                         ? 'Enroll & Activate Free Course'
                         : isRunningInAppMode
-                          ? 'Enroll & Pay on Website'
+                          ? 'Activate Course with Code'
                           : 'QR स्क्यान गरी तत्काल भुक्तानी (eSewa / Bank)'}
                     </span>
                   </button>

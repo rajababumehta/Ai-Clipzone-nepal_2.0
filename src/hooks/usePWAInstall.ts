@@ -16,13 +16,8 @@ export function checkIsStandaloneAppMode(): boolean {
     window.matchMedia('(display-mode: fullscreen)').matches ||
     window.matchMedia('(display-mode: minimal-ui)').matches;
   const isIOSStandalone = (window.navigator as unknown as { standalone?: boolean }).standalone === true;
-  const isExternalBrowserFlag =
-    window.location.search.includes('browser=1') ||
-    window.location.hash.includes('browser=1');
   const isAndroidAppReferrer =
-    !isExternalBrowserFlag &&
-    typeof document !== 'undefined' &&
-    document.referrer.includes('android-app://');
+    typeof document !== 'undefined' && document.referrer.includes('android-app://');
   const isUrlAppFlag =
     window.location.search.includes('mode=app') ||
     window.location.search.includes('app=true') ||
