@@ -30,6 +30,7 @@ export interface ExternalBrowserTargets {
   directUrl: string;
   chromeUrl: string;
   firefoxUrl: string;
+  firefoxSchemeUrl: string;
   googleUrl: string;
   anyBrowserUrl: string;
 }
@@ -67,8 +68,8 @@ export function getAndroidBrowserIntentUrl(rawUrl: string, packageName?: string)
 }
 
 /**
- * Returns direct and Android-specific browser launch targets (Chrome first,
- * then Firefox, Google app, or generic system browser chooser).
+ * Returns direct and Android-specific browser launch targets (Chrome intent,
+ * Firefox custom scheme + intent, Google app intent, and generic browser intent).
  */
 export function getExternalBrowserTargets(rawUrl: string): ExternalBrowserTargets {
   const directUrl = withExternalBrowserParam(rawUrl);
@@ -81,6 +82,7 @@ export function getExternalBrowserTargets(rawUrl: string): ExternalBrowserTarget
       directUrl,
       chromeUrl: directUrl,
       firefoxUrl: directUrl,
+      firefoxSchemeUrl: directUrl,
       googleUrl: directUrl,
       anyBrowserUrl: directUrl,
     };
@@ -91,6 +93,7 @@ export function getExternalBrowserTargets(rawUrl: string): ExternalBrowserTarget
     directUrl,
     chromeUrl: getAndroidBrowserIntentUrl(directUrl, 'com.android.chrome'),
     firefoxUrl: getAndroidBrowserIntentUrl(directUrl, 'org.mozilla.firefox'),
+    firefoxSchemeUrl: `firefox://open-url?url=${encodeURIComponent(directUrl)}`,
     googleUrl: getAndroidBrowserIntentUrl(directUrl, 'com.google.android.googlequicksearchbox'),
     anyBrowserUrl: getAndroidBrowserIntentUrl(directUrl),
   };
@@ -129,28 +132,24 @@ function triggerAnchorNavigation(url: string, openInNewTab = false): void {
 }
 
 /**
- * Monitors whether an external Android browser launch succeeded; if the app
- * remains visible (Chrome missing/disabled or TWA blocked explicit package),
- * automatically retries with a generic BROWSABLE browser intent (Firefox,
- * Google, Samsung Internet, etc.) and then a `_blank` window fallback.
+ * Watches whether the browser actually left the app after a user-gesture tap.
+ * Does NOT call `intent://` or `window.open` inside `setTimeout` because Android
+ * Chrome strictly blocks external launches once the user-gesture token expires.
  */
 export function scheduleExternalBrowserFallback(
   rawUrl: string,
-  onAllFailed?: () => void
+  onStillInApp?: () => void
 ): () => void {
   const targets = getExternalBrowserTargets(rawUrl);
   if (!targets.isAndroid || typeof window === 'undefined' || typeof document === 'undefined') {
     return () => {};
   }
 
-  let cancelled = false;
-  let step1Timer: number | undefined;
-  let step2Timer: number | undefined;
+  let leftApp = false;
+  let timer: number | undefined;
 
   const cleanup = () => {
-    cancelled = true;
-    if (step1Timer !== undefined) window.clearTimeout(step1Timer);
-    if (step2Timer !== undefined) window.clearTimeout(step2Timer);
+    if (timer !== undefined) window.clearTimeout(timer);
     document.removeEventListener('visibilitychange', handleLeave);
     window.removeEventListener('pagehide', handleLeave);
     window.removeEventListener('blur', handleLeave);
@@ -158,6 +157,7 @@ export function scheduleExternalBrowserFallback(
 
   const handleLeave = () => {
     if (document.hidden || !document.hasFocus()) {
+      leftApp = true;
       cleanup();
     }
   };
@@ -166,34 +166,19 @@ export function scheduleExternalBrowserFallback(
   window.addEventListener('pagehide', handleLeave);
   window.addEventListener('blur', handleLeave);
 
-  step1Timer = window.setTimeout(() => {
-    if (cancelled || document.hidden) {
-      cleanup();
-      return;
+  timer = window.setTimeout(() => {
+    cleanup();
+    if (!leftApp && !document.hidden) {
+      onStillInApp?.();
     }
-    // Chrome didn't open — fall back to any installed browser (Firefox, Google, Samsung Internet, chooser)
-    triggerAnchorNavigation(targets.anyBrowserUrl, false);
-
-    step2Timer = window.setTimeout(() => {
-      if (cancelled || document.hidden) {
-        cleanup();
-        return;
-      }
-      // Last resort for strict WebViews that ignore intent://
-      try {
-        window.open(targets.directUrl, '_blank', 'noopener,noreferrer');
-      } catch {}
-      cleanup();
-      onAllFailed?.();
-    }, 900);
-  }, 750);
+  }, 1100);
 
   return cleanup;
 }
 
 /**
- * Directly opens the course payment link in the device's external browser
- * (Chrome first on Android, automatically falling back to Firefox/Google/any browser).
+ * Attempts to open the course payment link in the device's external browser
+ * synchronously during a user click gesture (no delayed `setTimeout` popups).
  */
 export function openCourseEnrollInBrowser(
   course: Partial<Course>,

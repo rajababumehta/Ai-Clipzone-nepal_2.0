@@ -90,6 +90,7 @@ export const CourseEnrollPage: React.FC<CourseEnrollPageProps> = ({
   const enrollPageUrl = getCourseEnrollUrl(course);
   const browserTargets = getExternalBrowserTargets(enrollPageUrl);
   const browserFallbackCleanupRef = useRef<(() => void) | null>(null);
+  const [browserLaunchBlocked, setBrowserLaunchBlocked] = useState(false);
 
   useEffect(() => {
     return () => {
@@ -104,13 +105,14 @@ export const CourseEnrollPage: React.FC<CourseEnrollPageProps> = ({
       browserFallbackCleanupRef.current = scheduleExternalBrowserFallback(
         enrollPageUrl,
         () => {
+          setBrowserLaunchBlocked(true);
           showToast(
-            'Browser auto-open भएन भने तल Chrome / Firefox / Browser वा Copy Link प्रयोग गर्नुहोस्।',
+            'App le Chrome block gareko xa — Link Copy garera browser ma paste garnuhos wa Firefox try garnuhos।',
             'info'
           );
         }
       );
-      showToast('Opening website in Chrome or default browser...', 'info');
+      showToast('Opening website in browser...', 'info');
     } else {
       showToast('Opening HamroLms website in browser for payment...', 'info');
     }
@@ -413,7 +415,7 @@ export const CourseEnrollPage: React.FC<CourseEnrollPageProps> = ({
                 {browserTargets.isAndroid && (
                   <div className="rounded-xl bg-zinc-900/70 border border-zinc-800 p-2.5 space-y-2">
                     <p className="text-[11px] font-semibold text-zinc-400">
-                      Direct Browser छान्नुहोस् (Chrome / Firefox / Google / Any):
+                      Direct Browser छान्नुहोस्:
                     </p>
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                       <a
@@ -424,27 +426,40 @@ export const CourseEnrollPage: React.FC<CourseEnrollPageProps> = ({
                         <span>Chrome</span>
                       </a>
                       <a
-                        href={browserTargets.firefoxUrl}
+                        href={browserTargets.firefoxSchemeUrl}
                         onClick={() => showToast('Opening in Firefox...', 'info')}
                         className="min-h-[38px] rounded-lg bg-zinc-950 hover:bg-zinc-800 border border-zinc-700 text-zinc-100 font-bold text-xs flex items-center justify-center gap-1.5 transition active:scale-[0.97]"
                       >
                         <span>Firefox</span>
                       </a>
                       <a
-                        href={browserTargets.googleUrl}
-                        onClick={() => showToast('Opening in Google...', 'info')}
-                        className="min-h-[38px] rounded-lg bg-zinc-950 hover:bg-zinc-800 border border-zinc-700 text-zinc-100 font-bold text-xs flex items-center justify-center gap-1.5 transition active:scale-[0.97]"
-                      >
-                        <span>Google</span>
-                      </a>
-                      <a
                         href={browserTargets.anyBrowserUrl}
-                        onClick={() => showToast('Opening default browser...', 'info')}
+                        onClick={() => showToast('Opening browser chooser...', 'info')}
                         className="min-h-[38px] rounded-lg bg-zinc-950 hover:bg-zinc-800 border border-zinc-700 text-zinc-100 font-bold text-xs flex items-center justify-center gap-1.5 transition active:scale-[0.97]"
                       >
                         <span>Any Browser</span>
                       </a>
+                      <a
+                        href={browserTargets.directUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={() => showToast('Opening link — menu (⋮) -> Open in Chrome', 'info')}
+                        className="min-h-[38px] rounded-lg bg-zinc-950 hover:bg-zinc-800 border border-zinc-700 text-zinc-100 font-bold text-xs flex items-center justify-center gap-1.5 transition active:scale-[0.97]"
+                      >
+                        <span>Standard Link</span>
+                      </a>
                     </div>
+                  </div>
+                )}
+
+                {browserLaunchBlocked && (
+                  <div className="rounded-xl bg-amber-950/35 border border-amber-500/40 px-3.5 py-2.5 text-left text-[11px] text-amber-200 leading-relaxed space-y-1">
+                    <p className="font-bold text-amber-100">
+                      Browser auto-open भएन?
+                    </p>
+                    <p>
+                      Android TWA सुरक्षा नीतिका कारण same-domain (<span className="font-mono">{enrollPageUrl.replace(/^https?:\/\//, '').split('/')[0]}</span>) को लिंक भित्रै रोकिन्छ। कृपया तलको <strong className="text-white">Copy Website Payment Link</strong> थिचेर Chrome/Firefox मा paste गरी खोल्नुहोस्।
+                    </p>
                   </div>
                 )}
 
