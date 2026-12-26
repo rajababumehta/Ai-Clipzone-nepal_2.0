@@ -26,7 +26,8 @@ import {
 import {
   copyTextToClipboard,
   getCourseEnrollUrl,
-  getExternalBrowserUrl,
+  getExternalBrowserTargets,
+  scheduleExternalBrowserFallback,
 } from '../utils/courseLink';
 
 interface CourseEnrollPageProps {
@@ -87,7 +88,33 @@ export const CourseEnrollPage: React.FC<CourseEnrollPageProps> = ({
   };
 
   const enrollPageUrl = getCourseEnrollUrl(course);
-  const externalBrowserUrl = getExternalBrowserUrl(enrollPageUrl);
+  const browserTargets = getExternalBrowserTargets(enrollPageUrl);
+  const browserFallbackCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      browserFallbackCleanupRef.current?.();
+      browserFallbackCleanupRef.current = null;
+    };
+  }, []);
+
+  const handleOpenWebsiteInBrowser = () => {
+    browserFallbackCleanupRef.current?.();
+    if (browserTargets.isAndroid) {
+      browserFallbackCleanupRef.current = scheduleExternalBrowserFallback(
+        enrollPageUrl,
+        () => {
+          showToast(
+            'Browser auto-open भएन भने तल Chrome / Firefox / Browser वा Copy Link प्रयोग गर्नुहोस्।',
+            'info'
+          );
+        }
+      );
+      showToast('Opening website in Chrome or default browser...', 'info');
+    } else {
+      showToast('Opening HamroLms website in browser for payment...', 'info');
+    }
+  };
 
   const isFreeCourse = Boolean(
     course.isFree ||
@@ -373,17 +400,53 @@ export const CourseEnrollPage: React.FC<CourseEnrollPageProps> = ({
 
               <div className="flex flex-col gap-3 pt-1">
                 <a
-                  href={externalBrowserUrl}
-                  target={externalBrowserUrl.startsWith('http') ? '_blank' : undefined}
-                  rel={externalBrowserUrl.startsWith('http') ? 'noopener noreferrer' : undefined}
-                  onClick={() =>
-                    showToast('Opening HamroLms website in browser for payment...', 'info')
-                  }
+                  href={browserTargets.chromeUrl}
+                  target={browserTargets.isAndroid ? undefined : '_blank'}
+                  rel={browserTargets.isAndroid ? undefined : 'noopener noreferrer'}
+                  onClick={handleOpenWebsiteInBrowser}
                   className="w-full min-h-[50px] rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-zinc-950 font-black text-sm flex items-center justify-center gap-2 transition cursor-pointer shadow-lg shadow-emerald-500/25 active:scale-[0.98]"
                 >
                   <ExternalLink className="w-4 h-4 shrink-0" />
                   <span>Open Website in Browser &amp; Pay</span>
                 </a>
+
+                {browserTargets.isAndroid && (
+                  <div className="rounded-xl bg-zinc-900/70 border border-zinc-800 p-2.5 space-y-2">
+                    <p className="text-[11px] font-semibold text-zinc-400">
+                      Direct Browser छान्नुहोस् (Chrome / Firefox / Google / Any):
+                    </p>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      <a
+                        href={browserTargets.chromeUrl}
+                        onClick={() => showToast('Opening in Chrome...', 'info')}
+                        className="min-h-[38px] rounded-lg bg-zinc-950 hover:bg-zinc-800 border border-zinc-700 text-zinc-100 font-bold text-xs flex items-center justify-center gap-1.5 transition active:scale-[0.97]"
+                      >
+                        <span>Chrome</span>
+                      </a>
+                      <a
+                        href={browserTargets.firefoxUrl}
+                        onClick={() => showToast('Opening in Firefox...', 'info')}
+                        className="min-h-[38px] rounded-lg bg-zinc-950 hover:bg-zinc-800 border border-zinc-700 text-zinc-100 font-bold text-xs flex items-center justify-center gap-1.5 transition active:scale-[0.97]"
+                      >
+                        <span>Firefox</span>
+                      </a>
+                      <a
+                        href={browserTargets.googleUrl}
+                        onClick={() => showToast('Opening in Google...', 'info')}
+                        className="min-h-[38px] rounded-lg bg-zinc-950 hover:bg-zinc-800 border border-zinc-700 text-zinc-100 font-bold text-xs flex items-center justify-center gap-1.5 transition active:scale-[0.97]"
+                      >
+                        <span>Google</span>
+                      </a>
+                      <a
+                        href={browserTargets.anyBrowserUrl}
+                        onClick={() => showToast('Opening default browser...', 'info')}
+                        className="min-h-[38px] rounded-lg bg-zinc-950 hover:bg-zinc-800 border border-zinc-700 text-zinc-100 font-bold text-xs flex items-center justify-center gap-1.5 transition active:scale-[0.97]"
+                      >
+                        <span>Any Browser</span>
+                      </a>
+                    </div>
+                  </div>
+                )}
 
                 <button
                   type="button"

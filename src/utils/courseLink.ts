@@ -25,42 +25,190 @@ export function getCourseEnrollUrl(course: Partial<Course>): string {
   return `${origin}${getCourseEnrollPath(course)}`;
 }
 
-/**
- * Returns an Android Chrome Intent URL on Android so TWA/WebView opens
- * the website externally in Google Chrome (with fallback to default browser).
- */
-export function getExternalBrowserUrl(rawUrl: string): string {
-  if (typeof navigator === 'undefined') return rawUrl;
-  const ua = (navigator.userAgent || '').toLowerCase();
-  if (!ua.includes('android')) return rawUrl;
-
-  const match = rawUrl.match(/^(https?):\/\/(.+)$/i);
-  if (!match) return rawUrl;
-  return `intent://${match[2]}#Intent;scheme=${match[1].toLowerCase()};package=com.android.chrome;S.browser_fallback_url=${encodeURIComponent(rawUrl)};end`;
+export interface ExternalBrowserTargets {
+  isAndroid: boolean;
+  directUrl: string;
+  chromeUrl: string;
+  firefoxUrl: string;
+  googleUrl: string;
+  anyBrowserUrl: string;
 }
 
 /**
- * Directly opens the course payment link in the device's external browser (Chrome on Android).
+ * Ensures external browser launches include `browser=1` so the destination
+ * browser does not misclassify `document.referrer = android-app://...` as app mode.
  */
-export function openCourseEnrollInBrowser(course: Partial<Course>): string {
-  const enrollUrl = getCourseEnrollUrl(course);
-  const targetUrl = getExternalBrowserUrl(enrollUrl);
+export function withExternalBrowserParam(rawUrl: string): string {
   try {
-    if (typeof document !== 'undefined') {
-      const anchor = document.createElement('a');
-      anchor.href = targetUrl;
-      if (targetUrl.startsWith('http')) {
-        anchor.target = '_blank';
-        anchor.rel = 'noopener noreferrer';
-      }
-      anchor.style.display = 'none';
-      document.body.appendChild(anchor);
-      anchor.click();
-      document.body.removeChild(anchor);
+    const parsed = new URL(rawUrl);
+    if (!parsed.searchParams.has('browser')) {
+      parsed.searchParams.set('browser', '1');
     }
+    return parsed.toString();
   } catch {
-    // Fallback handoff UI remains visible inside the app
+    const sep = rawUrl.includes('?') ? '&' : '?';
+    return /[?&]browser=1(?:&|$)/.test(rawUrl) ? rawUrl : `${rawUrl}${sep}browser=1`;
   }
+}
+
+/**
+ * Builds a spec-compliant Android Intent URI with ACTION_VIEW + BROWSABLE.
+ * Omits S.browser_fallback_url intentionally so Chrome/TWA never loops silently
+ * back into the in-app page when a specific browser package is missing or blocked.
+ */
+export function getAndroidBrowserIntentUrl(rawUrl: string, packageName?: string): string {
+  const safeUrl = withExternalBrowserParam(rawUrl);
+  const match = safeUrl.match(/^(https?):\/\/(.+)$/i);
+  if (!match) return safeUrl;
+  const scheme = match[1].toLowerCase();
+  const hostAndPath = match[2];
+  const pkgPart = packageName ? `package=${packageName};` : '';
+  return `intent://${hostAndPath}#Intent;scheme=${scheme};action=android.intent.action.VIEW;category=android.intent.category.BROWSABLE;${pkgPart}end;`;
+}
+
+/**
+ * Returns direct and Android-specific browser launch targets (Chrome first,
+ * then Firefox, Google app, or generic system browser chooser).
+ */
+export function getExternalBrowserTargets(rawUrl: string): ExternalBrowserTargets {
+  const directUrl = withExternalBrowserParam(rawUrl);
+  const isAndroid =
+    typeof navigator !== 'undefined' && /android/i.test(navigator.userAgent || '');
+
+  if (!isAndroid) {
+    return {
+      isAndroid: false,
+      directUrl,
+      chromeUrl: directUrl,
+      firefoxUrl: directUrl,
+      googleUrl: directUrl,
+      anyBrowserUrl: directUrl,
+    };
+  }
+
+  return {
+    isAndroid: true,
+    directUrl,
+    chromeUrl: getAndroidBrowserIntentUrl(directUrl, 'com.android.chrome'),
+    firefoxUrl: getAndroidBrowserIntentUrl(directUrl, 'org.mozilla.firefox'),
+    googleUrl: getAndroidBrowserIntentUrl(directUrl, 'com.google.android.googlequicksearchbox'),
+    anyBrowserUrl: getAndroidBrowserIntentUrl(directUrl),
+  };
+}
+
+/**
+ * Returns the primary external browser URL (Chrome Intent on Android, direct HTTPS elsewhere).
+ */
+export function getExternalBrowserUrl(rawUrl: string): string {
+  return getExternalBrowserTargets(rawUrl).chromeUrl;
+}
+
+function triggerAnchorNavigation(url: string, openInNewTab = false): void {
+  if (typeof document === 'undefined') return;
+  try {
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    if (openInNewTab || url.startsWith('http')) {
+      anchor.target = '_blank';
+      anchor.rel = 'noopener noreferrer';
+    }
+    anchor.style.display = 'none';
+    document.body.appendChild(anchor);
+    anchor.click();
+    // Delay removal so Android WebView / TWA intent handlers finish picking up the navigation
+    window.setTimeout(() => {
+      try {
+        anchor.remove();
+      } catch {}
+    }, 2000);
+  } catch {
+    try {
+      window.location.href = url;
+    } catch {}
+  }
+}
+
+/**
+ * Monitors whether an external Android browser launch succeeded; if the app
+ * remains visible (Chrome missing/disabled or TWA blocked explicit package),
+ * automatically retries with a generic BROWSABLE browser intent (Firefox,
+ * Google, Samsung Internet, etc.) and then a `_blank` window fallback.
+ */
+export function scheduleExternalBrowserFallback(
+  rawUrl: string,
+  onAllFailed?: () => void
+): () => void {
+  const targets = getExternalBrowserTargets(rawUrl);
+  if (!targets.isAndroid || typeof window === 'undefined' || typeof document === 'undefined') {
+    return () => {};
+  }
+
+  let cancelled = false;
+  let step1Timer: number | undefined;
+  let step2Timer: number | undefined;
+
+  const cleanup = () => {
+    cancelled = true;
+    if (step1Timer !== undefined) window.clearTimeout(step1Timer);
+    if (step2Timer !== undefined) window.clearTimeout(step2Timer);
+    document.removeEventListener('visibilitychange', handleLeave);
+    window.removeEventListener('pagehide', handleLeave);
+    window.removeEventListener('blur', handleLeave);
+  };
+
+  const handleLeave = () => {
+    if (document.hidden || !document.hasFocus()) {
+      cleanup();
+    }
+  };
+
+  document.addEventListener('visibilitychange', handleLeave);
+  window.addEventListener('pagehide', handleLeave);
+  window.addEventListener('blur', handleLeave);
+
+  step1Timer = window.setTimeout(() => {
+    if (cancelled || document.hidden) {
+      cleanup();
+      return;
+    }
+    // Chrome didn't open — fall back to any installed browser (Firefox, Google, Samsung Internet, chooser)
+    triggerAnchorNavigation(targets.anyBrowserUrl, false);
+
+    step2Timer = window.setTimeout(() => {
+      if (cancelled || document.hidden) {
+        cleanup();
+        return;
+      }
+      // Last resort for strict WebViews that ignore intent://
+      try {
+        window.open(targets.directUrl, '_blank', 'noopener,noreferrer');
+      } catch {}
+      cleanup();
+      onAllFailed?.();
+    }, 900);
+  }, 750);
+
+  return cleanup;
+}
+
+/**
+ * Directly opens the course payment link in the device's external browser
+ * (Chrome first on Android, automatically falling back to Firefox/Google/any browser).
+ */
+export function openCourseEnrollInBrowser(
+  course: Partial<Course>,
+  options?: { onAllFailed?: () => void }
+): string {
+  const enrollUrl = getCourseEnrollUrl(course);
+  const targets = getExternalBrowserTargets(enrollUrl);
+
+  if (targets.isAndroid) {
+    triggerAnchorNavigation(targets.chromeUrl, false);
+    scheduleExternalBrowserFallback(enrollUrl, options?.onAllFailed);
+  } else {
+    triggerAnchorNavigation(targets.directUrl, true);
+  }
+
   return enrollUrl;
 }
 

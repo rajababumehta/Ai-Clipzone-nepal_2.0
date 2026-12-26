@@ -233,7 +233,13 @@ function checkIsAppMode(): boolean {
     window.matchMedia('(display-mode: fullscreen)').matches ||
     window.matchMedia('(display-mode: minimal-ui)').matches;
   const isIOSStandalone = (window.navigator as any).standalone === true;
-  const isAndroidAppReferrer = typeof document !== 'undefined' && document.referrer.includes('android-app://');
+  const isExternalBrowserFlag =
+    window.location.search.includes('browser=1') ||
+    window.location.hash.includes('browser=1');
+  const isAndroidAppReferrer =
+    !isExternalBrowserFlag &&
+    typeof document !== 'undefined' &&
+    document.referrer.includes('android-app://');
   const isUrlAppFlag = 
     window.location.search.includes('mode=app') ||
     window.location.search.includes('app=true') ||
@@ -5770,27 +5776,101 @@ export default function App() {
     typeof document === 'undefined' ? true : document.visibilityState !== 'hidden'
   );
   const liveSyncedCourseIdsRef = useRef<Set<string>>(new Set());
+  const lastSyncedCourseStampRef = useRef<Map<string, string>>(new Map());
+  const hiddenDetachTimerRef = useRef<number | null>(null);
+
+  // Sticky demand flags: heavy collection listeners stay OFF for idle homepage visitors (0 reads),
+  // attach instantly when actually needed, and stay attached across in-app view hops to prevent re-read storms.
+  const [liveCoursesEngaged, setLiveCoursesEngaged] = useState(false);
+  const [liveSubAdminsEngaged, setLiveSubAdminsEngaged] = useState(false);
+  const [liveSessionsEngaged, setLiveSessionsEngaged] = useState(false);
+  const [liveNotifsEngaged, setLiveNotifsEngaged] = useState(false);
+
+  const wantsLiveCourses = Boolean(
+    isAdminActivated ||
+    showAdminDashboard ||
+    currentView === 'classroom' ||
+    currentView === 'course-detail' ||
+    currentView === 'enroll' ||
+    selectedCourse
+  );
+  const wantsLiveSubAdmins = Boolean(
+    isAdminActivated ||
+    showAdminDashboard ||
+    currentView === 'enroll' ||
+    currentView === 'course-detail' ||
+    currentView === 'ask' ||
+    selectedCourse
+  );
+  const wantsLiveSessions = Boolean(
+    isAdminActivated ||
+    showAdminDashboard ||
+    currentView === 'live' ||
+    currentView === 'course-live' ||
+    currentView === 'classroom' ||
+    activeLiveCourses.length > 0
+  );
+  const wantsLiveNotifs = Boolean(showNotifCenterModal || isAdminActivated || showAdminDashboard);
+
+  useEffect(() => {
+    if (wantsLiveCourses) setLiveCoursesEngaged(true);
+  }, [wantsLiveCourses]);
+  useEffect(() => {
+    if (wantsLiveSubAdmins) setLiveSubAdminsEngaged(true);
+  }, [wantsLiveSubAdmins]);
+  useEffect(() => {
+    if (wantsLiveSessions) setLiveSessionsEngaged(true);
+  }, [wantsLiveSessions]);
+  useEffect(() => {
+    if (wantsLiveNotifs) setLiveNotifsEngaged(true);
+  }, [wantsLiveNotifs]);
 
   useEffect(() => {
     if (typeof document === 'undefined') return;
     const handleVisibility = () => {
-      setIsTabVisible(document.visibilityState !== 'hidden');
+      if (document.visibilityState === 'hidden') {
+        // Wait 60s before detaching listeners so quick app switches (e.g. WhatsApp/eSewa) cause 0 re-reads
+        if (hiddenDetachTimerRef.current !== null) {
+          window.clearTimeout(hiddenDetachTimerRef.current);
+        }
+        hiddenDetachTimerRef.current = window.setTimeout(() => {
+          setIsTabVisible(false);
+          hiddenDetachTimerRef.current = null;
+        }, 60000);
+      } else {
+        if (hiddenDetachTimerRef.current !== null) {
+          window.clearTimeout(hiddenDetachTimerRef.current);
+          hiddenDetachTimerRef.current = null;
+        }
+        setIsTabVisible(true);
+      }
     };
     document.addEventListener('visibilitychange', handleVisibility);
-    return () => document.removeEventListener('visibilitychange', handleVisibility);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+      if (hiddenDetachTimerRef.current !== null) {
+        window.clearTimeout(hiddenDetachTimerRef.current);
+        hiddenDetachTimerRef.current = null;
+      }
+    };
   }, []);
 
-  useEffect(() => {
-    if (!isTabVisible || isFirestoreQuotaCooldownActive()) return;
-
-    const unsubscribers: Array<() => void> = [];
-    const onListenerError = (path: string) => (err: unknown) => {
+  const handleRealtimeListenerError = useCallback(
+    (path: string) => (err: unknown) => {
       if (isFirestoreQuotaError(err)) {
         markFirestoreQuotaExceeded();
         return;
       }
       reportFirestoreNonFatal(err, OperationType.GET, path);
-    };
+    },
+    []
+  );
+
+  // A. Lightweight 4-document real-time system listeners (site_settings, payment_qr, faqs, config)
+  useEffect(() => {
+    if (!isTabVisible || isFirestoreQuotaCooldownActive()) return;
+
+    const unsubscribers: Array<() => void> = [];
 
     // 1. Global Site Settings (title, tagline, logo, notice banner, contacts, APK URL, global certificate & signatures)
     unsubscribers.push(
@@ -5832,7 +5912,7 @@ export default function App() {
             localStorage.setItem('clipzone_site_settings', JSON.stringify(cleaned));
           } catch {}
         },
-        onListenerError('system/site_settings')
+        handleRealtimeListenerError('system/site_settings')
       )
     );
 
@@ -5848,7 +5928,7 @@ export default function App() {
             localStorage.setItem('clipzone_payment_config', JSON.stringify(cleanedPay));
           } catch {}
         },
-        onListenerError('system/payment_qr')
+        handleRealtimeListenerError('system/payment_qr')
       )
     );
 
@@ -5866,7 +5946,7 @@ export default function App() {
             localStorage.setItem('clipzone_faqs_config', JSON.stringify(cleanedFaqs));
           } catch {}
         },
-        onListenerError('system/faqs')
+        handleRealtimeListenerError('system/faqs')
       )
     );
 
@@ -5885,161 +5965,7 @@ export default function App() {
             localStorage.setItem('clipzone_deleted_course_ids', JSON.stringify(nextDeleted));
           } catch {}
         },
-        onListenerError('system/config')
-      )
-    );
-
-    // 5. Active Sub-Admin Public Profiles (including Sub-Admin Payment QR, assigned courses, avatars, active status)
-    unsubscribers.push(
-      onSnapshot(
-        query(collection(db, 'sub_admin_profiles'), where('status', '==', 'active'), limit(50)),
-        (snapshot) => {
-          const list: SubAdminPublicProfile[] = [];
-          snapshot.forEach((d) => {
-            const data = d.data() || {};
-            if (data.status !== 'active' || !data.name) return;
-            const courseIds = Array.isArray(data.courseIds)
-              ? data.courseIds.map(String).filter(Boolean)
-              : data.courseId
-              ? [String(data.courseId)]
-              : [];
-            const courseTitles = Array.isArray(data.courseTitles)
-              ? data.courseTitles.map(String).filter(Boolean)
-              : data.courseTitle
-              ? [String(data.courseTitle)]
-              : [];
-            const id = data.publicProfileId ? String(data.publicProfileId) : d.id;
-            list.push({
-              id,
-              name: String(data.name),
-              courseId: String(data.courseId || courseIds[0] || ''),
-              courseTitle: String(data.courseTitle || courseTitles[0] || ''),
-              courseIds,
-              courseTitles,
-              avatarUrl: data.avatarUrl ? String(data.avatarUrl) : undefined,
-              ...(data.paymentConfig && typeof data.paymentConfig === 'object'
-                ? { paymentConfig: data.paymentConfig }
-                : {}),
-              status: 'active',
-              activeUid: data.activeUid ? String(data.activeUid) : undefined,
-              updatedAt: typeof data.updatedAt === 'number' ? data.updatedAt : undefined,
-            });
-          });
-          setActiveSubAdmins(list);
-          try {
-            localStorage.setItem('clipzone_public_sub_admins_cache', JSON.stringify(list));
-          } catch {}
-        },
-        onListenerError('sub_admin_profiles')
-      )
-    );
-
-    // 6. Courses (all metadata, price/FREE, order, hidden flag, certificates, YouTube videos & Drive PDFs)
-    unsubscribers.push(
-      onSnapshot(
-        query(collection(db, 'courses'), limit(50)),
-        (snapshot) => {
-          const deletedSet = new Set(deletedCourseIdsRef.current);
-          const isLegacyDeleted = (c: any) => {
-            const cid = String(c?.id || '').trim().toLowerCase();
-            const cslug = String(c?.slug || '').trim().toLowerCase();
-            const ctitle = String(c?.title || '').trim().toLowerCase();
-            return (
-              cid === 'youtube-blueprint-course-by-al-clipzone' ||
-              cid === 'youtube-blueprint-course-by-hamrolms' ||
-              cslug === 'youtube-blueprint-course-by-al-clipzone' ||
-              cslug === 'youtube-blueprint-course-by-hamrolms' ||
-              (ctitle.includes('youtube blueprint') &&
-                (ctitle.includes('ai clipzone') || ctitle.includes('al clipzone') || ctitle.includes('hamrolms')))
-            );
-          };
-
-          const liveCourses: Course[] = [];
-          const nextIdSet = new Set<string>();
-          snapshot.forEach((docSnap) => {
-            const raw = docSnap.data() as Course;
-            const courseId = docSnap.id || raw.id;
-            if (!courseId || deletedSet.has(courseId) || isLegacyDeleted({ ...raw, id: courseId })) return;
-            const clean = sanitizeCourseRecord({ ...raw, id: courseId }, liveCourses.length);
-            const normalized: Course = {
-              ...clean,
-              order: typeof raw.order === 'number' ? raw.order : liveCourses.length,
-              videos: Array.isArray(raw.videos) ? raw.videos : [],
-              pdfs: Array.isArray(raw.pdfs) ? raw.pdfs : [],
-            };
-            liveCourses.push(normalized);
-            nextIdSet.add(normalized.id);
-          });
-
-          liveCourses.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-          liveSyncedCourseIdsRef.current = nextIdSet;
-
-          setCourses(liveCourses);
-          hasLoadedCoursesRef.current = true;
-          setCoursesLoadError(null);
-          setIsCoursesLoading(false);
-
-          try {
-            localStorage.setItem('clipzone_dynamic_courses', JSON.stringify(liveCourses));
-            if (liveCourses.length > 0) {
-              localStorage.setItem('hamrolms_courses_backup_v1', JSON.stringify(liveCourses));
-            }
-            localStorage.setItem('clipzone_courses_initialized', 'true');
-            const nowTs = Date.now();
-            for (const c of liveCourses) {
-              if (
-                (Array.isArray(c.videos) && c.videos.length > 0) ||
-                (Array.isArray(c.pdfs) && c.pdfs.length > 0)
-              ) {
-                localStorage.setItem(
-                  `hamrolms_course_detail_v1:${c.id}`,
-                  JSON.stringify({ course: c, cachedAt: nowTs })
-                );
-              }
-              localStorage.setItem(`clipzone_course_media_checked_at:${c.id}`, String(nowTs));
-            }
-          } catch {}
-
-          const liveById = new Map(liveCourses.map((c) => [c.id, c]));
-          setSelectedCourse((prev) => (prev ? liveById.get(prev.id) || null : prev));
-          setEnrollCourse((prev) => (prev ? liveById.get(prev.id) || null : prev));
-        },
-        onListenerError('courses')
-      )
-    );
-
-    // 7. Live Sessions (real-time for BOTH students and admins)
-    unsubscribers.push(
-      onSnapshot(
-        query(collection(db, 'live_sessions'), orderBy('createdAt', 'desc'), limit(15)),
-        (snapshot) => {
-          const list: LiveSession[] = [];
-          snapshot.forEach((d) => {
-            list.push({ ...(d.data() as LiveSession), id: d.id });
-          });
-          setLiveSessions(list);
-        },
-        onListenerError('live_sessions')
-      )
-    );
-
-    // 8. Broadcast Notifications / Announcements
-    unsubscribers.push(
-      onSnapshot(
-        query(collection(db, 'notifications'), orderBy('createdAt', 'desc'), limit(20)),
-        (snapshot) => {
-          const list: PushNotificationItem[] = snapshot.docs
-            .map((d) => ({ ...(d.data() as PushNotificationItem), id: d.id }))
-            .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-          setRawNotifications(list);
-          try {
-            localStorage.setItem(
-              'clipzone_notifications_cache_v1',
-              JSON.stringify({ items: list, cachedAt: Date.now() })
-            );
-          } catch {}
-        },
-        onListenerError('notifications')
+        handleRealtimeListenerError('system/config')
       )
     );
 
@@ -6050,7 +5976,196 @@ export default function App() {
         } catch {}
       });
     };
-  }, [isTabVisible, sanitizeCourseRecord]);
+  }, [isTabVisible, handleRealtimeListenerError]);
+
+  // B. Demand-gated Sub-Admin Public Profiles listener (0 idle reads on homepage)
+  useEffect(() => {
+    if (!isTabVisible || !liveSubAdminsEngaged || isFirestoreQuotaCooldownActive()) return;
+
+    const unsubscribe = onSnapshot(
+      query(collection(db, 'sub_admin_profiles'), where('status', '==', 'active'), limit(50)),
+      (snapshot) => {
+        const list: SubAdminPublicProfile[] = [];
+        snapshot.forEach((d) => {
+          const data = d.data() || {};
+          if (data.status !== 'active' || !data.name) return;
+          const courseIds = Array.isArray(data.courseIds)
+            ? data.courseIds.map(String).filter(Boolean)
+            : data.courseId
+            ? [String(data.courseId)]
+            : [];
+          const courseTitles = Array.isArray(data.courseTitles)
+            ? data.courseTitles.map(String).filter(Boolean)
+            : data.courseTitle
+            ? [String(data.courseTitle)]
+            : [];
+          const id = data.publicProfileId ? String(data.publicProfileId) : d.id;
+          list.push({
+            id,
+            name: String(data.name),
+            courseId: String(data.courseId || courseIds[0] || ''),
+            courseTitle: String(data.courseTitle || courseTitles[0] || ''),
+            courseIds,
+            courseTitles,
+            avatarUrl: data.avatarUrl ? String(data.avatarUrl) : undefined,
+            ...(data.paymentConfig && typeof data.paymentConfig === 'object'
+              ? { paymentConfig: data.paymentConfig }
+              : {}),
+            status: 'active',
+            activeUid: data.activeUid ? String(data.activeUid) : undefined,
+            updatedAt: typeof data.updatedAt === 'number' ? data.updatedAt : undefined,
+          });
+        });
+        setActiveSubAdmins(list);
+        try {
+          localStorage.setItem('clipzone_public_sub_admins_cache', JSON.stringify(list));
+        } catch {}
+      },
+      handleRealtimeListenerError('sub_admin_profiles')
+    );
+
+    return () => {
+      try {
+        unsubscribe();
+      } catch {}
+    };
+  }, [isTabVisible, liveSubAdminsEngaged, handleRealtimeListenerError]);
+
+  // C. Demand-gated Courses listener (0 idle reads on homepage; CDN /api/public-catalog hydrates homepage)
+  useEffect(() => {
+    if (!isTabVisible || !liveCoursesEngaged || isFirestoreQuotaCooldownActive()) return;
+
+    const unsubscribe = onSnapshot(
+      query(collection(db, 'courses'), limit(50)),
+      (snapshot) => {
+        const deletedSet = new Set(deletedCourseIdsRef.current);
+        const isLegacyDeleted = (c: any) => {
+          const cid = String(c?.id || '').trim().toLowerCase();
+          const cslug = String(c?.slug || '').trim().toLowerCase();
+          const ctitle = String(c?.title || '').trim().toLowerCase();
+          return (
+            cid === 'youtube-blueprint-course-by-al-clipzone' ||
+            cid === 'youtube-blueprint-course-by-hamrolms' ||
+            cslug === 'youtube-blueprint-course-by-al-clipzone' ||
+            cslug === 'youtube-blueprint-course-by-hamrolms' ||
+            (ctitle.includes('youtube blueprint') &&
+              (ctitle.includes('ai clipzone') || ctitle.includes('al clipzone') || ctitle.includes('hamrolms')))
+          );
+        };
+
+        const liveCourses: Course[] = [];
+        const nextIdSet = new Set<string>();
+        snapshot.forEach((docSnap) => {
+          const raw = docSnap.data() as Course;
+          const courseId = docSnap.id || raw.id;
+          if (!courseId || deletedSet.has(courseId) || isLegacyDeleted({ ...raw, id: courseId })) return;
+          const clean = sanitizeCourseRecord({ ...raw, id: courseId }, liveCourses.length);
+          const normalized: Course = {
+            ...clean,
+            order: typeof raw.order === 'number' ? raw.order : liveCourses.length,
+            videos: Array.isArray(raw.videos) ? raw.videos : [],
+            pdfs: Array.isArray(raw.pdfs) ? raw.pdfs : [],
+          };
+          liveCourses.push(normalized);
+          nextIdSet.add(normalized.id);
+        });
+
+        liveCourses.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+        liveSyncedCourseIdsRef.current = nextIdSet;
+
+        setCourses(liveCourses);
+        hasLoadedCoursesRef.current = true;
+        setCoursesLoadError(null);
+        setIsCoursesLoading(false);
+
+        try {
+          localStorage.setItem('clipzone_dynamic_courses', JSON.stringify(liveCourses));
+          if (liveCourses.length > 0) {
+            localStorage.setItem('hamrolms_courses_backup_v1', JSON.stringify(liveCourses));
+          }
+          localStorage.setItem('clipzone_courses_initialized', 'true');
+          const nowTs = Date.now();
+          for (const c of liveCourses) {
+            const stamp = `${c.updatedAt || 0}:${c.videos?.length || 0}:${c.pdfs?.length || 0}`;
+            if (lastSyncedCourseStampRef.current.get(c.id) === stamp) continue;
+            lastSyncedCourseStampRef.current.set(c.id, stamp);
+            if (
+              (Array.isArray(c.videos) && c.videos.length > 0) ||
+              (Array.isArray(c.pdfs) && c.pdfs.length > 0)
+            ) {
+              localStorage.setItem(
+                `hamrolms_course_detail_v1:${c.id}`,
+                JSON.stringify({ course: c, cachedAt: nowTs })
+              );
+            }
+            localStorage.setItem(`clipzone_course_media_checked_at:${c.id}`, String(nowTs));
+          }
+        } catch {}
+
+        const liveById = new Map(liveCourses.map((c) => [c.id, c]));
+        setSelectedCourse((prev) => (prev ? liveById.get(prev.id) || null : prev));
+        setEnrollCourse((prev) => (prev ? liveById.get(prev.id) || null : prev));
+      },
+      handleRealtimeListenerError('courses')
+    );
+
+    return () => {
+      try {
+        unsubscribe();
+      } catch {}
+    };
+  }, [isTabVisible, liveCoursesEngaged, sanitizeCourseRecord, handleRealtimeListenerError]);
+
+  // D. Demand-gated Live Sessions listener (0 reads for visitors without live courses)
+  useEffect(() => {
+    if (!isTabVisible || !liveSessionsEngaged || isFirestoreQuotaCooldownActive()) return;
+
+    const unsubscribe = onSnapshot(
+      query(collection(db, 'live_sessions'), orderBy('createdAt', 'desc'), limit(15)),
+      (snapshot) => {
+        const list: LiveSession[] = [];
+        snapshot.forEach((d) => {
+          list.push({ ...(d.data() as LiveSession), id: d.id });
+        });
+        setLiveSessions(list);
+      },
+      handleRealtimeListenerError('live_sessions')
+    );
+
+    return () => {
+      try {
+        unsubscribe();
+      } catch {}
+    };
+  }, [isTabVisible, liveSessionsEngaged, handleRealtimeListenerError]);
+
+  // E. Demand-gated Notifications listener (0 reads unless Notification Center or Admin Panel is opened)
+  useEffect(() => {
+    if (!isTabVisible || !liveNotifsEngaged || isFirestoreQuotaCooldownActive()) return;
+
+    const unsubscribe = onSnapshot(
+      query(collection(db, 'notifications'), orderBy('createdAt', 'desc'), limit(20)),
+      (snapshot) => {
+        const list: PushNotificationItem[] = snapshot.docs
+          .map((d) => ({ ...(d.data() as PushNotificationItem), id: d.id }))
+          .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+        setRawNotifications(list);
+        try {
+          localStorage.setItem(
+            'clipzone_notifications_cache_v1',
+            JSON.stringify({ items: list, cachedAt: Date.now() })
+          );
+        } catch {}
+      },
+      handleRealtimeListenerError('notifications')
+    );
+
+    return () => {
+      try {
+        unsubscribe();
+      } catch {}
+    };
+  }, [isTabVisible, liveNotifsEngaged, handleRealtimeListenerError]);
 
   // Fallback single-document listener ONLY when an actively viewed Classroom/Modal course
   // is outside the bounded 50-doc live courses listener above (0 extra reads for normal courses).
