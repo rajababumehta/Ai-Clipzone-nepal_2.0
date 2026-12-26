@@ -122,7 +122,7 @@ import { CourseDetailView } from './components/CourseDetailView';
 import { CleanYouTubePlayer } from './components/CleanYouTubePlayer';
 import { LegalPagesView, LegalPageType } from './components/LegalPagesView';
 import { buildPublicInstructors, resolveCourseInstructor } from './data/instructors';
-import { copyCourseLinkToClipboard, getCourseEnrollPath, getCourseSharePath } from './utils/courseLink';
+import { copyCourseLinkToClipboard, getCourseEnrollPath, getCourseSharePath, openCourseEnrollInBrowser } from './utils/courseLink';
 import { findCourseBySlug, parsePathnameToRoute } from './utils/seoRouting';
 import { showNativeNotification, isNotificationSupported } from './utils/notifications';
 import { getDirectPdfViewerUrl, getDirectPdfDownloadUrl, isGoogleDrivePdfUrl } from './pdfUtils';
@@ -4656,17 +4656,11 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'auto' });
   }, []);
 
-  // Open dedicated website Payment & Enroll link (/courses/:slug?enroll=1); in Play Store mobile app mode, paid courses are Activation-Code-Only
+  // Open dedicated website Payment & Enroll link (/courses/:slug?enroll=1); in mobile app mode, launches external browser directly
   const handleEnrollCourse = (course: Course) => {
     setSelectedCourse(null);
     setShowQrModal(false);
     setDetailCourse(null);
-    if (checkIsAppMode() && !isCourseFree(course)) {
-      setEnrollCourse(null);
-      setActivationCodeInput('');
-      setShowCodeInputModal(true);
-      return;
-    }
     setEnrollCourse(course);
     setCurrentView('enroll');
     try {
@@ -4676,6 +4670,10 @@ export default function App() {
         window.history.pushState({ view: 'enroll', courseId: course.id }, '', targetPath);
       }
     } catch {}
+    if (checkIsAppMode() && !isCourseFree(course)) {
+      openCourseEnrollInBrowser(course);
+      showToast('यो कोर्सको Payment का लागि Website browser मा खुल्दैछ।', 'info');
+    }
     window.scrollTo({ top: 0, behavior: 'auto' });
   };
 
@@ -7270,16 +7268,9 @@ export default function App() {
     return `https://wa.me/${number}?text=${encodeURIComponent(text)}`;
   };
 
-  // Open dedicated website Payment page (or Activation Code modal for paid courses in Play Store/app mode)
+  // Open dedicated website Payment page (in mobile app mode, launches external browser directly for paid courses)
   const handleOpenFonePayQR = () => {
     if (selectedCourse) {
-      if (isRunningInAppMode && !isCourseFree(selectedCourse)) {
-        setSelectedCourse(null);
-        setShowQrModal(false);
-        setActivationCodeInput('');
-        setShowCodeInputModal(true);
-        return;
-      }
       handleEnrollCourse(selectedCourse);
       return;
     }
@@ -9376,11 +9367,6 @@ export default function App() {
                               <Clock className="w-3 h-3 text-rose-400" />
                               Access Expired (म्याद समाप्त)
                             </span>
-                          ) : isRunningInAppMode && !isCourseFree(course) ? (
-                            <span className="bg-blue-950/70 text-blue-300 text-[10px] font-black uppercase tracking-wider px-2.5 py-1.5 rounded-lg border border-blue-500/35 flex items-center gap-1.5 shadow-2xs">
-                              <ShieldCheck className="w-3 h-3 text-blue-400" />
-                              Activation Code Required
-                            </span>
                           ) : (
                             <div className="flex items-baseline gap-2.5">
                               <span className="text-2xl md:text-3xl font-black text-emerald-400">
@@ -9464,17 +9450,6 @@ export default function App() {
                             <Clock className="w-4 h-4" />
                             Renew Course Access (म्याद नवीकरण)
                           </button>
-                        ) : (isRunningInAppMode && !isCourseFree(course)) ? (
-                          <button
-                            onClick={() => {
-                              setActivationCodeInput('');
-                              setShowCodeInputModal(true);
-                            }}
-                            className="flex-1 font-black text-xs md:text-sm py-3.5 px-4 rounded-2xl transition duration-150 flex items-center justify-center gap-2 cursor-pointer shadow-lg active:scale-[0.99] font-sans bg-blue-600 hover:bg-blue-500 text-white shadow-blue-500/20"
-                          >
-                            <ShieldCheck className="w-4 h-4" />
-                            Activate with Code
-                          </button>
                         ) : (
                           <button
                             onClick={() => handleEnrollCourse(course)}
@@ -9485,18 +9460,16 @@ export default function App() {
                           </button>
                         )}
 
-                        {/* Individual Shareable Course Link Copy Button (website only for paid courses) */}
-                        {!(isRunningInAppMode && !isCourseFree(course)) && (
-                          <button
-                            type="button"
-                            onClick={() => void handleCopyCourseLink(course)}
-                            className="bg-zinc-900 hover:bg-zinc-800 text-zinc-200 p-3.5 rounded-2xl transition cursor-pointer font-sans border border-zinc-700/90 shrink-0 active:scale-95"
-                            title="Copy Course Link"
-                            aria-label={`Copy link for ${course.title}`}
-                          >
-                            <Share2 className="w-4 h-4" />
-                          </button>
-                        )}
+                        {/* Individual Shareable Course Link Copy Button */}
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyCourseLink(course)}
+                          className="bg-zinc-900 hover:bg-zinc-800 text-zinc-200 p-3.5 rounded-2xl transition cursor-pointer font-sans border border-zinc-700/90 shrink-0 active:scale-95"
+                          title="Copy Course Link"
+                          aria-label={`Copy link for ${course.title}`}
+                        >
+                          <Share2 className="w-4 h-4" />
+                        </button>
 
                         {/* Main Admin Inline Controls (Sub-Admins manage Videos & PDFs directly on Course Page) */}
                         {isMainAdmin && (
@@ -10058,7 +10031,7 @@ export default function App() {
                 )}
                 
                 <p className="text-3xl font-black text-emerald-400 mt-3 text-left">
-                  {isCourseFree(selectedCourse) ? 'FREE' : isRunningInAppMode ? 'Activation Code' : selectedCourse.price}
+                  {isCourseFree(selectedCourse) ? 'FREE' : selectedCourse.price}
                 </p>
 
                 <div className="mt-6 text-left">
@@ -10085,7 +10058,7 @@ export default function App() {
                     {isCourseFree(selectedCourse)
                       ? 'यो कोर्ष निःशुल्क (FREE) छ — नाम र फोन नम्बर भरेर सिधै Enroll गर्न सक्नुहुन्छ।'
                       : isRunningInAppMode
-                        ? 'Already enrolled? Enter your activation code to unlock lessons and study materials in the app.'
+                        ? 'Enroll थिच्दा website browser मा खुल्छ — त्यहाँबाट payment गरी screenshot WhatsApp मा पठाउनुहोस्।'
                         : 'Payment गरेपछि payment screenshot send our WhatsApp and get your course access'}
                   </span>
                 </div>
@@ -10104,7 +10077,7 @@ export default function App() {
                       {isCourseFree(selectedCourse)
                         ? 'Enroll & Activate Free Course'
                         : isRunningInAppMode
-                          ? 'Enter Activation Code'
+                          ? 'Enroll & Pay on Website'
                           : 'QR स्क्यान गरी तत्काल भुक्तानी (eSewa / Bank)'}
                     </span>
                   </button>

@@ -26,6 +26,45 @@ export function getCourseEnrollUrl(course: Partial<Course>): string {
 }
 
 /**
+ * Returns an Android Chrome Intent URL on Android so TWA/WebView opens
+ * the website externally in Google Chrome (with fallback to default browser).
+ */
+export function getExternalBrowserUrl(rawUrl: string): string {
+  if (typeof navigator === 'undefined') return rawUrl;
+  const ua = (navigator.userAgent || '').toLowerCase();
+  if (!ua.includes('android')) return rawUrl;
+
+  const match = rawUrl.match(/^(https?):\/\/(.+)$/i);
+  if (!match) return rawUrl;
+  return `intent://${match[2]}#Intent;scheme=${match[1].toLowerCase()};package=com.android.chrome;S.browser_fallback_url=${encodeURIComponent(rawUrl)};end`;
+}
+
+/**
+ * Directly opens the course payment link in the device's external browser (Chrome on Android).
+ */
+export function openCourseEnrollInBrowser(course: Partial<Course>): string {
+  const enrollUrl = getCourseEnrollUrl(course);
+  const targetUrl = getExternalBrowserUrl(enrollUrl);
+  try {
+    if (typeof document !== 'undefined') {
+      const anchor = document.createElement('a');
+      anchor.href = targetUrl;
+      if (targetUrl.startsWith('http')) {
+        anchor.target = '_blank';
+        anchor.rel = 'noopener noreferrer';
+      }
+      anchor.style.display = 'none';
+      document.body.appendChild(anchor);
+      anchor.click();
+      document.body.removeChild(anchor);
+    }
+  } catch {
+    // Fallback handoff UI remains visible inside the app
+  }
+  return enrollUrl;
+}
+
+/**
  * Copies plain text using Clipboard API with a textarea fallback for older WebViews.
  * Zero network or Firestore reads.
  */

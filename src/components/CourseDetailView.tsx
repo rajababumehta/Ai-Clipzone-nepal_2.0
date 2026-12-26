@@ -206,10 +206,10 @@ export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
           <div className="pt-4 border-t border-zinc-800 flex flex-wrap items-center justify-between gap-4">
             <div>
               <span className="text-[11px] uppercase tracking-wider text-zinc-400 block font-bold">
-                {isAppMode && !isCourseFree ? 'Access' : 'Course Fee'}
+                Course Fee
               </span>
               <span className="text-2xl sm:text-3xl font-black text-emerald-400">
-                {isCourseFree ? 'FREE' : isAppMode ? 'Activation Code' : course.price}
+                {isCourseFree ? 'FREE' : course.price}
               </span>
             </div>
 
@@ -223,27 +223,30 @@ export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
                   <span>{t.goToCourseBtn}</span>
                   <ArrowRight className="w-4 h-4" />
                 </button>
-              ) : isAppMode && !isCourseFree && onOpenActivationCode ? (
-                <button
-                  type="button"
-                  onClick={onOpenActivationCode}
-                  className="px-6 py-3.5 rounded-2xl bg-blue-600 hover:bg-blue-500 text-white font-black text-sm flex items-center gap-2 transition cursor-pointer shadow-lg shadow-blue-500/20"
-                >
-                  <ShieldCheck className="w-4 h-4" />
-                  <span>Activate with Code</span>
-                </button>
               ) : (
-                <button
-                  type="button"
-                  onClick={() => onEnrollCourse(course)}
-                  className="px-6 py-3.5 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 text-zinc-950 font-black text-sm flex items-center gap-2 transition cursor-pointer shadow-lg shadow-emerald-500/20"
-                >
-                  <Zap className="w-4 h-4 fill-zinc-950" />
-                  <span>{t.enrollBtn}</span>
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => onEnrollCourse(course)}
+                    className="px-6 py-3.5 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 text-zinc-950 font-black text-sm flex items-center gap-2 transition cursor-pointer shadow-lg shadow-emerald-500/20"
+                  >
+                    <Zap className="w-4 h-4 fill-zinc-950" />
+                    <span>{t.enrollBtn}</span>
+                  </button>
+                  {isAppMode && !isCourseFree && onOpenActivationCode && (
+                    <button
+                      type="button"
+                      onClick={onOpenActivationCode}
+                      className="px-4 py-3.5 rounded-2xl bg-blue-600/20 hover:bg-blue-600/30 border border-blue-500/40 text-blue-300 font-bold text-xs flex items-center gap-1.5 transition cursor-pointer active:scale-95"
+                    >
+                      <ShieldCheck className="w-4 h-4" />
+                      <span>Activate Code</span>
+                    </button>
+                  )}
+                </>
               )}
 
-              {onCopyCourseLink && !(isAppMode && !isCourseFree) && (
+              {onCopyCourseLink && (
                 <button
                   type="button"
                   onClick={() => onCopyCourseLink(course)}
