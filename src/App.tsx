@@ -122,7 +122,7 @@ import { CourseDetailView } from './components/CourseDetailView';
 import { CleanYouTubePlayer } from './components/CleanYouTubePlayer';
 import { LegalPagesView, LegalPageType } from './components/LegalPagesView';
 import { buildPublicInstructors, resolveCourseInstructor } from './data/instructors';
-import { copyCourseLinkToClipboard, getCourseSharePath } from './utils/courseLink';
+import { copyCourseLinkToClipboard, getCourseSharePath, openCourseEnrollInChrome } from './utils/courseLink';
 import { findCourseBySlug, parsePathnameToRoute } from './utils/seoRouting';
 import { showNativeNotification, isNotificationSupported } from './utils/notifications';
 import { getDirectPdfViewerUrl, getDirectPdfDownloadUrl, isGoogleDrivePdfUrl } from './pdfUtils';
@@ -4656,7 +4656,7 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'auto' });
   }, []);
 
-  // Open dedicated Course Enroll & QR Payment verification page (updates URL to /courses/:slug with 0 reads)
+  // Open dedicated Course Enroll & QR Payment verification page (in mobile app mode, launches external Chrome for paid courses)
   const handleEnrollCourse = (course: Course) => {
     setSelectedCourse(null);
     setShowQrModal(false);
@@ -4669,6 +4669,10 @@ export default function App() {
         window.history.pushState({ view: 'enroll', courseId: course.id }, '', targetPath);
       }
     } catch {}
+    if (checkIsAppMode() && !isCourseFree(course)) {
+      openCourseEnrollInChrome(course);
+      showToast('Course details र payment को लागि Chrome खुल्दैछ — भुक्तानी पछि WhatsApp मा screenshot पठाउनुहोस्।', 'info');
+    }
     window.scrollTo({ top: 0, behavior: 'auto' });
   };
 
@@ -4875,21 +4879,30 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'auto' });
   }, []);
 
-  // Zero-read client deep-link resolver for shared /courses/:slug links (opens Course Details directly from cache)
+  // Zero-read client deep-link resolver for shared /courses/:slug (and /courses/:slug?enroll=1 from mobile app Chrome handoff)
   const handledInitialCourseSlugRef = useRef<string | null>(null);
   useEffect(() => {
     if (typeof window === 'undefined' || courses.length === 0) return;
     const parsed = parsePathnameToRoute(window.location.pathname);
     if (parsed.view !== 'course-detail' || !parsed.slug) return;
-    if (handledInitialCourseSlugRef.current === parsed.slug) return;
+    const params = new URLSearchParams(window.location.search);
+    const wantsEnroll = params.get('enroll') === '1' || params.get('pay') === '1';
+    const handleKey = `${parsed.slug}:${wantsEnroll ? 'enroll' : 'detail'}`;
+    if (handledInitialCourseSlugRef.current === handleKey) return;
     const matched = findCourseBySlug(courses, parsed.slug);
     if (!matched) return;
-    handledInitialCourseSlugRef.current = parsed.slug;
+    handledInitialCourseSlugRef.current = handleKey;
     setSelectedCourse(null);
     setShowQrModal(false);
-    setEnrollCourse(null);
-    setDetailCourse(matched);
-    setCurrentView('course-detail');
+    if (wantsEnroll) {
+      setDetailCourse(null);
+      setEnrollCourse(matched);
+      setCurrentView('enroll');
+    } else {
+      setEnrollCourse(null);
+      setDetailCourse(matched);
+      setCurrentView('course-detail');
+    }
   }, [courses]);
 
   const enteredNativeFullscreenRef = useRef<boolean>(false);
@@ -4945,9 +4958,17 @@ export default function App() {
       if (parsed.view === 'course-detail' && parsed.slug) {
         const matched = findCourseBySlug(courses, parsed.slug);
         if (matched) {
-          setEnrollCourse(null);
-          setDetailCourse(matched);
-          setCurrentView('course-detail');
+          const params = new URLSearchParams(window.location.search);
+          const wantsEnroll = params.get('enroll') === '1' || params.get('pay') === '1';
+          if (wantsEnroll) {
+            setDetailCourse(null);
+            setEnrollCourse(matched);
+            setCurrentView('enroll');
+          } else {
+            setEnrollCourse(null);
+            setDetailCourse(matched);
+            setCurrentView('course-detail');
+          }
           return;
         }
       }
@@ -7246,16 +7267,9 @@ export default function App() {
     return `https://wa.me/${number}?text=${encodeURIComponent(text)}`;
   };
 
-  // Open dedicated Course Enroll page (or Activation Code modal for paid courses in Play Store/app mode)
+  // Open dedicated Course Enroll page (in mobile app mode, paid courses launch Chrome for payment + show handoff card)
   const handleOpenFonePayQR = () => {
     if (selectedCourse) {
-      if (isRunningInAppMode && !isCourseFree(selectedCourse)) {
-        setSelectedCourse(null);
-        setShowQrModal(false);
-        setActivationCodeInput('');
-        setShowCodeInputModal(true);
-        return;
-      }
       handleEnrollCourse(selectedCourse);
       return;
     }
@@ -9435,17 +9449,6 @@ export default function App() {
                             <Clock className="w-4 h-4" />
                             Renew Course Access (म्याद नवीकरण)
                           </button>
-                        ) : (isRunningInAppMode && !isCourseFree(course)) ? (
-                          <button
-                            onClick={() => {
-                              setActivationCodeInput('');
-                              setShowCodeInputModal(true);
-                            }}
-                            className="flex-1 font-black text-xs md:text-sm py-3.5 px-4 rounded-2xl transition duration-150 flex items-center justify-center gap-2 cursor-pointer shadow-lg active:scale-[0.99] font-sans bg-blue-600 hover:bg-blue-500 text-white shadow-blue-500/20"
-                          >
-                            <ShieldCheck className="w-4 h-4" />
-                            Activate with Code
-                          </button>
                         ) : (
                           <button
                             onClick={() => handleEnrollCourse(course)}
@@ -10054,7 +10057,7 @@ export default function App() {
                     {isCourseFree(selectedCourse)
                       ? 'यो कोर्ष निःशुल्क (FREE) छ — नाम र फोन नम्बर भरेर सिधै Enroll गर्न सक्नुहुन्छ।'
                       : isRunningInAppMode
-                        ? 'Already enrolled? Enter your activation code to unlock lessons and study materials in the app.'
+                        ? 'कोर्स payment का लागि Chrome खुल्छ — QR/eSewa बाट भुक्तानी गरी screenshot WhatsApp मा पठाउनुहोस्।'
                         : 'Payment गरेपछि payment screenshot send our WhatsApp and get your course access'}
                   </span>
                 </div>
@@ -10073,7 +10076,7 @@ export default function App() {
                       {isCourseFree(selectedCourse)
                         ? 'Enroll & Activate Free Course'
                         : isRunningInAppMode
-                          ? 'Enter Activation Code'
+                          ? 'Enroll & Pay in Chrome'
                           : 'QR स्क्यान गरी तत्काल भुक्तानी (eSewa / Bank)'}
                     </span>
                   </button>
