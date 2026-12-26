@@ -33,6 +33,27 @@ export function extractDriveFileId(url: string): string | null {
 }
 
 /**
+ * Returns true if the URL is a valid Google Drive file link or Google Docs/Slides/Sheets link
+ * (or a bare Google Drive file ID of 25+ characters).
+ */
+export function isGoogleDrivePdfUrl(url: string): boolean {
+  if (!url) return false;
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  if (/(?:youtube(?:-nocookie)?\.com|youtu\.be)/i.test(trimmed)) return false;
+  if (/^https?:\/\/docs\.google\.com\/(?:document|presentation|spreadsheets)\/d\/[a-zA-Z0-9_-]+/i.test(trimmed)) {
+    return true;
+  }
+  if (/^https?:\/\/drive\.google\.com\//i.test(trimmed) && Boolean(extractDriveFileId(trimmed))) {
+    return true;
+  }
+  if (/^[a-zA-Z0-9_-]{25,}$/.test(trimmed)) {
+    return true;
+  }
+  return false;
+}
+
+/**
  * Returns a direct viewer URL that loads without requiring Google Drive login.
  * Google Drive's `/preview` route renders the complete document inside an iframe or browser
  * without prompting for user authentication when file permissions are set to "Anyone with the link".

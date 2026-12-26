@@ -113,7 +113,7 @@ import { buildPublicInstructors, resolveCourseInstructor } from './data/instruct
 import { copyCourseLinkToClipboard, getCourseSharePath } from './utils/courseLink';
 import { findCourseBySlug, parsePathnameToRoute } from './utils/seoRouting';
 import { showNativeNotification, isNotificationSupported } from './utils/notifications';
-import { getDirectPdfViewerUrl, getDirectPdfDownloadUrl, extractDriveFileId } from './pdfUtils';
+import { getDirectPdfViewerUrl, getDirectPdfDownloadUrl, isGoogleDrivePdfUrl } from './pdfUtils';
 import { estimateJsonByteSize } from './utils/chatMedia';
 import {
   BLOGGER_URL_PLACEHOLDER,
@@ -245,31 +245,57 @@ function getPdfRawUrl(pdf: any): string {
   return String(pdf.pdfUrl || pdf.url || '').trim();
 }
 
+function isGoogleDriveUrl(url: string): boolean {
+  return /(?:drive|docs)\.google\.com/i.test(String(url || '').trim());
+}
+
 function getYouTubeIdGlobal(url: string): string {
   if (!url) return '';
   const trimmed = url.trim();
+  if (!trimmed || isGoogleDriveUrl(trimmed)) return '';
   if (/^[a-zA-Z0-9_-]{11}$/.test(trimmed)) return trimmed;
+  if (!/(?:youtube(?:-nocookie)?\.com|youtu\.be)/i.test(trimmed)) return '';
   const match = trimmed.match(
     /(?:youtu\.be\/|youtube(?:-nocookie)?\.com\/(?:embed\/|v\/|shorts\/|live\/|watch\?.*v=|watch\?v=)|[?&]v=)([a-zA-Z0-9_-]{11})/i
   );
   return match && match[1] ? match[1] : '';
 }
 
+function validateYouTubeVideoUrl(url: string): string | null {
+  const trimmed = String(url || '').trim();
+  if (!trimmed) {
+    return 'कृपया YouTube भिडियो लिंक भर्नुहोस्।';
+  }
+  if (isGoogleDriveUrl(trimmed)) {
+    return 'भिडियोमा Google Drive लिंक राख्न मिल्दैन। कृपया YouTube लिंक मात्र राख्नुहोस्।';
+  }
+  if (!getYouTubeIdGlobal(trimmed)) {
+    return 'कृपया मान्य YouTube भिडियो लिंक (youtube.com/watch?v=... वा youtu.be/...) मात्र राख्नुहोस्।';
+  }
+  return null;
+}
+
+function validateGoogleDrivePdfUrl(url: string): string | null {
+  const trimmed = String(url || '').trim();
+  if (!trimmed) {
+    return 'कृपया PDF नोटको Google Drive लिंक भर्नुहोस्।';
+  }
+  if (/(?:youtube(?:-nocookie)?\.com|youtu\.be)/i.test(trimmed)) {
+    return 'PDF नोटमा YouTube लिंक राख्न मिल्दैन। कृपया Google Drive PDF लिंक मात्र राख्नुहोस्।';
+  }
+  if (!isGoogleDrivePdfUrl(trimmed)) {
+    return 'PDF नोटमा Google Drive लिंक मात्र राख्न मिल्छ (https://drive.google.com/file/d/.../view)।';
+  }
+  return null;
+}
+
 function getSecureYouTubeEmbedUrl(url: string, autoplay: boolean = false): string {
   const trimmed = String(url || '').trim();
   if (!trimmed) return '';
   const ytId = getYouTubeIdGlobal(trimmed);
-  if (ytId) {
-    const origin = typeof window !== 'undefined' ? window.location.origin : '';
-    return `https://www.youtube-nocookie.com/embed/${ytId}?rel=0&controls=1&fs=1&enablejsapi=1&playsinline=1${origin ? `&origin=${encodeURIComponent(origin)}` : ''}&autoplay=${autoplay ? 1 : 0}`;
-  }
-  if (/drive\.google\.com|docs\.google\.com/i.test(trimmed)) {
-    const driveId = extractDriveFileId(trimmed);
-    if (driveId) {
-      return `https://drive.google.com/file/d/${driveId}/preview`;
-    }
-  }
-  return trimmed;
+  if (!ytId) return '';
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  return `https://www.youtube-nocookie.com/embed/${ytId}?rel=0&controls=1&fs=1&enablejsapi=1&playsinline=1${origin ? `&origin=${encodeURIComponent(origin)}` : ''}&autoplay=${autoplay ? 1 : 0}`;
 }
 
 export function isCourseFree(course?: Partial<Course> | null): boolean {
@@ -4046,7 +4072,12 @@ export default function App() {
     const title = directVideoTitle.trim();
     const videoUrl = directVideoUrl.trim();
     if (!title || !videoUrl) {
-      showToast('कृपया भिडियोको शीर्षक (Title) र Link भर्नुहोस्।', 'error');
+      showToast('कृपया भिडियोको शीर्षक (Title) र YouTube Link भर्नुहोस्।', 'error');
+      return;
+    }
+    const videoUrlError = validateYouTubeVideoUrl(videoUrl);
+    if (videoUrlError) {
+      showToast(videoUrlError, 'error');
       return;
     }
 
@@ -4132,7 +4163,12 @@ export default function App() {
     const title = directPdfTitle.trim();
     const pdfUrl = directPdfUrl.trim();
     if (!title || !pdfUrl) {
-      showToast('कृपया PDF को शीर्षक (Title) र Link भर्नुहोस्।', 'error');
+      showToast('कृपया PDF को शीर्षक (Title) र Google Drive Link भर्नुहोस्।', 'error');
+      return;
+    }
+    const pdfUrlError = validateGoogleDrivePdfUrl(pdfUrl);
+    if (pdfUrlError) {
+      showToast(pdfUrlError, 'error');
       return;
     }
 
@@ -4991,7 +5027,7 @@ export default function App() {
     let resolvedCourse = course;
     let resolvedPlaylist = playlist;
 
-    if (!rawUrl && course?.id) {
+    if ((!rawUrl || !getYouTubeIdGlobal(rawUrl)) && course?.id) {
       showToast('Loading video...', 'info');
       const fetched = await getCourseDetailCached(course.id, true);
       if (fetched && Array.isArray(fetched.videos) && fetched.videos.length > 0) {
@@ -5012,7 +5048,17 @@ export default function App() {
       return;
     }
 
+    const videoErr = validateYouTubeVideoUrl(rawUrl);
+    if (videoErr) {
+      showToast(videoErr, 'error');
+      return;
+    }
+
     const securePlayUrl = getSecureYouTubeEmbedUrl(rawUrl, true);
+    if (!securePlayUrl) {
+      showToast('कृपया मान्य YouTube भिडियो लिंक मात्र प्रयोग गर्नुहोस्।', 'error');
+      return;
+    }
     openVideoInFullscreen({
       courseTitle: resolvedCourse.title,
       title: (resolvedPlaylist[idx] || currentVideo)?.title || resolvedCourse.title,
@@ -5710,8 +5756,101 @@ export default function App() {
     return () => unsubscribe();
   }, [currentView, isAdminActivated, subAdminSession?.status]);
 
+  // Real-time single-document listener for the actively viewed Classroom course or Course Player modal.
+  // Ensures videos/PDFs added or removed by Admin/Sub-Admin appear immediately for students with minimal reads.
+  const activeClassroomCourseId = useMemo(() => {
+    if (currentView !== 'classroom') return '';
+    const activeList = courses.filter((course) => {
+      if (activeCourseIds.includes(course.id)) return true;
+      if (isSubAdmin && isCourseAssignedToSubAdmin(subAdminSession, course.id)) return true;
+      return false;
+    });
+    if (activeList.length === 0) return selectedClassroomCourseId || '';
+    const found = activeList.find((c) => c.id === selectedClassroomCourseId) || activeList[0];
+    return found?.id || '';
+  }, [currentView, courses, activeCourseIds, isSubAdmin, subAdminSession, selectedClassroomCourseId]);
+
+  const liveCourseWatchId = currentView === 'classroom' ? activeClassroomCourseId : (selectedCourse?.id || '');
+
+  useEffect(() => {
+    if (!liveCourseWatchId || liveCourseWatchId === 'course-all') return;
+    if (isFirestoreQuotaCooldownActive()) return;
+
+    const courseRef = doc(db, 'courses', liveCourseWatchId);
+    const unsubscribe = onSnapshot(
+      courseRef,
+      (snap) => {
+        if (!snap.exists()) return;
+        const rawLive = { ...(snap.data() as Course), id: snap.id };
+        const liveVideos = Array.isArray(rawLive.videos) ? rawLive.videos : [];
+        const livePdfs = Array.isArray(rawLive.pdfs) ? rawLive.pdfs : [];
+
+        const cleanLiveBase = sanitizeCourseRecord(rawLive, 0);
+        const cleanForCache: Course = {
+          ...cleanLiveBase,
+          ...(typeof rawLive.order === 'number' ? { order: rawLive.order } : {}),
+          videos: liveVideos,
+          pdfs: livePdfs,
+        };
+
+        setCourses((prev) => {
+          const idx = prev.findIndex((c) => c.id === rawLive.id);
+          const cleanLive = sanitizeCourseRecord(rawLive, idx >= 0 ? idx : prev.length);
+          const next = [...prev];
+          if (idx >= 0) {
+            const existing = next[idx];
+            next[idx] = {
+              ...existing,
+              ...cleanLive,
+              order: typeof rawLive.order === 'number' ? rawLive.order : existing.order,
+              videos: liveVideos,
+              pdfs: livePdfs,
+            };
+          } else {
+            next.push({ ...cleanLive, videos: liveVideos, pdfs: livePdfs });
+            next.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+          }
+          try {
+            localStorage.setItem('clipzone_dynamic_courses', JSON.stringify(next));
+          } catch {}
+          return next;
+        });
+
+        setSelectedCourse((prev) => {
+          if (!prev || prev.id !== rawLive.id) return prev;
+          const cleanLive = sanitizeCourseRecord(rawLive, prev.order ?? 0);
+          return {
+            ...prev,
+            ...cleanLive,
+            order: typeof rawLive.order === 'number' ? rawLive.order : prev.order,
+            videos: liveVideos,
+            pdfs: livePdfs,
+          };
+        });
+
+        try {
+          localStorage.setItem(
+            `hamrolms_course_detail_v1:${rawLive.id}`,
+            JSON.stringify({ course: cleanForCache, cachedAt: Date.now() })
+          );
+          localStorage.setItem(`clipzone_course_media_checked_at:${rawLive.id}`, String(Date.now()));
+        } catch {}
+      },
+      (err) => {
+        if (isFirestoreQuotaError(err)) {
+          markFirestoreQuotaExceeded();
+          return;
+        }
+        reportFirestoreNonFatal(err, OperationType.GET, `courses/${liveCourseWatchId}`);
+      }
+    );
+
+    return () => unsubscribe();
+  }, [liveCourseWatchId, sanitizeCourseRecord]);
+
   // Enrolled course detail hydration: wait for CDN catalog first, reuse localStorage cache (0 reads),
-  // and fetch from Firestore ONLY when the student/admin actually opens Classroom (or a missing hidden course there).
+  // and fetch from Firestore ONLY when the student/admin actually opens Classroom (skipping liveCourseWatchId
+  // which is already synced in real time via onSnapshot above).
   const mediaHydrationCheckedRef = useRef<Set<string>>(new Set());
   const activeCourseIdsKey = useMemo(() => [...activeCourseIds].sort().join('|'), [activeCourseIds]);
   const classroomHydrationIdsKey = useMemo(() => {
@@ -5764,7 +5903,7 @@ export default function App() {
             continue;
           }
         }
-        if (currentView === 'classroom' && !isFirestoreQuotaCooldownActive()) {
+        if (currentView === 'classroom' && id !== liveCourseWatchId && !isFirestoreQuotaCooldownActive()) {
           mediaHydrationCheckedRef.current.add(id);
           try { localStorage.setItem(checkedKey, String(now)); } catch {}
           needsRemoteFetch.push(id);
@@ -5817,7 +5956,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [classroomHydrationIdsKey, currentView, courses.length, sanitizeCourseRecord]);
+  }, [classroomHydrationIdsKey, currentView, courses.length, liveCourseWatchId, sanitizeCourseRecord]);
 
   // 1. One-time TTL-cached unread count for Main Admin (persisted 6h cooldown — 0 reads on dashboard reopen/refresh)
   const lastAdminUnreadCheckRef = useRef<number>(0);
@@ -6256,6 +6395,23 @@ export default function App() {
     if (thumbErr) {
       showToast(thumbErr, 'error');
       return;
+    }
+
+    if (isMainAdmin) {
+      for (let i = 0; i < formVideos.length; i++) {
+        const vErr = validateYouTubeVideoUrl(formVideos[i]?.videoUrl || '');
+        if (vErr) {
+          showToast(`Video #${i + 1}: ${vErr}`, 'error');
+          return;
+        }
+      }
+      for (let i = 0; i < formPdfs.length; i++) {
+        const pErr = validateGoogleDrivePdfUrl(formPdfs[i]?.pdfUrl || '');
+        if (pErr) {
+          showToast(`PDF #${i + 1}: ${pErr}`, 'error');
+          return;
+        }
+      }
     }
 
     // Ensure finalId is never empty, and handle non-latin characters elegantly
@@ -8206,16 +8362,25 @@ export default function App() {
 
                                     <div>
                                       <label className="block text-[10px] font-bold uppercase text-zinc-400 mb-1">
-                                        Video Link (Google Drive Preview / YouTube URL) *
+                                        YouTube Video URL * (Drive Link Not Allowed)
                                       </label>
                                       <input
                                         type="text"
                                         required
                                         value={directVideoUrl}
                                         onChange={(e) => setDirectVideoUrl(e.target.value)}
-                                        placeholder="https://drive.google.com/file/d/.../preview or YouTube link"
-                                        className="w-full bg-black border border-zinc-800 focus:border-blue-500 rounded-xl px-3 py-2 text-xs font-mono text-white outline-hidden"
+                                        placeholder="https://www.youtube.com/watch?v=... or https://youtu.be/..."
+                                        className={`w-full bg-black border rounded-xl px-3 py-2 text-xs font-mono text-white outline-hidden ${
+                                          directVideoUrl.trim() && validateYouTubeVideoUrl(directVideoUrl)
+                                            ? 'border-rose-500 focus:border-rose-500'
+                                            : 'border-zinc-800 focus:border-blue-500'
+                                        }`}
                                       />
+                                      {directVideoUrl.trim() && validateYouTubeVideoUrl(directVideoUrl) && (
+                                        <p className="text-[10px] font-bold text-rose-400 mt-1">
+                                          ⚠️ {validateYouTubeVideoUrl(directVideoUrl)}
+                                        </p>
+                                      )}
                                     </div>
 
                                     <div className="flex items-center justify-end gap-2 pt-1">
@@ -8263,6 +8428,11 @@ export default function App() {
                                         <h5 className="text-xs sm:text-base font-bold text-zinc-100 group-hover:text-blue-300 transition-colors leading-snug font-sans">
                                           {video.title}
                                         </h5>
+                                        {canManageCourseMedia && !getYouTubeIdGlobal(getVideoRawUrl(video)) && (
+                                          <p className="text-[10px] font-bold text-rose-400 mt-0.5">
+                                            ⚠️ YouTube लिंक होइन — Remove गरेर YouTube लिंक थप्नुहोस्।
+                                          </p>
+                                        )}
                                       </div>
                                     </div>
 
@@ -8414,7 +8584,7 @@ export default function App() {
 
                                     <div>
                                       <label className="block text-[10px] font-bold uppercase text-zinc-400 mb-1">
-                                        Google Drive Share Link / Direct PDF URL *
+                                        Google Drive PDF Link * (Drive Only)
                                       </label>
                                       <input
                                         type="text"
@@ -8422,8 +8592,17 @@ export default function App() {
                                         value={directPdfUrl}
                                         onChange={(e) => setDirectPdfUrl(e.target.value)}
                                         placeholder="https://drive.google.com/file/d/.../view?usp=sharing"
-                                        className="w-full bg-black border border-zinc-800 focus:border-rose-500 rounded-xl px-3 py-2 text-xs font-mono text-white outline-hidden"
+                                        className={`w-full bg-black border rounded-xl px-3 py-2 text-xs font-mono text-white outline-hidden ${
+                                          directPdfUrl.trim() && validateGoogleDrivePdfUrl(directPdfUrl)
+                                            ? 'border-rose-500 focus:border-rose-500'
+                                            : 'border-zinc-800 focus:border-rose-500'
+                                        }`}
                                       />
+                                      {directPdfUrl.trim() && validateGoogleDrivePdfUrl(directPdfUrl) && (
+                                        <p className="text-[10px] font-bold text-rose-400 mt-1">
+                                          ⚠️ {validateGoogleDrivePdfUrl(directPdfUrl)}
+                                        </p>
+                                      )}
                                     </div>
 
                                     <div className="flex items-center justify-end gap-2 pt-1">
@@ -10728,7 +10907,7 @@ export default function App() {
                       type="button"
                       onClick={() => {
                         const lastChapter = formVideos.length > 0 ? formVideos[formVideos.length - 1].chapterTitle : 'Chapter 1: Course Introduction';
-                        setFormVideos([...formVideos, { chapterTitle: lastChapter, title: '', duration: '10:00', videoUrl: 'https://drive.google.com/file/d/1WW0o2qYql7EvBurHOhUNxsvw9_0qjnm7/preview' }]);
+                        setFormVideos([...formVideos, { chapterTitle: lastChapter, title: '', duration: '10:00', videoUrl: '' }]);
                       }}
                       className="bg-purple-100 hover:bg-purple-200 text-purple-700 text-[10px] font-black px-2.5 py-1 rounded-md transition flex items-center gap-1 cursor-pointer"
                     >
@@ -10793,16 +10972,25 @@ export default function App() {
                           <input 
                             type="text"
                             required
-                            placeholder="Drive Preview / YouTube Link"
+                            placeholder="YouTube Link Only (youtu.be/... or watch?v=...)"
                             value={video.videoUrl}
                             onChange={(e) => {
                               const updated = [...formVideos];
                               updated[idx].videoUrl = e.target.value;
                               setFormVideos(updated);
                             }}
-                            className="w-full bg-slate-50 border border-slate-200 rounded-md px-2 py-1.5 text-[11px] font-medium text-slate-800 outline-hidden focus:border-purple-500"
+                            className={`w-full bg-slate-50 border rounded-md px-2 py-1.5 text-[11px] font-medium text-slate-800 outline-hidden ${
+                              video.videoUrl.trim() && validateYouTubeVideoUrl(video.videoUrl)
+                                ? 'border-rose-500 focus:border-rose-500'
+                                : 'border-slate-200 focus:border-purple-500'
+                            }`}
                           />
                         </div>
+                        {video.videoUrl.trim() && validateYouTubeVideoUrl(video.videoUrl) && (
+                          <p className="text-[10px] font-bold text-rose-600">
+                            ⚠️ {validateYouTubeVideoUrl(video.videoUrl)}
+                          </p>
+                        )}
                       </div>
                     ))}
                   </div>
@@ -10918,7 +11106,7 @@ export default function App() {
 
                           <div>
                             <label className="block text-[9px] font-black uppercase text-slate-500 mb-0.5">
-                              Google Drive Share Link / Direct PDF URL *
+                              Google Drive PDF Link * (Drive Only)
                             </label>
                             <div className="flex gap-1.5">
                               <input 
@@ -10931,7 +11119,11 @@ export default function App() {
                                   updated[pidx].pdfUrl = e.target.value;
                                   setFormPdfs(updated);
                                 }}
-                                className="flex-1 bg-slate-50 border border-slate-200 rounded-md px-2 py-1.5 text-[11px] font-mono text-slate-800 outline-hidden focus:border-rose-500"
+                                className={`flex-1 bg-slate-50 border rounded-md px-2 py-1.5 text-[11px] font-mono text-slate-800 outline-hidden ${
+                                  pdf.pdfUrl.trim() && validateGoogleDrivePdfUrl(pdf.pdfUrl)
+                                    ? 'border-rose-500 focus:border-rose-500'
+                                    : 'border-slate-200 focus:border-rose-500'
+                                }`}
                               />
                               {pdf.pdfUrl && (
                                 <button
@@ -10952,6 +11144,11 @@ export default function App() {
                                 </button>
                               )}
                             </div>
+                            {pdf.pdfUrl.trim() && validateGoogleDrivePdfUrl(pdf.pdfUrl) && (
+                              <p className="text-[10px] font-bold text-rose-600 mt-1">
+                                ⚠️ {validateGoogleDrivePdfUrl(pdf.pdfUrl)}
+                              </p>
+                            )}
                           </div>
                         </div>
                       ))
